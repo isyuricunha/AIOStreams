@@ -1,0 +1,68 @@
+name: Venaryo screening room
+
+on:
+  pull_request:
+    branches: [Venaryo]
+    paths: &demo_paths
+      - 'demo/**'
+      - '.github/workflows/venaryo-demo-pages.yml'
+  push:
+    branches: [Venaryo]
+    paths: *demo_paths
+  workflow_dispatch:
+
+permissions: {}
+
+# Serialize validation and deployment together, so an older, slower build
+# cannot finish later and replace a newer artifact. PRs never share this group.
+concurrency:
+  group: venaryo-demo-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'review' || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: Test public demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned browser test dependency
+        run: npm ci --prefix demo --ignore-scripts --no-fund --no-audit
+      - name: Exercise the GitHub Pages project path in Chrome
+        run: npm --prefix demo test
+      - name: Package only the validated public files
+        if: >-
+          github.repository == 'isyuricunha/Venaryo' &&
+          github.ref == 'refs/heads/Venaryo' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: demo/public
+
+  deploy:
+    name: Deploy public demo to Pages
+    needs: validate
+    if: >-
+      github.repository == 'isyuricunha/Venaryo' &&
+      github.ref == 'refs/heads/Venaryo' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish verified artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
