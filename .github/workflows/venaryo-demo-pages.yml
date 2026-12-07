@@ -95,6 +95,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -104,17 +105,26 @@ jobs:
       - name: Reject artifacts older than the current demo
         shell: bash
         env:
+          PAGES_METADATA_TOKEN: ${{ github.token }}
           ARTIFACT_NAME: ${{ needs.validate.outputs.artifact_name }}
           ARTIFACT_COMMIT: ${{ needs.validate.outputs.artifact_commit }}
           ARTIFACT_DEMO_TREE: ${{ needs.validate.outputs.artifact_demo_tree }}
           ARTIFACT_WORKFLOW_BLOB: ${{ needs.validate.outputs.artifact_workflow_blob }}
         run: |
-          # Query public metadata without the deployment job's token.
-          # Do not follow redirects: the canonical slug must still exist.
+          # Use the Actions job token for read-only metadata requests. Pass it
+          # through stdin, never arguments or logs, and do not follow redirects.
+          set +x
+          if [[ -z "${PAGES_METADATA_TOKEN:-}" || "$PAGES_METADATA_TOKEN" == *[[:space:]]* ]]; then
+            echo "A GitHub Actions token with repository read access is required for the Pages freshness check." >&2
+            exit 1
+          fi
+          metadata_token="$PAGES_METADATA_TOKEN"
+          unset PAGES_METADATA_TOKEN
           read_metadata() {
-            if ! curl -q --proto '=https' --fail --silent --show-error \
-              --connect-timeout 5 --max-time 15 --max-filesize 8000000 "$1"; then
-              echo "GitHub metadata is unavailable. Retry this run when the public API is reachable." >&2
+            if ! printf 'Authorization: Bearer %s\n' "$metadata_token" |
+              curl -q --proto '=https' --request GET --header @- --fail --silent --show-error \
+                --connect-timeout 5 --max-time 15 --max-filesize 8000000 "$1"; then
+              echo "GitHub metadata request failed. Check the job's read access or retry when GitHub is reachable." >&2
               return 1
             fi
           }
