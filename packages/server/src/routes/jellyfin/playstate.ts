@@ -358,6 +358,23 @@ async function progressed(
     });
 }
 
+function playbackReportScope(
+  ctx: JellyfinRequestContext,
+  itemId: string,
+  session: string | undefined,
+  sourceId: string | undefined
+) {
+  if (ctx.apiKey !== null || !session || !sourceId) return;
+  return {
+    owner: ctx.uuid,
+    profile: ctx.profile.id,
+    viewer: ctx.token,
+    itemId,
+    session,
+    sourceId,
+  };
+}
+
 router.post(
   [
     '/Sessions/Playing',
@@ -369,6 +386,8 @@ router.post(
     if (id) {
       const session = playSessionIdOf(req);
       const sourceId = mediaSourceIdOf(req);
+      const scope = playbackReportScope(ctx, id, session, sourceId);
+      if (scope) playbackLogs.reported(scope);
       await record(
         ctx,
         id,
@@ -381,15 +400,6 @@ router.post(
           durationMs: measuredRuntimeOf(req),
         }
       );
-      if (ctx.apiKey === null && session && sourceId)
-        playbackLogs.reported({
-          owner: ctx.uuid,
-          profile: ctx.profile.id,
-          viewer: ctx.token,
-          itemId: id,
-          session,
-          sourceId,
-        });
     }
     res.status(204).end();
   })
@@ -424,17 +434,26 @@ router.post(
   '/Sessions/Playing/Stopped',
   jf(async (req, res, ctx) => {
     const id = idFrom(req);
-    if (id)
+    if (id) {
+      const sourceId = mediaSourceIdOf(req);
+      const scope = playbackReportScope(
+        ctx,
+        id,
+        playSessionIdOf(req),
+        sourceId
+      );
+      if (scope) playbackLogs.stopped(scope);
       await record(
         ctx,
         id,
         'stop',
         ticksToMs(bodyOf(req).PositionTicks ?? qs(req, 'PositionTicks')),
         {
-          mediaSourceId: mediaSourceIdOf(req),
+          mediaSourceId: sourceId,
           durationMs: measuredRuntimeOf(req),
         }
       );
+    }
     res.status(204).end();
   })
 );
@@ -442,10 +461,19 @@ router.delete(
   ['/PlayingItems/:itemId', '/Users/:userId/PlayingItems/:itemId'],
   jf(async (req, res, ctx) => {
     const id = idFrom(req);
-    if (id)
+    if (id) {
+      const sourceId = mediaSourceIdOf(req);
+      const scope = playbackReportScope(
+        ctx,
+        id,
+        playSessionIdOf(req),
+        sourceId
+      );
+      if (scope) playbackLogs.stopped(scope);
       await record(ctx, id, 'stop', ticksToMs(qs(req, 'PositionTicks')), {
-        mediaSourceId: mediaSourceIdOf(req),
+        mediaSourceId: sourceId,
       });
+    }
     res.status(204).end();
   })
 );

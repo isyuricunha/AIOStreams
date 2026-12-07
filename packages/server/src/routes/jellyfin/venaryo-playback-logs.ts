@@ -1,9 +1,14 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-export type PlaybackMode = 'direct' | 'remux' | 'transcode';
+export type PlaybackMode = 'direct' | 'remux' | 'transcode' | 'unknown';
 export type PlaybackReason =
   | 'direct-plan'
   | 'direct-request'
+  | 'client-report-unverified'
+  | 'mediated-source-unavailable'
+  | 'mediated-no-plan'
+  | 'mediated-prepare-error'
+  | 'mediated-prepare-cancelled'
   | 'no-compatible-source'
   | 'placeholder'
   | 'direct-delivery-error'
@@ -131,49 +136,75 @@ export function createPlaybackLogs(
       // A broken diagnostics sink must not alter playback.
     }
   };
+  const sourceLabels = (source?: SourceRef) => ({
+    source: source?.sourceId ? sourceLabel(source.sourceId) : null,
+    ...(source?.addon && { addon: digest('addon', source.addon).slice(0, 16) }),
+  });
+  function makeAttempt(
+    mode: PlaybackMode,
+    reason: PlaybackReason,
+    labels: ReturnType<typeof sourceLabels>
+  ) {
+    const base = {
+      event: 'playback_attempt' as const,
+      attemptId: id(),
+      ...labels,
+      mode,
+      reason,
+    };
+    return {
+      redirect() {
+        emit({
+          ...base,
+          mode: 'direct',
+          reason: reason === 'direct-plan' ? reason : 'direct-request',
+          result: 'redirected',
+        });
+      },
+      log(result: PlaybackResult, workerCode?: string) {
+        emit({
+          ...base,
+          result,
+          ...(workerCode && WORKER_CODES.has(workerCode) && { workerCode }),
+        });
+      },
+      reportStart() {
+        // A native memo and source ID can survive an in-browser HLS fallback.
+        // Even a preceding direct redirect does not prove what played.
+        emit({
+          ...base,
+          mode: 'unknown',
+          reason: 'client-report-unverified',
+          result: 'client-reported-start',
+        });
+      },
+    };
+  }
   function attempt(
     mode: PlaybackMode,
     reason: PlaybackReason,
     source?: SourceRef
   ) {
-    const base = {
-      event: 'playback_attempt' as const,
-      attemptId: id(),
-      source: source?.sourceId ? sourceLabel(source.sourceId) : null,
-      ...(source?.addon && {
-        addon: digest('addon', source.addon).slice(0, 16),
-      }),
-      mode,
-      reason,
-    };
-    return (result: PlaybackResult, workerCode?: string) =>
-      emit({
-        ...base,
-        result,
-        ...(workerCode && WORKER_CODES.has(workerCode) && { workerCode }),
-      });
+    return makeAttempt(mode, reason, sourceLabels(source)).log;
   }
 
-  // One first-play report per matching, server-issued selection, not proof that
-  // the backing URL delivered or that a client rendered a frame.
-  const plans = new Map<
-    string,
-    {
-      expiresAt: number;
-      reported: boolean;
-      delivered: boolean;
-      source: string;
-      log: ReturnType<typeof attempt>;
-    }
-  >();
-  function plan(scope: PlanKey, source: SourceRef) {
-    const k = planKey(scope);
-    if (!k) return;
+  // Match a report only to an exact recent offer or redirect for this viewer.
+  // Retain the opaque reference after Stop because the client may reuse a
+  // cached PlaybackInfo without ever fetching its external URL here again.
+  interface Plan {
+    expiresAt: number;
+    state: 'pending' | 'reported' | 'stopped';
+    delivered: boolean;
+    labels: ReturnType<typeof sourceLabels>;
+    attempt: ReturnType<typeof makeAttempt>;
+  }
+  const plans = new Map<string, Plan>();
+  function add(
+    k: string,
+    labels: Plan['labels'],
+    reason: 'direct-plan' | 'direct-request'
+  ) {
     const current = now();
-    const label = sourceLabel(source.sourceId);
-    const previous = plans.get(k);
-    if (previous && previous.expiresAt > current && previous.source === label)
-      return;
     plans.delete(k);
     for (const [stored, value] of plans) {
       if (value.expiresAt <= current) plans.delete(stored);
@@ -182,18 +213,17 @@ export function createPlaybackLogs(
       const first = plans.keys().next();
       if (!first.done) plans.delete(first.value);
     }
-    const log = attempt('direct', 'direct-plan', source);
-    plans.set(k, {
+    const entry: Plan = {
       expiresAt: current + ttlMs,
-      reported: false,
+      state: 'pending',
       delivered: false,
-      source: label,
-      log,
-    });
-    log('selected');
+      labels,
+      attempt: makeAttempt('direct', reason, labels),
+    };
+    plans.set(k, entry);
+    return entry;
   }
-  function pending(scope: PlanKey) {
-    const k = planKey(scope);
+  function pending(k: string | undefined) {
     if (!k) return;
     const entry = plans.get(k);
     if (!entry) return;
@@ -203,30 +233,74 @@ export function createPlaybackLogs(
     }
     return entry;
   }
+  function plan(scope: PlanKey, source: SourceRef) {
+    const k = planKey(scope);
+    if (!k) return;
+    const labels = sourceLabels(source);
+    const previous = pending(k);
+    if (
+      previous &&
+      previous.state !== 'stopped' &&
+      previous.labels.source === labels.source
+    )
+      return;
+    add(k, labels, 'direct-plan').attempt.log('selected');
+  }
   function reported(scope: PlanKey) {
-    const entry = pending(scope);
-    if (!entry || entry.reported) return;
-    entry.reported = true;
-    entry.log('client-reported-start');
+    const k = planKey(scope);
+    const entry = pending(k);
+    if (!k || !entry || entry.state === 'reported') return;
+    if (entry.state === 'stopped') {
+      // Replays through a cached direct URL are only known by the client report.
+      // Give them a new attempt ID, without inventing selection or delivery.
+      entry.attempt = makeAttempt(
+        'unknown',
+        'client-report-unverified',
+        entry.labels
+      );
+      entry.delivered = false;
+      entry.expiresAt = now() + ttlMs;
+    }
+    entry.state = 'reported';
+    entry.attempt.reportStart();
+  }
+  function stopped(scope: PlanKey) {
+    const entry = pending(planKey(scope));
+    if (!entry || entry.state === 'stopped') return;
+    entry.state = 'stopped';
+    entry.expiresAt = now() + ttlMs;
   }
   function redirected(
     source: SourceRef,
     placeholder: boolean,
-    scope?: PlanKey
+    scope?: PlanKey,
+    range = false
   ) {
-    const matching = scope && !placeholder ? pending(scope) : undefined;
-    if (matching?.source === sourceLabel(source.sourceId)) {
-      if (!matching.delivered) {
-        matching.delivered = true;
-        matching.log('redirected');
+    const k = scope && !placeholder ? planKey(scope) : undefined;
+    const matching = pending(k);
+    const labels = sourceLabels(source);
+    const entry =
+      matching?.labels.source === labels.source
+        ? matching
+        : k && !matching
+          ? add(k, labels, 'direct-request')
+          : undefined;
+    if (entry) {
+      if (entry.state !== 'stopped' && !entry.delivered) {
+        entry.delivered = true;
+        // On a cached replay the first observed redirect is direct, even
+        // though the preceding client report could not assert the transport.
+        entry.attempt.redirect();
       }
       return;
     }
-    attempt(
-      'direct',
-      placeholder ? 'placeholder' : 'direct-request',
-      source
-    )('redirected');
+    // A byte range without a matched signed selection can be a seek or retry.
+    if (!range)
+      attempt(
+        'direct',
+        placeholder ? 'placeholder' : 'direct-request',
+        source
+      )('redirected');
   }
   function worker<T extends HlsLifecycle>(
     mode: 'remux' | 'transcode',
@@ -277,5 +351,5 @@ export function createPlaybackLogs(
       throw error;
     }
   }
-  return { attempt, plan, reported, redirected, worker };
+  return { attempt, plan, reported, stopped, redirected, worker };
 }

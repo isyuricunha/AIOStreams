@@ -224,7 +224,7 @@ function configureNativeFixture(modes: string[]) {
   initializeVenaryoPlayback();
   const { prepareExactSource } = harness.createHls.mock.calls[0][0] as {
     prepareExactSource: (
-      proof: { snapshot: { userId: string } },
+      proof: { snapshot?: { userId: string } },
       input: {
         target: typeof target;
         deviceProfile: {};
@@ -235,14 +235,96 @@ function configureNativeFixture(modes: string[]) {
       { start: (signal: AbortSignal, expiresAt: number) => unknown } | undefined
     >;
   };
-  const prepare = (signal: AbortSignal = new AbortController().signal) =>
+  const prepare = (
+    signal: AbortSignal = new AbortController().signal,
+    authorized = true
+  ) =>
     prepareExactSource(
-      { snapshot: { userId: 'fixture-profile' } },
+      { snapshot: authorized ? { userId: 'fixture-profile' } : undefined },
       { target, deviceProfile: {}, audioStreamIndex: 1 },
       signal
     );
   return { prepare, lease };
 }
+
+describe('named Venaryo prepare diagnostics', () => {
+  it('is silent without an authorized snapshot and does not resolve the target', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    expect(await prepare(undefined, false)).toBeUndefined();
+    expect(harness.decode).not.toHaveBeenCalled();
+    expect(lease.observe).not.toHaveBeenCalled();
+    expect(harness.playbackLog).not.toHaveBeenCalled();
+  });
+
+  it('does not log an unresolved caller-supplied source ID', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    harness.resolve.mockResolvedValueOnce(undefined);
+    expect(await prepare()).toBeUndefined();
+    expect(lease.observe).not.toHaveBeenCalled();
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mode: 'unknown',
+        reason: 'mediated-source-unavailable',
+        result: 'unavailable',
+        source: null,
+      }),
+      'Venaryo playback'
+    );
+    expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
+      target.sourceId
+    );
+  });
+
+  it('logs a resolved but incompatible source before a worker is started', async () => {
+    const { prepare, lease } = configureNativeFixture(['audio-only']);
+    harness.audioPlan.mockReturnValue(undefined);
+    expect(await prepare()).toBeUndefined();
+    expect(lease.observe).toHaveBeenCalledOnce();
+    expect(lease.start).not.toHaveBeenCalled();
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mode: 'unknown',
+        reason: 'mediated-no-plan',
+        result: 'unavailable',
+        source: expect.stringMatching(/^[0-9a-f]{16}$/),
+      }),
+      'Venaryo playback'
+    );
+    expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toMatch(
+      /fixture-private-addon|media\.example/
+    );
+  });
+
+  it.each([false, true])(
+    'distinguishes failed probe from cancelled probe (cancelled: %s)',
+    async (cancelled) => {
+      const { prepare, lease } = configureNativeFixture([]);
+      const controller = new AbortController();
+      const raw = new Error(
+        'https://fixture.invalid/signed?signature=dont-log-origin-error'
+      );
+      lease.observe.mockImplementationOnce(async () => {
+        if (cancelled) controller.abort(raw);
+        throw raw;
+      });
+      await expect(prepare(controller.signal)).rejects.toBe(raw);
+      expect(lease.start).not.toHaveBeenCalled();
+      expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          mode: 'unknown',
+          reason: cancelled
+            ? 'mediated-prepare-cancelled'
+            : 'mediated-prepare-error',
+          result: cancelled ? 'cancelled' : 'failed',
+        }),
+        'Venaryo playback'
+      );
+      expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
+        'dont-log-origin-error'
+      );
+    }
+  );
+});
 
 describe('native Venaryo software activation and capacity', () => {
   it.each([

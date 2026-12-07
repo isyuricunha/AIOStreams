@@ -137,96 +137,119 @@ export function initializeVenaryoPlayback(): void {
     async prepareExactSource({ snapshot }, request, signal) {
       if (!snapshot) return undefined;
       const { itemId, sourceId } = request.target;
-      const decoded = await decodeForRequest(snapshot, itemId);
-      if (
-        decoded?.kind !== 'descriptor' ||
-        (decoded.descriptor.k !== 'movie' && decoded.descriptor.k !== 'episode')
-      )
+      let logSource: { sourceId: string; addon?: string } | undefined;
+      function unavailable(
+        reason: 'mediated-source-unavailable' | 'mediated-no-plan'
+      ) {
+        playbackLogs.attempt('unknown', reason, logSource)('unavailable');
         return undefined;
-      signal.throwIfAborted();
-      const source = await resolveVenaryoSource(
-        snapshot,
-        decoded.descriptor,
-        itemId,
-        sourceId,
-        signal
-      );
-      signal.throwIfAborted();
-      const url = source && publicVenaryoSource(source);
-      if (!source || !url) return undefined;
-      const lease = await runtime.openSource(
-        {
-          principalScope: snapshot.userId,
-          credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
-          url,
-        },
-        signal
-      );
-      const observed = await lease.observe(signal);
-      const remux = venaryoInitialPlan(
-        observed,
-        request.deviceProfile,
-        request.audioStreamIndex
-      );
-      const logSource = {
-        sourceId: source.msid,
-        addon: source.extension.addon,
-      };
-      if (remux)
-        return {
-          target: request.target,
-          container: 'mpegts',
-          start: (jobSignal, expiresAt) =>
-            playbackLogs.worker(
-              'remux',
-              'device-compatible-remux',
-              logSource,
-              jobSignal,
-              () => lease.start(remux, jobSignal, { expiresAt })
-            ),
-        };
-      for (const mode of softwareModes) {
-        // Approval is by resulting mode, not a union of independent lanes.
-        if (!allowedSoftware.has(mode)) continue;
-        const eligible =
-          mode === 'audio-only'
-            ? venaryoAudioOnlyRequest(
-                observed,
-                request.deviceProfile,
-                request.audioStreamIndex
-              )
-            : venaryoVideoEncodeRequest(
-                mode,
-                observed,
-                request.deviceProfile,
-                request.audioStreamIndex
-              );
-        if (!eligible) continue;
-        const candidate = await lease.softwareCandidate(eligible, signal);
-        signal.throwIfAborted();
-        const plan =
-          mode === 'audio-only'
-            ? venaryoAudioOnlyPlan(eligible, candidate)
-            : venaryoVideoEncodePlan(mode, eligible, candidate);
-        if (!plan) return undefined;
-        return {
-          target: request.target,
-          container: 'mpegts',
-          start: (jobSignal, expiresAt) =>
-            playbackLogs.worker(
-              'transcode',
-              mode === 'audio-only'
-                ? 'software-audio'
-                : mode === 'video-only'
-                  ? 'software-video'
-                  : 'software-full',
-              logSource,
-              jobSignal,
-              () => startSoftware(lease, plan, jobSignal, expiresAt)
-            ),
-        };
       }
-      return undefined;
+      try {
+        const decoded = await decodeForRequest(snapshot, itemId);
+        if (
+          decoded?.kind !== 'descriptor' ||
+          (decoded.descriptor.k !== 'movie' &&
+            decoded.descriptor.k !== 'episode')
+        )
+          return unavailable('mediated-source-unavailable');
+        signal.throwIfAborted();
+        const source = await resolveVenaryoSource(
+          snapshot,
+          decoded.descriptor,
+          itemId,
+          sourceId,
+          signal
+        );
+        signal.throwIfAborted();
+        if (!source) return unavailable('mediated-source-unavailable');
+        logSource = { sourceId: source.msid, addon: source.extension.addon };
+        const url = publicVenaryoSource(source);
+        if (!url) return unavailable('mediated-source-unavailable');
+        const verifiedSource = logSource;
+        const lease = await runtime.openSource(
+          {
+            principalScope: snapshot.userId,
+            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            url,
+          },
+          signal
+        );
+        const observed = await lease.observe(signal);
+        const remux = venaryoInitialPlan(
+          observed,
+          request.deviceProfile,
+          request.audioStreamIndex
+        );
+        if (remux)
+          return {
+            target: request.target,
+            container: 'mpegts',
+            start: (jobSignal, expiresAt) =>
+              playbackLogs.worker(
+                'remux',
+                'device-compatible-remux',
+                verifiedSource,
+                jobSignal,
+                () => lease.start(remux, jobSignal, { expiresAt })
+              ),
+          };
+        for (const mode of softwareModes) {
+          // Approval is by resulting mode, not a union of independent lanes.
+          if (!allowedSoftware.has(mode)) continue;
+          const eligible =
+            mode === 'audio-only'
+              ? venaryoAudioOnlyRequest(
+                  observed,
+                  request.deviceProfile,
+                  request.audioStreamIndex
+                )
+              : venaryoVideoEncodeRequest(
+                  mode,
+                  observed,
+                  request.deviceProfile,
+                  request.audioStreamIndex
+                );
+          if (!eligible) continue;
+          const candidate = await lease.softwareCandidate(eligible, signal);
+          signal.throwIfAborted();
+          const plan =
+            mode === 'audio-only'
+              ? venaryoAudioOnlyPlan(eligible, candidate)
+              : venaryoVideoEncodePlan(mode, eligible, candidate);
+          if (!plan) return unavailable('mediated-no-plan');
+          return {
+            target: request.target,
+            container: 'mpegts',
+            start: (jobSignal, expiresAt) =>
+              playbackLogs.worker(
+                'transcode',
+                mode === 'audio-only'
+                  ? 'software-audio'
+                  : mode === 'video-only'
+                    ? 'software-video'
+                    : 'software-full',
+                verifiedSource,
+                jobSignal,
+                () => startSoftware(lease, plan, jobSignal, expiresAt)
+              ),
+          };
+        }
+        return unavailable('mediated-no-plan');
+      } catch (error) {
+        if (signal.aborted)
+          playbackLogs.attempt(
+            'unknown',
+            'mediated-prepare-cancelled',
+            logSource
+          )('cancelled');
+        else
+          playbackLogs.attempt(
+            'unknown',
+            'mediated-prepare-error',
+            logSource
+          )('failed');
+        throw error;
+      }
     },
     ...(automatic && {
       async prepareAutomatic(

@@ -47,10 +47,13 @@ describe('server playback logs', () => {
         event: 'playback_attempt',
         source: expect.stringMatching(/^[0-9a-f]{16}$/),
         addon: expect.stringMatching(/^[0-9a-f]{16}$/),
-        mode: 'direct',
-        reason: 'direct-plan',
       });
     }
+    expect(records.map(({ mode, reason }) => [mode, reason])).toEqual([
+      ['direct', 'direct-plan'],
+      ['direct', 'direct-plan'],
+      ['unknown', 'client-report-unverified'],
+    ]);
     const json = JSON.stringify(records);
     for (const raw of [
       ...Object.values(scope).filter(Boolean),
@@ -71,6 +74,105 @@ describe('server playback logs', () => {
       'placeholder',
     ]);
     expect(new Set(records.map((row) => row.attemptId)).size).toBe(3);
+  });
+
+  it('does not label the first frame of a fallback as direct even with the same memo ID', async () => {
+    const { records, log } = recorder();
+    log.plan(scope, source);
+    log.redirected(source, false, scope);
+    const job = log.worker(
+      'remux',
+      'device-compatible-remux',
+      source,
+      signal(),
+      () => ({
+        ready: Promise.resolve(),
+        done: Promise.resolve(),
+      })
+    );
+    await job.ready;
+    // The Web fallback intentionally keeps the same ItemId, MediaSourceId and
+    // PlaySessionId as the native offer, and can even report DirectPlay.
+    log.reported(scope);
+    expect(records.map(({ mode, result }) => [mode, result])).toEqual([
+      ['direct', 'selected'],
+      ['direct', 'redirected'],
+      ['remux', 'attempted'],
+      ['remux', 'playlist-ready'],
+      ['remux', 'packaged'],
+      ['unknown', 'client-reported-start'],
+    ]);
+    const report = records.at(-1)!;
+    expect(report.reason).toBe('client-report-unverified');
+    expect(report.attemptId).toBe(records[0].attemptId);
+    expect(report.attemptId).not.toBe(records[2].attemptId);
+  });
+
+  it('starts a distinct attempt after an exact stop, even when PlaybackInfo reuses the memo ID', () => {
+    const { records, log } = recorder();
+    log.plan(scope, source);
+    log.redirected(source, false, scope, true);
+    log.reported(scope);
+    log.stopped({ ...scope, viewer: 'another-signed-viewer' });
+    log.plan(scope, source);
+    log.reported(scope);
+    expect(records).toHaveLength(3);
+    log.stopped(scope);
+    for (let i = 0; i < 3; i++) log.redirected(source, false, scope, true);
+    expect(records).toHaveLength(3);
+    log.plan(scope, source);
+    for (let i = 0; i < 3; i++) log.redirected(source, false, scope, true);
+    log.reported(scope);
+    expect(records.map(({ result }) => result)).toEqual([
+      'selected',
+      'redirected',
+      'client-reported-start',
+      'selected',
+      'redirected',
+      'client-reported-start',
+    ]);
+    const attempts = records.map(({ attemptId }) => attemptId);
+    expect(attempts.slice(0, 3)).toEqual(Array(3).fill(attempts[0]));
+    expect(attempts.slice(3)).toEqual(Array(3).fill(attempts[3]));
+    expect(attempts[0]).not.toBe(attempts[3]);
+  });
+
+  it('logs an unverified cached replay under a new ID without fabricating a selection', () => {
+    const { records, log } = recorder();
+    log.plan(scope, source);
+    log.reported(scope);
+    log.stopped(scope);
+    log.reported(scope);
+    log.reported(scope);
+    expect(records.map(({ mode, result }) => [mode, result])).toEqual([
+      ['direct', 'selected'],
+      ['unknown', 'client-reported-start'],
+      ['unknown', 'client-reported-start'],
+    ]);
+    const replay = records[2].attemptId;
+    expect(replay).not.toBe(records[1].attemptId);
+    log.redirected(source, false, scope, true);
+    log.redirected(source, false, scope, true);
+    expect(records[3]).toMatchObject({
+      attemptId: replay,
+      mode: 'direct',
+      result: 'redirected',
+    });
+    expect(records).toHaveLength(4);
+  });
+
+  it('coalesces authenticated ranges without PlaybackInfo and ignores unbound ranges', () => {
+    const { records, log } = recorder();
+    log.redirected(source, false, undefined, true);
+    expect(records).toHaveLength(0);
+    log.redirected(source, false, scope, true);
+    log.redirected(source, false, scope, true);
+    log.reported(scope);
+    expect(records.map(({ mode, result }) => [mode, result])).toEqual([
+      ['direct', 'redirected'],
+      ['unknown', 'client-reported-start'],
+    ]);
+    expect(records[1].attemptId).toBe(records[0].attemptId);
   });
 
   it('expires old selections, bounds memory and ignores oversized inputs', () => {

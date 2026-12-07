@@ -438,7 +438,8 @@ async function streamHandler(req: Request, res: Response, isPlayback = false) {
               memo.psid,
               loc.requestedMsid ?? loc.itemId
             )
-          : undefined
+          : undefined,
+        req.get('Range') !== undefined
       );
     }
   } catch (error) {

@@ -256,6 +256,18 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('rejects a presented but unverified bearer before exact-source prepare', async () => {
+    const { prepare, authenticate, prepareExactSource, start } =
+      await harness();
+    authenticate.mockResolvedValueOnce(undefined);
+    const denied = await prepare();
+    expect(denied.status).toBe(404);
+    expect(denied.headers.get('Set-Cookie')).toBeNull();
+    expect(authenticate).toHaveBeenCalledOnce();
+    expect(prepareExactSource).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('does not issue a manifest for a different source or a stale authorization revision', async () => {
     const mismatched = await harness({ selectedId: 'b2'.repeat(16) });
     const different = await mismatched.prepare();
