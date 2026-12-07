@@ -451,7 +451,6 @@ export function WebLayout() {
             sourceId={playback.sourceId}
             startMs={playback.startMs}
             venaryoAutomatic={playback.venaryoAutomatic}
-            venaryoContinuation={playback.venaryoContinuation}
             playlist={playback.playlist}
             mini={playback.mini}
           />

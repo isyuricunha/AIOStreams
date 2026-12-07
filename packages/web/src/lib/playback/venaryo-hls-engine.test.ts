@@ -34,7 +34,6 @@ function harness() {
   let released = 0;
   const lease = Promise.withResolvers<VenaryoHlsPlayback | undefined>();
   const converted = {
-    progressiveVodHls: true as const,
     url: 'https://video.example.test/jellyfin/Videos/chosen/index.m3u8',
     async close() {
       released++;
@@ -121,7 +120,6 @@ test('uses exactly the same item and saved position, and does not forward provid
       source: { ...file.source, Container: 'ts' },
       url: h.converted.url,
       headers: undefined,
-      progressiveVodHls: true,
       paused: true,
       startMs: 7_000,
       subtitleDelayMs: 500,

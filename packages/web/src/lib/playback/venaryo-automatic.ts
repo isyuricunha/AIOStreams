@@ -6,18 +6,9 @@ export interface VenaryoAutomaticIntent {
 }
 
 let pending: VenaryoAutomaticIntent | undefined;
-export interface VenaryoNativeContinuation {
-  readonly itemId: string;
-  readonly sourceId: string;
-  readonly startMs: number;
-  readonly viewer: object;
-}
-let continuing:
-  (VenaryoNativeContinuation & { readonly expiresAt: number }) | undefined;
 const HANDOFF_MS = 2_000;
 
 export function stageVenaryoAutomaticIntent(itemId: string, viewer: object) {
-  continuing = undefined;
   pending = { itemId, viewer, expiresAt: performance.now() + HANDOFF_MS };
 }
 
@@ -44,39 +35,29 @@ export function takeVenaryoAutomaticIntent({
     : undefined;
 }
 
-/** Carry only an internal same-source retry into its keyed native player. */
-export function stageVenaryoNativeContinuation(
-  next: VenaryoNativeContinuation
+/**
+ * An accepted lease can resume once in its existing player. The owner is the
+ * actual Play action object, not a playback URL, elapsed time, or item tuple.
+ */
+export function makeVenaryoNativeRetry(
+  owner: VenaryoAutomaticIntent,
+  sourceId: string,
+  currentOwner: () => VenaryoAutomaticIntent | undefined,
+  retry: (id: string, startMs: number) => void
 ) {
-  pending = undefined;
-  continuing = {
-    ...next,
-    startMs: Math.round(next.startMs),
-    expiresAt: performance.now() + HANDOFF_MS,
+  let used = false;
+  return (startMs: number): boolean => {
+    if (
+      used ||
+      currentOwner() !== owner ||
+      !Number.isFinite(startMs) ||
+      startMs < 0
+    )
+      return false;
+    used = true;
+    retry(sourceId, startMs);
+    return true;
   };
-}
-
-export function takeVenaryoNativeContinuation({
-  itemId,
-  sourceId,
-  startMs,
-  playlist,
-}: {
-  itemId?: string;
-  sourceId?: string;
-  startMs?: number;
-  playlist?: string;
-}): VenaryoNativeContinuation | undefined {
-  const next = continuing;
-  continuing = undefined;
-  return next &&
-    next.expiresAt > performance.now() &&
-    !playlist &&
-    next.itemId === itemId &&
-    next.sourceId === sourceId &&
-    next.startMs === startMs
-    ? next
-    : undefined;
 }
 
 /** One ordered native transition on terminal startup failure, not a health observation. */

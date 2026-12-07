@@ -819,8 +819,12 @@ function ffmpegArgs(
     'event',
     '-method',
     'PUT',
+    // Do not leave a previous response outstanding on the connection that
+    // carries a final upload. FFmpeg can retire a reused PUT socket before
+    // the receiver parses its last chunk. Each local upload must finish on
+    // its own connection; the sink still rejects any incomplete body.
     '-http_persistent',
-    '1',
+    '0',
     '-hls_fmp4_init_filename',
     'init.mp4',
     '-hls_segment_filename',

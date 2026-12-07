@@ -62,9 +62,9 @@ import {
   type AutomaticVenaryoHlsPlayback,
 } from '@/lib/playback/venaryo-hls';
 import {
+  makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
   type VenaryoAutomaticIntent,
-  type VenaryoNativeContinuation,
 } from '@/lib/playback/venaryo-automatic';
 import { useAutomaticVenaryoPlayback } from '@/lib/playback/venaryo-automatic-browser';
 import { playPreparedVenaryo } from '@/lib/playback/venaryo-automatic-engine';
@@ -114,7 +114,6 @@ import {
   minimisePlayback,
   playbackNow,
   playOn,
-  retryNativeAfterVenaryo,
   setLaunched,
   stopPlayback,
   usePlayback,
@@ -231,7 +230,6 @@ export function PlayerPage({
   playlist,
   mini,
   venaryoAutomatic,
-  venaryoContinuation,
 }: {
   itemId: string;
   sourceId: string;
@@ -239,7 +237,6 @@ export function PlayerPage({
   playlist?: string;
   mini: boolean;
   venaryoAutomatic?: VenaryoAutomaticIntent;
-  venaryoContinuation?: VenaryoNativeContinuation;
 }) {
   const download = useDownloadOf(itemId);
   // A finished download plays its own file, with or without the server.
@@ -289,11 +286,7 @@ export function PlayerPage({
   const attemptedMediatedSourceId =
     venaryoAutomatic?.viewer === client && venaryoAutomatic.itemId === itemId
       ? automatic.attemptedSourceId
-      : venaryoContinuation?.viewer === client &&
-          venaryoContinuation.itemId === itemId &&
-          venaryoContinuation.sourceId === sourceId
-        ? sourceId
-        : undefined;
+      : undefined;
   const queryClient = useQueryClient();
   const infoOptions = usePlaybackInfoOptions();
   const latestAutomatic = useLatest({
@@ -469,11 +462,19 @@ export function PlayerPage({
       onVenaryoDeclined: prepared ? decline : undefined,
       onVenaryoNativeRetry:
         prepared && venaryoAutomatic
-          ? (at) =>
-              retryNativeAfterVenaryo(
-                { itemId, sourceId: prepared.sourceId, startMs: at },
-                venaryoAutomatic
-              )
+          ? makeVenaryoNativeRetry(
+              venaryoAutomatic,
+              prepared.sourceId,
+              () => playbackNow()?.venaryoAutomatic,
+              (id, at) => {
+                // Stay in this player. Replacing the route could hand a stale
+                // retry to an unrelated manual play with identical parameters.
+                discard();
+                setInstead(id);
+                setRestart((r) => ({ at, n: (r?.n ?? 0) + 1 }));
+                setPlaying(null);
+              }
+            )
           : undefined,
       prefs: withShowPick(playback.prefs, picks.data, item.data),
       launched: player.kind === 'launched' ? player : undefined,

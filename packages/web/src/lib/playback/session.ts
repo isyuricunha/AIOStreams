@@ -5,11 +5,8 @@ import { goBack, goBackInApp, navigate, to } from '@/lib/paths';
 import { settings } from '@/lib/settings';
 import { chosenPlayer } from './player-choice';
 import {
-  stageVenaryoNativeContinuation,
   takeVenaryoAutomaticIntent,
-  takeVenaryoNativeContinuation,
   type VenaryoAutomaticIntent,
-  type VenaryoNativeContinuation,
 } from './venaryo-automatic';
 
 /** The title the player plays, which plays on in the mini player while pages open over it. */
@@ -35,7 +32,6 @@ export type Playing = (Playback | LinkPlayback) & {
   mini: boolean;
   docked?: boolean;
   venaryoAutomatic?: VenaryoAutomaticIntent;
-  venaryoContinuation?: VenaryoNativeContinuation;
 };
 
 let current: Playing | null = null;
@@ -88,23 +84,13 @@ export const canPreview = (): boolean =>
 export function openPlayback(next: Playback | LinkPlayback): void {
   if (current && playbackKey(current) === playbackKey(next)) {
     takeVenaryoAutomaticIntent({});
-    takeVenaryoNativeContinuation({});
     if (current.mini) set({ ...current, mini: false });
     return;
   }
   const venaryoAutomatic = takeVenaryoAutomaticIntent(
     'itemId' in next ? next : {}
   );
-  const venaryoContinuation = takeVenaryoNativeContinuation(
-    'itemId' in next ? next : {}
-  );
-  set({
-    ...next,
-    mini: false,
-    docked: zapping || undefined,
-    venaryoAutomatic,
-    venaryoContinuation,
-  });
+  set({ ...next, mini: false, docked: zapping || undefined, venaryoAutomatic });
   zapping = false;
 }
 
@@ -191,34 +177,4 @@ export function playOn(next: Playback): void {
       replace: true,
     });
   else set({ ...next, mini: true, docked: current?.docked });
-}
-
-/** Retry only the current automatic play on its exact source and resume point. */
-export function retryNativeAfterVenaryo(
-  next: Playback,
-  intent: VenaryoAutomaticIntent
-): void {
-  const previous = titleOf(playbackNow());
-  if (
-    previous?.itemId !== next.itemId ||
-    previous.venaryoAutomatic !== intent ||
-    previous.playlist ||
-    next.playlist ||
-    !next.sourceId ||
-    !Number.isFinite(next.startMs) ||
-    next.startMs < 0
-  )
-    return;
-  const venaryoContinuation = {
-    viewer: intent.viewer,
-    itemId: next.itemId,
-    sourceId: next.sourceId,
-    startMs: next.startMs,
-  };
-  if (onPlayerPage()) {
-    stageVenaryoNativeContinuation(venaryoContinuation);
-    playOn(next);
-  } else {
-    set({ ...next, mini: true, docked: previous.docked, venaryoContinuation });
-  }
 }

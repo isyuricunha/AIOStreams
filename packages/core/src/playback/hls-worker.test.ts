@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createWriteStream } from 'node:fs';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import {
   HlsWorker,
   HlsWorkerError,
@@ -1096,6 +1097,145 @@ test(
       }
     } finally {
       await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'concurrent managed TS remux completes the final upload with a decodable tail',
+  { timeout: 45_000, skip: !ffmpeg || !ffprobe },
+  async () => {
+    const root = await newTemp();
+    const stage = join(root, 'staging');
+    await mkdir(stage);
+    const path = join(root, 'source.ts');
+    const jobs = Array.from(
+      { length: 4 },
+      () => new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: stage })
+    );
+    const processFile = promisify(execFile);
+    try {
+      run(ffmpeg!, [
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=s=320x180:r=24',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000',
+        '-map',
+        '0:v',
+        '-map',
+        '1:a',
+        '-t',
+        '16',
+        '-c:v',
+        'libx264',
+        '-threads:v',
+        '1',
+        '-preset',
+        'fast',
+        '-g',
+        '24',
+        '-profile:v',
+        'high',
+        '-level:v',
+        '3.1',
+        '-pix_fmt',
+        'yuv420p',
+        '-color_primaries',
+        'bt709',
+        '-colorspace',
+        'bt709',
+        '-color_trc',
+        'bt709',
+        '-c:a',
+        'aac',
+        '-ac',
+        '2',
+        '-f',
+        'mpegts',
+        path,
+      ]);
+      const durationSeconds = Number(
+        run(ffprobe!, [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'default=noprint_wrappers=1:nokey=1',
+          path,
+        ])
+      );
+      const input = {
+        ...(await localInput(path)),
+        format: 'mpegts' as const,
+        durationSeconds,
+      };
+      const plan = negotiate('mpegts');
+      for (let cohort = 0; cohort < 3; cohort++) {
+        const results = await Promise.allSettled(
+          jobs.map(async (worker, index) => {
+            const owner = new AbortController();
+            const job = worker.start(input, plan, owner.signal, {
+              expiresAt: performance.now() + 20_000,
+            });
+            try {
+              const artifact = await job.ready;
+              assert.match(await text(artifact), /#EXTINF:/);
+              await job.done;
+              assert.equal(job.lease?.ended.aborted, false);
+              const complete = await text(artifact);
+              assert.match(complete, /#EXT-X-ENDLIST$/m);
+              const segments = complete
+                .split('\n')
+                .filter((line) => /^segment-\d{6}\.ts$/.test(line));
+              assert.equal(segments.length, 8);
+              const tail = await artifact.open(segments.at(-1)!);
+              assert(tail && tail.size > 0);
+              const file = join(root, `tail-${cohort}-${index}.ts`);
+              await pipeline(tail.stream, createWriteStream(file));
+              const { stdout: frames } = await processFile(
+                ffmpeg!,
+                [
+                  '-nostdin',
+                  '-xerror',
+                  '-v',
+                  'error',
+                  '-i',
+                  file,
+                  '-map',
+                  '0:v:0',
+                  '-map',
+                  '0:a:0',
+                  '-f',
+                  'framecrc',
+                  '-',
+                ],
+                { timeout: 5000 }
+              );
+              assert.equal(
+                frames.split('\n').filter((line) => /^0,/.test(line)).length,
+                48
+              );
+              assert.match(frames, /^1,/m);
+            } finally {
+              await job.release();
+            }
+          })
+        );
+        for (const result of results)
+          if (result.status === 'rejected') throw result.reason;
+        assert.deepEqual(await readdir(stage), []);
+      }
+    } finally {
+      await Promise.all(jobs.map((worker) => worker.close()));
       await rm(root, { recursive: true, force: true });
     }
   }

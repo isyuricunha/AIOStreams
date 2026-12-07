@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
   stageVenaryoAutomaticIntent,
-  stageVenaryoNativeContinuation,
   takeVenaryoAutomaticIntent,
-  takeVenaryoNativeContinuation,
 } from './venaryo-automatic.js';
 import { playPreparedVenaryo } from './venaryo-automatic-engine.js';
 import type { EngineEvent, EngineFactory, EngineFile } from './engine.js';
@@ -226,33 +225,35 @@ test('unowned, expired and invalid starts never ask for candidates', async () =>
   );
 });
 
-test('an internal native continuation carries only the exact source and rounded position once', () => {
-  const next = {
-    ...selection,
-    sourceId: 'prepared',
-    startMs: 12_345.6,
-    viewer,
-  };
-  stageVenaryoNativeContinuation(next);
-  assert.equal(takeVenaryoAutomaticIntent({ ...selection }), undefined);
-  const rounded = { ...next, startMs: 12_346 };
-  assert.equal(takeVenaryoNativeContinuation(rounded)?.viewer, viewer);
-  assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
-  for (const other of [
-    { itemId: 'other' },
-    { sourceId: 'different' },
-    { startMs: 12_345 },
-    { playlist: 'later-play' },
-  ]) {
-    stageVenaryoNativeContinuation(next);
-    assert.equal(
-      takeVenaryoNativeContinuation({ ...rounded, ...other }),
-      undefined
+test('a valid late same-player retry uses the exact source and position once', () => {
+  // The original entry handoff expired long ago. The accepted action owns
+  // this retry for as long as this exact player still has that action.
+  const prior = { itemId: selection.itemId, viewer, expiresAt: -10_000 };
+  const resumes: [string, number][] = [];
+  const retry = makeVenaryoNativeRetry(
+    prior,
+    'prepared',
+    () => prior,
+    (id, at) => {
+      resumes.push([id, at]);
+    }
+  );
+  assert.equal(retry(12_345.6), true);
+  assert.equal(retry(30_000), false);
+  assert.deepEqual(resumes, [['prepared', 12_345.6]]);
+});
+
+test('coincident manual or later automatic playback cannot consume an old same-player retry', () => {
+  const prior = { itemId: selection.itemId, viewer, expiresAt: -10_000 };
+  const retryFrom = (current: typeof prior | undefined) =>
+    makeVenaryoNativeRetry(
+      prior,
+      'prepared',
+      () => current,
+      () => assert.fail('Another action cannot inherit the prepared player.')
     );
-    assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
-  }
-  stageVenaryoNativeContinuation(next);
-  stageVenaryoAutomaticIntent(selection.itemId, viewer);
-  assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
-  assert.equal(takeVenaryoAutomaticIntent(selection)?.viewer, viewer);
+  assert.equal(retryFrom(undefined)(12_345), false);
+  assert.equal(retryFrom({ ...prior })(12_345), false);
+  assert.equal(retryFrom(prior)(Infinity), false);
+  assert.equal(retryFrom(prior)(-1), false);
 });

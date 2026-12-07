@@ -56,14 +56,14 @@ export function venaryoBrowserPlayback(
     }
     const itemId = file.item.Id;
     if (!itemId) return undefined;
-    const progressiveVodHls = await canLoadGrowingVod();
+    // Preserve the legacy native-first lane for exact/named playback.
     if (
-      signal.aborted ||
-      (!progressiveVodHls &&
-        (!el.canPlayType(NATIVE_HLS) || !el.canPlayType(H264_AAC)))
+      (!(el.canPlayType(NATIVE_HLS) && el.canPlayType(H264_AAC)) &&
+        !(await canLoadGrowingVod())) ||
+      signal.aborted
     )
       return undefined;
-    const lease = await openVenaryoHls({
+    return openVenaryoHls({
       client,
       pageUrl: window.location.href,
       enabled: true,
@@ -75,12 +75,6 @@ export function venaryoBrowserPlayback(
       signal,
       onLeaseFailure,
     });
-    // The existing exact/named fallback also works on a native-only browser.
-    // Neither this legacy lane nor its scope depends on automatic selection.
-    return (
-      lease &&
-      (progressiveVodHls ? { ...lease, progressiveVodHls: true } : lease)
-    );
   });
 }
 
