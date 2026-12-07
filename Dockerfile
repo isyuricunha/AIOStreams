@@ -4,6 +4,9 @@ ARG ENGINE_VERSION=v1.2.5
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS go-toolchain
 
+# The official Rust image already has Debian ca-certificates installed.
+FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS rust-toolchain
+
 FROM node:24.18.1-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7 AS base
 
 ENV PNPM_HOME="/pnpm"
@@ -20,9 +23,9 @@ WORKDIR /build
 # compiled with node-gyp (Python + a C/C++ toolchain). These tools live only in
 # the builder/runtime stages; the final distroless image just copies the
 # already-compiled .node binaries, so it stays clean.
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
-RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
+RUN sh /tmp/use-debian-snapshot.sh \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 
@@ -110,9 +113,9 @@ FROM --platform=$BUILDPLATFORM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 ARG TARGETARCH
 ARG ENGINE_VERSION
 COPY scripts/engine-pins.env /tmp/engine-pins.env
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
-RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
+RUN sh /tmp/use-debian-snapshot.sh \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/* \
   && . /tmp/engine-pins.env \
@@ -129,7 +132,7 @@ RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && tar -xzf "$asset" -C /out/bin aiostreams-engine
 
 # Against the runtime image's glibc; cross-compiled, not emulated.
-FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS engine-source
+FROM rust-toolchain AS engine-source
 ARG TARGETARCH
 ARG ENGINE_VERSION
 COPY scripts/engine-pins.env /tmp/engine-pins.env
@@ -141,7 +144,6 @@ ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
   CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++ \
   CARGO_PROFILE_RELEASE_DEBUG=0 \
   CARGO_PROFILE_RELEASE_STRIP=true
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
 RUN sh /tmp/use-debian-snapshot.sh \
   && case "$TARGETARCH" in \
@@ -149,7 +151,6 @@ RUN sh /tmp/use-debian-snapshot.sh \
     arm64) target=aarch64-unknown-linux-gnu; packages="gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross" ;; \
     *) echo "unsupported architecture $TARGETARCH" && exit 1 ;; \
   esac \
-  && apt-get update \
   && apt-get install -y --no-install-recommends git $packages \
   && rm -rf /var/lib/apt/lists/* \
   && rustup target add "$target" \
@@ -160,9 +161,9 @@ RUN sh /tmp/use-debian-snapshot.sh \
 FROM engine-${ENGINE_FROM} AS engine
 
 FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS mimalloc
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
-RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
+RUN sh /tmp/use-debian-snapshot.sh \
   && apt-get install -y --no-install-recommends libmimalloc2.0 \
   && rm -rf /var/lib/apt/lists/* \
   && cp /usr/lib/*/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
@@ -171,9 +172,9 @@ RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
 FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS ffprobe
 ARG FFMPEG_VERSION=8.1.3
 ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
-RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
+RUN sh /tmp/use-debian-snapshot.sh \
   && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc libc6-dev make zlib1g-dev \
   && rm -rf /var/lib/apt/lists/* \
   && rm /usr/lib/*/libz.so
@@ -201,9 +202,9 @@ LABEL org.opencontainers.image.title="Venaryo" \
       org.opencontainers.image.description="Self-hosted media aggregation and playback server." \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
-COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
-RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
+RUN sh /tmp/use-debian-snapshot.sh \
   && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
