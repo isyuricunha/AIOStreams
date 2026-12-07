@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
+  playbackLog: vi.fn(),
   config: {
     jellyfin: { enabled: true },
     bootstrap: {
@@ -41,6 +42,10 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
+  createLogger: () => ({
+    info: harness.playbackLog,
+    warn: harness.playbackLog,
+  }),
   UserRepository: {},
   preparePlaybackAttempts: harness.prepareRanked,
   allSourcesOf: vi.fn(),
@@ -101,6 +106,7 @@ afterEach(async () => {
   harness.config.bootstrap.venaryoPlayback.enabled = false;
   harness.config.bootstrap.baseUrl = 'https://player.example.test';
   harness.config.bootstrap.venaryoAutoMediatedSelectionEnabled = false;
+  harness.playbackLog.mockReset();
   harness.createRuntime.mockReset();
   harness.createHls.mockReset();
   harness.router.mockReset();
@@ -186,7 +192,9 @@ function configureNativeFixture(modes: string[]) {
   const lease = {
     observe: vi.fn(async () => ({ format: 'matroska' })),
     softwareCandidate: vi.fn(async () => ({ plan: snd })),
-    start: vi.fn(),
+    start: vi.fn<
+      (...args: unknown[]) => { ready: Promise<void>; done: Promise<void> }
+    >(() => ({ ready: Promise.resolve(), done: Promise.resolve() })),
   };
   harness.config.bootstrap.venaryoPlayback.enabled = true;
   harness.config.bootstrap.venaryoSoftwareTranscode.modes = modes;
@@ -202,7 +210,11 @@ function configureNativeFixture(modes: string[]) {
     kind: 'descriptor',
     descriptor: { k: 'movie' },
   });
-  harness.resolve.mockResolvedValue({ name: 'test-owned media' });
+  harness.resolve.mockResolvedValue({
+    name: 'test-owned media',
+    msid: target.sourceId,
+    extension: { addon: 'fixture-private-addon' },
+  });
   harness.sourceUrl.mockReturnValue('https://media.example.test/fixture.mkv');
   harness.audioEligibility.mockReturnValue({
     videoStreamIndex: 0,
@@ -258,15 +270,35 @@ describe('native Venaryo software activation and capacity', () => {
     expect(lease.softwareCandidate).not.toHaveBeenCalled();
     expect(lease.start).not.toHaveBeenCalled();
     const signal = new AbortController().signal;
+    expect(harness.playbackLog).not.toHaveBeenCalled();
     prepared!.start(signal, 123);
     expect(lease.start).toHaveBeenCalledWith(remux, signal, { expiresAt: 123 });
+    await Promise.resolve();
+    const events = harness.playbackLog.mock.calls.map(([record]) => record);
+    expect(
+      events.map(({ mode, reason, result }) => ({ mode, reason, result }))
+    ).toEqual([
+      { mode: 'remux', reason: 'device-compatible-remux', result: 'attempted' },
+      {
+        mode: 'remux',
+        reason: 'device-compatible-remux',
+        result: 'playlist-ready',
+      },
+      { mode: 'remux', reason: 'device-compatible-remux', result: 'packaged' },
+    ]);
+    expect(new Set(events.map(({ attemptId }) => attemptId)).size).toBe(1);
+    expect(JSON.stringify(events)).not.toContain(target.sourceId);
+    expect(JSON.stringify(events)).not.toContain('fixture-private-addon');
   });
 
   it('uses only one running software job but releases on worker completion or failure', async () => {
     const { prepare, lease } = configureNativeFixture(['audio-only', 'full']);
     const jobs = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
     for (const job of jobs)
-      lease.start.mockReturnValueOnce({ done: job.promise });
+      lease.start.mockReturnValueOnce({
+        ready: Promise.resolve(),
+        done: job.promise,
+      });
     const first = (await prepare())!;
     const second = (await prepare())!;
     const third = (await prepare())!;
@@ -298,7 +330,10 @@ describe('native Venaryo software activation and capacity', () => {
     lease.start.mockImplementationOnce(() => {
       throw new Error('aggregate busy');
     });
-    lease.start.mockReturnValueOnce({ done: Promise.resolve() });
+    lease.start.mockReturnValueOnce({
+      ready: Promise.resolve(),
+      done: Promise.resolve(),
+    });
     const signal = new AbortController().signal;
     expect(() => first.start(signal, 123)).toThrow('aggregate busy');
     expect(() => next.start(signal, 124)).not.toThrow();
@@ -352,7 +387,10 @@ describe('video conversion honors exact resulting mode', () => {
           ? plan
           : undefined
       );
-      lease.start.mockReturnValue({ done: Promise.resolve() });
+      lease.start.mockReturnValue({
+        ready: Promise.resolve(),
+        done: Promise.resolve(),
+      });
       const signal = new AbortController().signal;
       const prepared = await prepare(signal);
       expect(prepared).toBeDefined();
@@ -380,8 +418,14 @@ describe('video conversion honors exact resulting mode', () => {
     harness.videoPlan.mockReturnValue(videoOnly);
     const video = (await prepare())!;
     const running = Promise.withResolvers<void>();
-    lease.start.mockReturnValueOnce({ done: running.promise });
-    lease.start.mockReturnValueOnce({ done: Promise.resolve() });
+    lease.start.mockReturnValueOnce({
+      ready: Promise.resolve(),
+      done: running.promise,
+    });
+    lease.start.mockReturnValueOnce({
+      ready: Promise.resolve(),
+      done: Promise.resolve(),
+    });
     const signal = new AbortController().signal;
     audio.start(signal, 121);
     expect(() => video.start(signal, 121)).toThrow('software encoding is busy');
@@ -415,7 +459,7 @@ it('declines an unnamed episode without resolving or opening it, but still prepa
     e: 1,
   };
   harness.decode.mockResolvedValue({ kind: 'descriptor', descriptor });
-  harness.resolve.mockResolvedValue({ msid: target.sourceId });
+  harness.resolve.mockResolvedValue({ msid: target.sourceId, extension: {} });
   harness.sourceUrl.mockReturnValue('https://media.example.test/fixture.mkv');
   harness.baselinePlan.mockReturnValue({ ...snd, mode: 'remux' });
   initializeVenaryoPlayback();

@@ -47,6 +47,7 @@ import {
   maxVersionsFor,
   resolvePlayback,
 } from './resolve.js';
+import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
 const logger = createLogger('jellyfin');
 const router: Router = Router({ mergeParams: true });
@@ -268,6 +269,22 @@ function hasSegments(ctx: JellyfinRequestContext, memo: PlaybackMemo): boolean {
   return true;
 }
 
+function logScope(
+  ctx: JellyfinRequestContext,
+  rawItemId: string,
+  session: string,
+  sourceId: string
+) {
+  return {
+    owner: ctx.uuid,
+    profile: ctx.profile.id,
+    viewer: ctx.token,
+    itemId: rawItemId.replace(/-/g, '').toLowerCase(),
+    session,
+    sourceId,
+  };
+}
+
 async function playbackInfo(req: Request, res: Response) {
   const loc = await locate(req, param(req, 'itemId'));
   if (!loc) {
@@ -286,7 +303,14 @@ async function playbackInfo(req: Request, res: Response) {
         all ? Infinity : maxVersionsFor(loc.ctx)
       )
     : [];
+  const playing = isPlaying(req, loc);
+  const logSelection =
+    playing &&
+    req.jf?.apiKey === null &&
+    req.get('X-AIOStreams-Purpose') !== 'download';
   if (!memo || !offered.length) {
+    if (logSelection)
+      playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
     res.json({
       MediaSources: placeholderSources(req, loc.ctx, loc.itemId, true),
       PlaySessionId: memo?.psid ?? '',
@@ -320,7 +344,7 @@ async function playbackInfo(req: Request, res: Response) {
   if (bodyOf(req).SkipSubtitles !== true)
     await enrichSourceSubtitles(loc.ctx, memo, target);
   await applyProbedMediaInfo(loc.ctx, memo, target, {
-    playing: isPlaying(req, loc),
+    playing,
   });
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
@@ -331,6 +355,24 @@ async function playbackInfo(req: Request, res: Response) {
     hasSegments: hasSegments(loc.ctx, memo),
     fields: fieldsOf(req),
   });
+  // PlaybackInfo can also serve version listings. Only mark explicit
+  // play requests, and only a source actually returned to this signed-in client.
+  const planned = named ?? (!loc.requestedMsid ? offered[0] : undefined);
+  if (logSelection && req.jf) {
+    if (planned && !planned.notice && !planned.needs) {
+      playbackLogs.plan(
+        logScope(
+          req.jf,
+          param(req, 'itemId'),
+          memo.psid,
+          named?.msid ?? loc.itemId
+        ),
+        { sourceId: planned.msid, addon: planned.extension.addon }
+      );
+    } else if (!planned || planned.notice) {
+      playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
+    }
+  }
   res.json({ MediaSources: sources, PlaySessionId: memo.psid });
 }
 
@@ -360,23 +402,55 @@ async function chooseFile(req: Request, res: Response) {
 
 router.post('/Items/:itemId/ChooseFile', jfOptional(chooseFile));
 
-async function streamHandler(req: Request, res: Response) {
-  const loc = await locate(req, param(req, 'itemId'), { bySession: true });
-  if (!loc) {
-    res.status(404).json({ Message: 'Item not found' });
-    return;
+async function streamHandler(req: Request, res: Response, isPlayback = false) {
+  const log = isPlayback && req.method === 'GET';
+  let authenticated = !!req.jf;
+  try {
+    const loc = await locate(req, param(req, 'itemId'), { bySession: true });
+    if (!loc) {
+      if (log && authenticated)
+        playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
+      res.status(404).json({ Message: 'Item not found' });
+      return;
+    }
+    authenticated = true;
+    const memo = await ensureMemo(loc);
+    const source = memo ? pickSource(memo, loc.requestedMsid) : undefined;
+    if (!source) {
+      if (log)
+        playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
+      res.status(404).json({ Message: 'No playable stream' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.redirect(
+      302,
+      source.notice ? nothingToPlayPath(req, loc.ctx) : source.url
+    );
+    if (log) {
+      playbackLogs.redirected(
+        { sourceId: source.msid, addon: source.extension.addon },
+        !!source.notice,
+        req.jf?.apiKey === null && memo
+          ? logScope(
+              req.jf,
+              param(req, 'itemId'),
+              memo.psid,
+              loc.requestedMsid ?? loc.itemId
+            )
+          : undefined
+      );
+    }
+  } catch (error) {
+    if (!log) throw error;
+    if (authenticated)
+      playbackLogs.attempt('direct', 'direct-delivery-error')('failed');
+    // This path may have obtained a signed URL. Do not send this error to the
+    // general wrapper, which logs raw request paths and exception messages.
+    if (!res.headersSent)
+      res.status(500).json({ Message: 'Playback delivery failed' });
+    else res.end();
   }
-  const memo = await ensureMemo(loc);
-  const source = memo ? pickSource(memo, loc.requestedMsid) : undefined;
-  if (!source) {
-    res.status(404).json({ Message: 'No playable stream' });
-    return;
-  }
-  res.setHeader('Cache-Control', 'no-store');
-  res.redirect(
-    302,
-    source.notice ? nothingToPlayPath(req, loc.ctx) : source.url
-  );
 }
 
 const STREAM_PATHS = [
@@ -385,11 +459,24 @@ const STREAM_PATHS = [
   '/Videos/:itemId/stream/:filename',
   '/Videos/:itemId/original',
   '/Videos/:itemId/original.:ext',
-  '/Items/:itemId/Download',
-  '/Items/:itemId/File',
 ];
-router.get(STREAM_PATHS, jfOptional(streamHandler));
-router.head(STREAM_PATHS, jfOptional(streamHandler));
+const DOWNLOAD_PATHS = ['/Items/:itemId/Download', '/Items/:itemId/File'];
+router.get(
+  STREAM_PATHS,
+  jfOptional((req, res) => streamHandler(req, res, true))
+);
+router.head(
+  STREAM_PATHS,
+  jfOptional((req, res) => streamHandler(req, res))
+);
+router.get(
+  DOWNLOAD_PATHS,
+  jfOptional((req, res) => streamHandler(req, res))
+);
+router.head(
+  DOWNLOAD_PATHS,
+  jfOptional((req, res) => streamHandler(req, res))
+);
 
 router.get(
   [

@@ -44,6 +44,7 @@ import {
   reportRating,
 } from './handoff.js';
 import { pickSource } from './playback.js';
+import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
 const router: Router = Router({ mergeParams: true });
 
@@ -365,19 +366,31 @@ router.post(
   ],
   jf(async (req, res, ctx) => {
     const id = idFrom(req);
-    if (id)
+    if (id) {
+      const session = playSessionIdOf(req);
+      const sourceId = mediaSourceIdOf(req);
       await record(
         ctx,
         id,
         'start',
         ticksToMs(bodyOf(req).PositionTicks ?? qs(req, 'PositionTicks')),
         {
-          playSessionId: playSessionIdOf(req),
-          mediaSourceId: mediaSourceIdOf(req),
+          playSessionId: session,
+          mediaSourceId: sourceId,
           tracks: tracksOf(req),
           durationMs: measuredRuntimeOf(req),
         }
       );
+      if (ctx.apiKey === null && session && sourceId)
+        playbackLogs.reported({
+          owner: ctx.uuid,
+          profile: ctx.profile.id,
+          viewer: ctx.token,
+          itemId: id,
+          session,
+          sourceId,
+        });
+    }
     res.status(204).end();
   })
 );

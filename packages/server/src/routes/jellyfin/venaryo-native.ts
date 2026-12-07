@@ -39,6 +39,7 @@ import {
   venaryoInitialPlan,
   VENARYO_PUBLIC_CREDENTIAL_SCOPE,
 } from './venaryo-native-policy.js';
+import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
 interface Mounted {
   readonly origin: string;
@@ -152,7 +153,7 @@ export function initializeVenaryoPlayback(): void {
       );
       signal.throwIfAborted();
       const url = source && publicVenaryoSource(source);
-      if (!url) return undefined;
+      if (!source || !url) return undefined;
       const lease = await runtime.openSource(
         {
           principalScope: snapshot.userId,
@@ -167,12 +168,22 @@ export function initializeVenaryoPlayback(): void {
         request.deviceProfile,
         request.audioStreamIndex
       );
+      const logSource = {
+        sourceId: source.msid,
+        addon: source.extension.addon,
+      };
       if (remux)
         return {
           target: request.target,
           container: 'mpegts',
           start: (jobSignal, expiresAt) =>
-            lease.start(remux, jobSignal, { expiresAt }),
+            playbackLogs.worker(
+              'remux',
+              'device-compatible-remux',
+              logSource,
+              jobSignal,
+              () => lease.start(remux, jobSignal, { expiresAt })
+            ),
         };
       for (const mode of softwareModes) {
         // Approval is by resulting mode, not a union of independent lanes.
@@ -202,7 +213,17 @@ export function initializeVenaryoPlayback(): void {
           target: request.target,
           container: 'mpegts',
           start: (jobSignal, expiresAt) =>
-            startSoftware(lease, plan, jobSignal, expiresAt),
+            playbackLogs.worker(
+              'transcode',
+              mode === 'audio-only'
+                ? 'software-audio'
+                : mode === 'video-only'
+                  ? 'software-video'
+                  : 'software-full',
+              logSource,
+              jobSignal,
+              () => startSoftware(lease, plan, jobSignal, expiresAt)
+            ),
         };
       }
       return undefined;
@@ -364,7 +385,13 @@ export function initializeVenaryoPlayback(): void {
                       container: 'mpegts',
                       automaticMediaSource: media,
                       start: (jobSignal, expiresAt) =>
-                        lease.start(plan, jobSignal, { expiresAt }),
+                        playbackLogs.worker(
+                          'remux',
+                          'automatic-remux',
+                          { sourceId: candidate.id },
+                          jobSignal,
+                          () => lease.start(plan, jobSignal, { expiresAt })
+                        ),
                     },
                   },
                 };

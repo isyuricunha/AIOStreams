@@ -1,0 +1,9 @@
+import { createLogger } from '@aiostreams/core';
+import { createPlaybackLogs } from './venaryo-playback-logs.js';
+
+const logger = createLogger('playback');
+export const playbackLogs: ReturnType<typeof createPlaybackLogs> =
+  createPlaybackLogs((event) => {
+    const level = event.result === 'failed' ? 'warn' : 'info';
+    logger[level]({ ...event }, 'Venaryo playback');
+  });
