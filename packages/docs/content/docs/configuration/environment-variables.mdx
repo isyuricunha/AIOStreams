@@ -178,16 +178,21 @@ Playback → Versions**. The operator flag and the browser's device setting
 are both off by default. The option applies only when **Play** starts a movie
 from the beginning with the first version, without an explicit or remembered
 choice. It does not run just because a title page opens or during active
-playback.
+playback. Automatic preparation requires Media Source Extensions (MSE) with
+H.264 and AAC-LC support. Compatible browsers that play HLS natively without
+MSE retain the existing fallback for a specific source if its normal playback
+fails; they do not use automatic preparation.
 
 The server tries only the first source in the existing playback order. It
 must establish the exact source and verify its compatibility before remuxing
 to MPEG-TS HLS without re-encoding. This path does not try another source or
-use software conversion, even when software modes are enabled. Sources with
-embedded or attached external subtitles stay on the normal playback path. If
-the first source cannot be verified or prepared, the player uses its existing
-flow with the original source order. Ordinary direct playback, manually
-chosen and remembered versions, resumes, and other clients are unchanged.
+use software conversion, even when software modes are enabled. Playback stays
+on the normal path if the source has embedded or attached external subtitles,
+or if a configured subtitle add-on can serve this title or cannot safely be
+ruled out. If the first source cannot be verified or prepared, the player uses
+its existing flow with the original source order. Ordinary direct playback,
+manually chosen and remembered versions, resumes, and other clients are
+unchanged.
 To turn this off, disable the browser setting or set the operator flag to
 `false` and restart. The other playback options keep their own gates.
 

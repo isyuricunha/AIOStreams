@@ -34,6 +34,7 @@ function harness() {
   let released = 0;
   const lease = Promise.withResolvers<VenaryoHlsPlayback | undefined>();
   const converted = {
+    progressiveVodHls: true as const,
     url: 'https://video.example.test/jellyfin/Videos/chosen/index.m3u8',
     async close() {
       released++;
@@ -199,4 +200,16 @@ test('a running remux lease failure releases media and invokes native failover w
   assert.equal(h.preparations, 1);
   assert.equal(h.released, 1);
   assert.equal(h.closed, 1);
+});
+
+test('a legacy native-only prepared lease does not force the MSE-only VOD lane', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve({ url: h.converted.url, close: h.converted.close });
+  await tick();
+  assert.equal(h.preparations, 1);
+  assert.equal(h.loads[1]?.url, h.converted.url);
+  assert.equal(h.loads[1]?.progressiveVodHls, undefined);
+  assert.equal(h.loads[1]?.startMs, file.startMs);
 });

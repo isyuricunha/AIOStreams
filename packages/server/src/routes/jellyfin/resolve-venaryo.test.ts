@@ -26,7 +26,11 @@ vi.mock('@aiostreams/core', () => ({
     jellyfin: { maxVersions: 1, maxAppVersions: 10 },
     userLimits: { timeouts: { maxTimeout: 1000 } },
   },
-  constants: { EXTERNAL_STREAM_TYPE: 'external', INFO_STREAM_TYPE: 'info' },
+  constants: {
+    EXTERNAL_STREAM_TYPE: 'external',
+    INFO_STREAM_TYPE: 'info',
+    SUBTITLES_RESOURCE: 'subtitles',
+  },
   createLogger: () => ({ info: vi.fn(), debug: vi.fn() }),
   DistributedLock: {
     getInstance: () => ({
@@ -74,6 +78,8 @@ function context() {
     engine: async () => ({
       getMeta: async () => ({ data: null }),
       getStreamContext: () => undefined,
+      getResources: () => [],
+      getFailedAddons: () => [],
       getStreams: async () => ({
         data: {
           streams: [
@@ -173,6 +179,69 @@ describe('private Venaryo selected-source resolution', () => {
     expect(fixture.readLegacy).not.toHaveBeenCalled();
     expect(fixture.writeLegacy).not.toHaveBeenCalled();
     expect(fixture.writeMore).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary late subtitles when an active provider matches the resolved playback id', async () => {
+    const ctx = context();
+    const engine = await ctx.engine();
+    const getStreams = vi.spyOn(engine, 'getStreams');
+    vi.spyOn(engine, 'getMeta').mockResolvedValue({
+      data: { behaviorHints: { defaultVideoId: 'alt-media:123' } },
+    } as Awaited<ReturnType<typeof engine.getMeta>>);
+    vi.spyOn(engine, 'getResources').mockReturnValue([
+      { name: 'subtitles', types: ['movie'], idPrefixes: ['alt-media:'] },
+    ]);
+    ctx.engine = async () => engine;
+    await expect(
+      resolveVenaryoLeadingSource(
+        ctx,
+        movie,
+        fixture.itemId,
+        new AbortController().signal
+      )
+    ).resolves.toBeUndefined();
+    expect(getStreams).not.toHaveBeenCalled();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+  });
+
+  it('does not block a provider for a different resource type or playback-id prefix', async () => {
+    const ctx = context();
+    const engine = await ctx.engine();
+    const getStreams = vi.spyOn(engine, 'getStreams');
+    vi.spyOn(engine, 'getResources').mockReturnValue([
+      { name: 'subtitles', types: ['series'], idPrefixes: ['fixture-'] },
+      { name: 'subtitles', types: ['movie'], idPrefixes: ['unrelated:'] },
+    ]);
+    ctx.engine = async () => engine;
+    await expect(
+      resolveVenaryoLeadingSource(
+        ctx,
+        movie,
+        fixture.itemId,
+        new AbortController().signal
+      )
+    ).resolves.toMatchObject({ msid: fixture.chosen });
+    expect(getStreams).toHaveBeenCalledOnce();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+  });
+
+  it('does not assume missing subtitle capability from a failed unrestricted addon', async () => {
+    const ctx = context();
+    const engine = await ctx.engine();
+    const getStreams = vi.spyOn(engine, 'getStreams');
+    vi.spyOn(engine, 'getFailedAddons').mockReturnValue([
+      { name: 'fixture-with-unavailable-manifest' },
+    ] as ReturnType<typeof engine.getFailedAddons>);
+    ctx.engine = async () => engine;
+    await expect(
+      resolveVenaryoLeadingSource(
+        ctx,
+        movie,
+        fixture.itemId,
+        new AbortController().signal
+      )
+    ).resolves.toBeUndefined();
+    expect(getStreams).not.toHaveBeenCalled();
   });
 
   it('still publishes through the unchanged ordinary legacy resolver', async () => {

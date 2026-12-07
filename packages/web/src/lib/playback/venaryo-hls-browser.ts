@@ -6,6 +6,7 @@ import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
 
 /* eslint-disable lingui/no-unlocalized-strings -- codec and stream type identifiers */
+const NATIVE_HLS = 'application/vnd.apple.mpegurl';
 const H264_AAC = 'video/mp4; codecs="avc1.640029,mp4a.40.2"';
 
 function eligible(file: EngineFile): boolean {
@@ -25,8 +26,12 @@ async function canLoadGrowingVod(): Promise<boolean> {
     !MediaSource.isTypeSupported(H264_AAC)
   )
     return false;
-  const { default: Hls } = await import('hls.js/light');
-  return Hls.isSupported();
+  try {
+    const { default: Hls } = await import('hls.js/light');
+    return Hls.isSupported();
+  } catch {
+    return false;
+  }
 }
 /* eslint-enable lingui/no-unlocalized-strings */
 
@@ -45,14 +50,20 @@ export function venaryoBrowserPlayback(
       file.source.Id === attemptedMediatedSourceId ||
       file.source.IsInfiniteStream ||
       file.source.RequiresOpening ||
-      !(await canLoadGrowingVod()) ||
       signal.aborted
     ) {
       return undefined;
     }
     const itemId = file.item.Id;
     if (!itemId) return undefined;
-    return openVenaryoHls({
+    const progressiveVodHls = await canLoadGrowingVod();
+    if (
+      signal.aborted ||
+      (!progressiveVodHls &&
+        (!el.canPlayType(NATIVE_HLS) || !el.canPlayType(H264_AAC)))
+    )
+      return undefined;
+    const lease = await openVenaryoHls({
       client,
       pageUrl: window.location.href,
       enabled: true,
@@ -64,6 +75,12 @@ export function venaryoBrowserPlayback(
       signal,
       onLeaseFailure,
     });
+    // The existing exact/named fallback also works on a native-only browser.
+    // Neither this legacy lane nor its scope depends on automatic selection.
+    return (
+      lease &&
+      (progressiveVodHls ? { ...lease, progressiveVodHls: true } : lease)
+    );
   });
 }
 

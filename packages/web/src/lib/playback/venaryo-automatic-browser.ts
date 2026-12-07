@@ -12,13 +12,21 @@ export function useAutomaticVenaryoPlayback(
     readonly client: JellyfinClient;
     readonly itemId: string;
     readonly lease?: AutomaticVenaryoHlsPlayback;
+    readonly attemptedSourceId?: string;
   }>();
   const abandoned = React.useRef(false);
   const lifetime = React.useRef<AbortController | undefined>(undefined);
   const discard = React.useCallback(() => {
     abandoned.current = true;
     lifetime.current?.abort();
-    setResult({ client, itemId });
+    setResult((previous) => ({
+      client,
+      itemId,
+      attemptedSourceId:
+        previous?.client === client && previous.itemId === itemId
+          ? previous.attemptedSourceId
+          : undefined,
+    }));
   }, [client, itemId]);
   React.useEffect(() => {
     if (!enabled || abandoned.current) return;
@@ -36,7 +44,7 @@ export function useAutomaticVenaryoPlayback(
         return;
       }
       if (!lease) abandoned.current = true;
-      setResult({ client, itemId, lease });
+      setResult({ client, itemId, lease, attemptedSourceId: lease?.sourceId });
     });
     return () => {
       controller.abort();
@@ -49,6 +57,7 @@ export function useAutomaticVenaryoPlayback(
   return {
     pending: enabled && !here && !abandoned.current,
     lease: enabled ? here?.lease : undefined,
+    attemptedSourceId: here?.attemptedSourceId,
     discard,
   };
 }

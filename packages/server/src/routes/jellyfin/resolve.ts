@@ -268,12 +268,42 @@ export async function resolveVenaryoLeadingSource(
 ): Promise<MediaSourceRecord | undefined> {
   signal.throwIfAborted();
   if (encodeItemId(descriptor) !== itemId) return undefined;
+  const target = await playTargetFor(ctx, descriptor);
+  if (!target) return undefined;
+  signal.throwIfAborted();
+  const engine = await ctx.engine();
+  signal.throwIfAborted();
+  // The managed projection cannot do ordinary late subtitle enrichment.
+  // Use the resolved playback id, which may differ from the item descriptor.
+  // Merged resource manifests can overmatch; any such uncertainty stays native.
+  if (
+    engine
+      .getResources()
+      .some(
+        (resource) =>
+          resource.name === constants.SUBTITLES_RESOURCE &&
+          resource.types.includes(target.type) &&
+          (!resource.idPrefixes?.length ||
+            resource.idPrefixes.some((prefix) =>
+              target.videoId.startsWith(prefix)
+            ))
+      ) ||
+    engine
+      .getFailedAddons()
+      .some(
+        (addon) =>
+          !addon.resources?.length ||
+          addon.resources.includes(constants.SUBTITLES_RESOURCE)
+      )
+  )
+    return undefined;
   const resolved = await resolveUncached(
     ctx,
     descriptor,
     itemId,
     undefined,
-    true
+    true,
+    target
   );
   signal.throwIfAborted();
   return resolved?.sources.find((source) => !source.notice);
@@ -306,9 +336,10 @@ async function resolveUncached(
   itemId: string,
   /** Only legacy resolution supplies a scope and publishes its playback memo. */
   scope: string | undefined,
-  everyVersion: boolean
+  everyVersion: boolean,
+  resolvedTarget?: PlayTarget
 ): Promise<PlaybackMemo | null> {
-  const target = await playTargetFor(ctx, d);
+  const target = resolvedTarget ?? (await playTargetFor(ctx, d));
   if (!target) return null;
 
   const engine = await ctx.engine();

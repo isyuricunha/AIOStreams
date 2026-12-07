@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import {
   makeVenaryoStartupTransition,
   stageVenaryoAutomaticIntent,
+  stageVenaryoNativeContinuation,
   takeVenaryoAutomaticIntent,
+  takeVenaryoNativeContinuation,
 } from './venaryo-automatic.js';
 import { playPreparedVenaryo } from './venaryo-automatic-engine.js';
 import type { EngineEvent, EngineFactory, EngineFile } from './engine.js';
@@ -222,4 +224,35 @@ test('unowned, expired and invalid starts never ask for candidates', async () =>
     )(0, alive.signal),
     false
   );
+});
+
+test('an internal native continuation carries only the exact source and rounded position once', () => {
+  const next = {
+    ...selection,
+    sourceId: 'prepared',
+    startMs: 12_345.6,
+    viewer,
+  };
+  stageVenaryoNativeContinuation(next);
+  assert.equal(takeVenaryoAutomaticIntent({ ...selection }), undefined);
+  const rounded = { ...next, startMs: 12_346 };
+  assert.equal(takeVenaryoNativeContinuation(rounded)?.viewer, viewer);
+  assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
+  for (const other of [
+    { itemId: 'other' },
+    { sourceId: 'different' },
+    { startMs: 12_345 },
+    { playlist: 'later-play' },
+  ]) {
+    stageVenaryoNativeContinuation(next);
+    assert.equal(
+      takeVenaryoNativeContinuation({ ...rounded, ...other }),
+      undefined
+    );
+    assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
+  }
+  stageVenaryoNativeContinuation(next);
+  stageVenaryoAutomaticIntent(selection.itemId, viewer);
+  assert.equal(takeVenaryoNativeContinuation(rounded), undefined);
+  assert.equal(takeVenaryoAutomaticIntent(selection)?.viewer, viewer);
 });

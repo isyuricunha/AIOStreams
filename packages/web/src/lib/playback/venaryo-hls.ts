@@ -46,6 +46,8 @@ export interface AutomaticVenaryoHlsPlayback extends VenaryoHlsPlayback {
 
 export interface VenaryoHlsPlayback {
   readonly url: string;
+  /** A built-in browser with verified MSE may use the progressive VOD lane. */
+  readonly progressiveVodHls?: true;
   /** Best-effort release. This grant is not a Jellyfin playback reporting session. */
   close(): Promise<void>;
 }

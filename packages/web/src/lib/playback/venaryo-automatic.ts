@@ -6,9 +6,18 @@ export interface VenaryoAutomaticIntent {
 }
 
 let pending: VenaryoAutomaticIntent | undefined;
+export interface VenaryoNativeContinuation {
+  readonly itemId: string;
+  readonly sourceId: string;
+  readonly startMs: number;
+  readonly viewer: object;
+}
+let continuing:
+  (VenaryoNativeContinuation & { readonly expiresAt: number }) | undefined;
 const HANDOFF_MS = 2_000;
 
 export function stageVenaryoAutomaticIntent(itemId: string, viewer: object) {
+  continuing = undefined;
   pending = { itemId, viewer, expiresAt: performance.now() + HANDOFF_MS };
 }
 
@@ -32,6 +41,41 @@ export function takeVenaryoAutomaticIntent({
     startMs === 0 &&
     !playlist
     ? previous
+    : undefined;
+}
+
+/** Carry only an internal same-source retry into its keyed native player. */
+export function stageVenaryoNativeContinuation(
+  next: VenaryoNativeContinuation
+) {
+  pending = undefined;
+  continuing = {
+    ...next,
+    startMs: Math.round(next.startMs),
+    expiresAt: performance.now() + HANDOFF_MS,
+  };
+}
+
+export function takeVenaryoNativeContinuation({
+  itemId,
+  sourceId,
+  startMs,
+  playlist,
+}: {
+  itemId?: string;
+  sourceId?: string;
+  startMs?: number;
+  playlist?: string;
+}): VenaryoNativeContinuation | undefined {
+  const next = continuing;
+  continuing = undefined;
+  return next &&
+    next.expiresAt > performance.now() &&
+    !playlist &&
+    next.itemId === itemId &&
+    next.sourceId === sourceId &&
+    next.startMs === startMs
+    ? next
     : undefined;
 }
 
