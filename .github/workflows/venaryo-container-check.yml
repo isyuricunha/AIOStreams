@@ -83,3 +83,14 @@ jobs:
           CHECK_RUNTIME
           docker run --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges --rm -i \
             --user 65534:65534 --entrypoint /bin/sh venaryo-local:check < .github/scripts/test-venaryo-packaged-media.sh
+      - name: Exercise packaged binaries without AVX2 (emulated Ivy Bridge)
+        if: matrix.arch == 'amd64'
+        run: |
+          if ! command -v qemu-x86_64-static >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-user-static
+          fi
+          bash .github/scripts/test-venaryo-ivybridge.sh
+      - name: Check OCI archive handling without registry access
+        run: |
+          skopeo --version
+          python3 scripts/docker/test-image-index.py
