@@ -116,3 +116,28 @@ export type {
   RunPlayChainConfig,
   RunPlayChainResult,
 } from './main/failover.js';
+export {
+  StreamHealthEngine,
+  type HealthSource,
+  type StreamHealth,
+} from './playback/health.js';
+export {
+  createHttpSourceReader,
+  HttpSourceError,
+  type ProgressiveHttpReader,
+} from './playback/http-source.js';
+export {
+  HlsWorker,
+  HlsWorkerError,
+  type HlsInputFormat,
+  type HlsPlaybackPlan,
+  type HlsArtifact,
+  type HlsJob,
+} from './playback/hls-worker.js';
+export {
+  ExactSourceProber,
+  ExactSourceProbeError,
+  type ExactSourceObservation,
+} from './playback/exact-source-probe.js';
+export { planPlayback } from './playback/plan.js';
+export { normalizeJellyfinPlaybackProfile } from './playback/jellyfin-profile.js';

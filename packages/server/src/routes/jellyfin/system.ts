@@ -17,6 +17,7 @@ import {
 } from './context.js';
 import { relayMode } from '../../party/mode.js';
 import { prefsScope } from './preferences.js';
+import { advertisesVenaryoPlayback } from './venaryo-native.js';
 
 const router: Router = Router({ mergeParams: true });
 
@@ -128,6 +129,7 @@ router.get(
       HasUpdateAvailable: false,
       EncoderLocation: 'System',
       PackageName: 'aiostreams',
+      ...(advertisesVenaryoPlayback(req) && { VenaryoWebHls: true }),
     });
   })
 );

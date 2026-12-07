@@ -99,6 +99,19 @@ describe('VenaryoPlaybackSessions', () => {
     expect(sessions.permits(owner, second)).toBe(true);
   });
 
+  it('retires an exact server-side allocation without retaining its bearer', () => {
+    const { sessions } = harness();
+    const first = sessions.issue(owner, target)!;
+    const second = sessions.issue(owner, target)!;
+    expect(sessions.issue(owner, target)).toBeUndefined();
+    expect(first.retire()).toBe(true);
+    const replacement = sessions.issue(owner, target)!;
+    expect(first.retire()).toBe(false);
+    expect(sessions.permits(owner, replacement)).toBe(true);
+    expect(sessions.permits(owner, second)).toBe(true);
+    expect(JSON.stringify(first)).not.toContain('retire');
+  });
+
   it('does not carry a grant to another registry or a new process', () => {
     const { sessions } = harness();
     const grant = sessions.issue(owner, target)!;
@@ -327,6 +340,109 @@ describe('VenaryoPlaybackSessions web HLS handoff', () => {
     expect(sessions.revoke(viewer, grant)).toBe(true);
     check.resolve(true);
     expect(await pending).toBe(false);
+  });
+
+  it('allows only the immediately previous cookie within a bounded refresh overlap', async () => {
+    const { sessions, viewer, grant, issue, asset, setTime } = webHarness();
+    const first = cookieHeader(issue().setCookie);
+    setTime(5000);
+    const check = Promise.withResolvers<boolean>();
+    const inFlight = sessions.permitsWebAsset(
+      grant,
+      asset('index.m3u8', first),
+      () => check.promise
+    );
+    const next = cookieHeader(issue().setCookie);
+    check.resolve(true);
+    expect(await inFlight).toBe(true);
+    setTime(14_999);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', first),
+        () => true
+      )
+    ).toBe(true);
+    for (const cookie of [first, next]) {
+      expect(
+        await sessions.permitsWebAsset(
+          grant,
+          asset('index.m3u8', cookie),
+          () => false
+        )
+      ).toBe(false);
+    }
+    setTime(15_000);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', first),
+        () => true
+      )
+    ).toBe(false);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', next),
+        () => true
+      )
+    ).toBe(true);
+    const newest = cookieHeader(issue().setCookie);
+    sessions.revokeViewer(viewer);
+    for (const cookie of [next, newest]) {
+      expect(
+        await sessions.permitsWebAsset(
+          grant,
+          asset('index.m3u8', cookie),
+          () => true
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('never extends the original expiry of a cookie or keeps a third generation', async () => {
+    const { sessions, grant, issue, asset, setTime } = webHarness();
+    const first = cookieHeader(issue().setCookie);
+    setTime(120_005);
+    const next = cookieHeader(issue().setCookie);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', first),
+        () => true
+      )
+    ).toBe(true);
+    setTime(120_010);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', first),
+        () => true
+      )
+    ).toBe(false);
+    const newest = cookieHeader(issue().setCookie);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', next),
+        () => true
+      )
+    ).toBe(true);
+    void issue();
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', next),
+        () => true
+      )
+    ).toBe(false);
+    expect(
+      await sessions.permitsWebAsset(
+        grant,
+        asset('index.m3u8', newest),
+        () => true
+      )
+    ).toBe(true);
   });
 
   it('revokes a logged-out viewer without touching a different sign-in to the same profile', async () => {

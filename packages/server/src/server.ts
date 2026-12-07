@@ -4,6 +4,10 @@ import {
   registerJellyfinTasks,
 } from './routes/jellyfin/index.js';
 import {
+  closeVenaryoPlayback,
+  initializeVenaryoPlayback,
+} from './routes/jellyfin/venaryo-native.js';
+import {
   startMetricsHistory,
   settleMetricsHistory,
   stopMetricsHistory,
@@ -479,6 +483,11 @@ async function start() {
   try {
     startMetricsHistory();
     await initialiseDatabase();
+    try {
+      initializeVenaryoPlayback();
+    } catch {
+      logger.warn('Venaryo web playback is unavailable');
+    }
     // Before anything registers a task: it is the identity runs are recorded
     // under.
     TaskManager.setInstanceId(instanceId());
@@ -547,6 +556,9 @@ async function start() {
 
 async function shutdown() {
   TaskManager.stopAll();
+  await closeVenaryoPlayback().catch(() =>
+    logger.warn('Venaryo playback cleanup failed')
+  );
   stopMetricsHistory();
   await stopFuseMount().catch(() => undefined);
   await stopNfsShare().catch(() => undefined);

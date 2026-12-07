@@ -56,6 +56,7 @@ import {
 import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory, StatsRow } from '@/lib/playback/engine';
 import { videoEngine } from '@/lib/playback/video';
+import { venaryoBrowserPlayback } from '@/lib/playback/venaryo-hls-browser';
 import { playsWithWebGpu } from '@/lib/playback/player-choice';
 import { webGpuEngine } from '@/lib/playback/webgpu';
 import {
@@ -880,8 +881,23 @@ function Player({
     if (transcodes(source))
       return [transcodingEngine(hostPlayer ?? page(), server)];
     if (hostPlayer) return [hostPlayer];
+    const browser = pageEngines(video);
+    if (
+      currentHost().name === 'browser' &&
+      chosenPlayer().kind === 'app' &&
+      !launched &&
+      !maxBitrate &&
+      mayConvert(user)
+    ) {
+      const own = browser.length - 1;
+      browser[own] = venaryoBrowserPlayback(
+        browser[own],
+        client,
+        () => video.current
+      );
+    }
     return [
-      ...pageEngines(video),
+      ...browser,
       ...(source.SupportsTranscoding
         ? [transcodingEngine(page(), server)]
         : []),

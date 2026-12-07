@@ -1,0 +1,487 @@
+import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
+import { Router, type Request, type Response } from 'express';
+import {
+  VenaryoPlaybackSessions,
+  type VenaryoWebEntitlement,
+} from './venaryo-sessions.js';
+
+type Owner = NonNullable<Parameters<VenaryoPlaybackSessions['permits']>[0]>;
+type Resource = Parameters<VenaryoPlaybackSessions['permits']>[1];
+type Target = Parameters<VenaryoPlaybackSessions['issue']>[1];
+
+interface PlaybackProof<Snapshot> {
+  readonly owner: Owner;
+  readonly revision: string;
+  /** The same fresh, authenticated snapshot that produced revision. */
+  readonly snapshot: Snapshot;
+}
+
+interface PlayRequest {
+  readonly target: Target;
+  readonly deviceProfile: object;
+  readonly audioStreamIndex?: number;
+}
+
+interface Artifact {
+  open(name: string): Promise<{ stream: Readable; size: number } | undefined>;
+}
+
+interface HlsJob {
+  readonly ready: Promise<Artifact>;
+  readonly done: Promise<void>;
+  release(): Promise<void>;
+}
+
+interface PreparedSource {
+  readonly target: Target;
+  readonly container: 'mpegts';
+  start(signal: AbortSignal): Promise<HlsJob> | HlsJob;
+}
+
+interface Options<Snapshot> {
+  readonly serverOrigin: string;
+  readonly maxSessions: number;
+  readonly sessionTtlMs: number;
+  /** Authenticates the signed token and mount against a fresh native read. */
+  authenticate(req: Request): Promise<PlaybackProof<Snapshot> | undefined>;
+  /** Resolves only this exact selected source under proof.snapshot. Must not launch a job. */
+  prepareExactSource(
+    proof: PlaybackProof<Snapshot>,
+    play: PlayRequest,
+    signal: AbortSignal
+  ): Promise<PreparedSource | undefined>;
+  isCurrent(entitlement: VenaryoWebEntitlement): Promise<boolean>;
+}
+
+interface Entry {
+  readonly resource: Resource;
+  readonly retireGrant: () => boolean;
+  readonly prepared: PreparedSource;
+  readonly mountPath: string;
+  readonly controller: AbortController;
+  readonly expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  job?: Promise<HlsJob>;
+  artifact?: Artifact;
+}
+
+const ID = /^[0-9a-f]{32}$/;
+const TS_ASSET = /^(?:index\.m3u8|segment-\d{6}\.ts)$/;
+const PREPARED_IDLE_MS = 120_000;
+const FIRST_PARTY_MOUNT =
+  /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/;
+const PREPARE_FIELDS = new Set([
+  'IsPlayback',
+  'VenaryoWebHls',
+  'MediaSourceId',
+  'DeviceProfile',
+  'AudioStreamIndex',
+  'SubtitleStreamIndex',
+]);
+
+function readPlayRequest(req: Request): PlayRequest | undefined {
+  const itemId = req.params.itemId;
+  const body = req.body;
+  if (
+    typeof itemId !== 'string' ||
+    !ID.test(itemId) ||
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    Object.keys(body).some((field) => !PREPARE_FIELDS.has(field)) ||
+    body.IsPlayback !== true ||
+    body.VenaryoWebHls !== true ||
+    typeof body.MediaSourceId !== 'string' ||
+    !ID.test(body.MediaSourceId) ||
+    body.MediaSourceId === itemId ||
+    !body.DeviceProfile ||
+    typeof body.DeviceProfile !== 'object' ||
+    Array.isArray(body.DeviceProfile) ||
+    body.SubtitleStreamIndex !== -1 ||
+    (body.AudioStreamIndex !== undefined &&
+      (!Number.isSafeInteger(body.AudioStreamIndex) ||
+        body.AudioStreamIndex < 0))
+  )
+    return undefined;
+  return {
+    target: { itemId, sourceId: body.MediaSourceId },
+    deviceProfile: body.DeviceProfile,
+    audioStreamIndex: body.AudioStreamIndex,
+  };
+}
+
+function resourceOf(req: Request): Resource | undefined {
+  const { itemId, sourceId, playSessionId } = req.params;
+  if (
+    typeof itemId !== 'string' ||
+    !ID.test(itemId) ||
+    typeof sourceId !== 'string' ||
+    !ID.test(sourceId) ||
+    typeof playSessionId !== 'string' ||
+    !ID.test(playSessionId)
+  )
+    return undefined;
+  return { itemId, sourceId, playSessionId };
+}
+
+function sentAuthorization(req: Request): boolean {
+  return [
+    'Authorization',
+    'X-Emby-Authorization',
+    'X-Emby-Token',
+    'X-MediaBrowser-Token',
+  ].some((name) => req.get(name) !== undefined);
+}
+
+function controllerFor(res: Response): AbortController {
+  const controller = new AbortController();
+  if (res.destroyed) controller.abort();
+  else
+    res.once('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+  return controller;
+}
+
+/**
+ * Private TS-only HTTP adapter. Mount only when exact-source probing, fresh
+ * Jellyfin auth, and the first-party browser integration are available. Use its
+ * shutdown and logout hooks; leave the ordinary Jellyfin routes unchanged.
+ */
+export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
+  router: Router;
+  revokeViewer(owner: Owner): Promise<void>;
+  close(): Promise<void>;
+} {
+  const origin = URL.parse(options.serverOrigin);
+  if (origin?.protocol !== 'https:' || origin.origin !== options.serverOrigin)
+    throw new TypeError('Venaryo requires a configured HTTPS origin');
+  const router = Router({
+    mergeParams: true,
+    caseSensitive: true,
+    strict: true,
+  });
+  const sessions = new VenaryoPlaybackSessions({
+    maxSessions: options.maxSessions,
+    ttlMs: options.sessionTtlMs,
+  });
+  const entries = new Map<string, Entry>();
+  const prepares = new Set<AbortController>();
+  let closed = false;
+  let closePromise: Promise<void> | undefined;
+
+  function transport(req: Request) {
+    return {
+      serverOrigin: options.serverOrigin,
+      mountPath: req.baseUrl,
+      secure: req.secure && req.get('Host') === origin!.host,
+      originHeader: req.get('Origin'),
+      fetchSite: req.get('Sec-Fetch-Site'),
+    };
+  }
+
+  function firstParty(req: Request, post = false): boolean {
+    const web = transport(req);
+    return (
+      !closed &&
+      web.secure &&
+      web.fetchSite === 'same-origin' &&
+      FIRST_PARTY_MOUNT.test(web.mountPath) &&
+      !req.originalUrl.includes('?') &&
+      (post || web.originHeader !== undefined
+        ? web.originHeader === options.serverOrigin
+        : true)
+    );
+  }
+
+  async function proof(
+    req: Request
+  ): Promise<PlaybackProof<Snapshot> | undefined> {
+    if (!sentAuthorization(req)) return undefined;
+    try {
+      const value = await options.authenticate(req);
+      return value?.owner.apiKey === null && value.owner.token && value.revision
+        ? value
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function remove(entry: Entry): Promise<void> {
+    if (entries.get(entry.resource.playSessionId) !== entry) return;
+    entries.delete(entry.resource.playSessionId);
+    entry.retireGrant();
+    clearTimeout(entry.timer);
+    entry.controller.abort();
+    if (entry.job) await entry.job.then((job) => job.release()).catch(() => {});
+  }
+
+  const preparePath = '/Items/:itemId/Venaryo/Prepare';
+  const sessionPath = '/Videos/:itemId/Venaryo/:sourceId/:playSessionId';
+  router.post(preparePath, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const play = firstParty(req, true) && readPlayRequest(req);
+    if (!play || !sentAuthorization(req)) {
+      res.status(404).end();
+      return;
+    }
+    if (entries.size + prepares.size >= options.maxSessions) {
+      res.status(503).end();
+      return;
+    }
+    const controller = controllerFor(res);
+    prepares.add(controller);
+    let retained: Entry | undefined;
+    try {
+      const verified = await proof(req);
+      if (!verified || closed || controller.signal.aborted) {
+        res.status(404).end();
+        return;
+      }
+      const prepared = await options.prepareExactSource(
+        verified,
+        play,
+        controller.signal
+      );
+      if (
+        !prepared ||
+        prepared.container !== 'mpegts' ||
+        prepared.target.itemId !== play.target.itemId ||
+        prepared.target.sourceId !== play.target.sourceId ||
+        closed ||
+        controller.signal.aborted
+      ) {
+        res.status(404).end();
+        return;
+      }
+      if (
+        (await options.isCurrent({
+          uuid: verified.owner.uuid,
+          profileId: verified.owner.profile.id,
+          revision: verified.revision,
+        })) !== true ||
+        closed ||
+        controller.signal.aborted
+      ) {
+        res.status(404).end();
+        return;
+      }
+      const resource = sessions.issue(
+        verified.owner,
+        play.target,
+        verified.revision
+      );
+      if (!resource) {
+        res.status(503).end();
+        return;
+      }
+      const web = sessions.issueWebAccess(
+        verified.owner,
+        resource,
+        {
+          ...transport(req),
+          optedIn: true,
+        },
+        verified.revision
+      );
+      if (!web) {
+        resource.retire();
+        res.status(404).end();
+        return;
+      }
+      const entry: Entry = {
+        resource,
+        retireGrant: resource.retire,
+        prepared,
+        mountPath: req.baseUrl,
+        controller,
+        expiresAt: performance.now() + options.sessionTtlMs,
+        timer: setTimeout(
+          () => void remove(entry),
+          Math.min(PREPARED_IDLE_MS, options.sessionTtlMs)
+        ).unref(),
+      };
+      entries.set(resource.playSessionId, entry);
+      retained = entry;
+      controller.signal.addEventListener('abort', () => void remove(entry), {
+        once: true,
+      });
+      res.append('Set-Cookie', web.setCookie).json({
+        TranscodingUrl: resource.manifestPath,
+        PlaySessionId: resource.playSessionId,
+      });
+    } catch {
+      if (retained) await remove(retained);
+      if (!res.headersSent) res.status(503).end();
+      else res.destroy();
+    } finally {
+      prepares.delete(controller);
+      if (!retained) controller.abort();
+    }
+  });
+
+  router.post(`${sessionPath}/Lease`, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const resource = firstParty(req, true) && resourceOf(req);
+    const entry = resource && entries.get(resource.playSessionId);
+    if (!resource || !entry || entry.mountPath !== req.baseUrl) {
+      res.status(404).end();
+      return;
+    }
+    const verified = await proof(req);
+    const web =
+      verified &&
+      entries.get(resource.playSessionId) === entry &&
+      sessions.issueWebAccess(
+        verified.owner,
+        resource,
+        {
+          ...transport(req),
+          optedIn: true,
+        },
+        verified.revision
+      );
+    if (!web) {
+      res.status(404).end();
+      return;
+    }
+    res.append('Set-Cookie', web.setCookie).status(204).end();
+  });
+
+  router.delete(sessionPath, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const resource = firstParty(req, true) && resourceOf(req);
+    const entry = resource && entries.get(resource.playSessionId);
+    const verified =
+      entry && entry.mountPath === req.baseUrl ? await proof(req) : undefined;
+    if (
+      !resource ||
+      !entry ||
+      !verified ||
+      !sessions.revoke(verified.owner, resource)
+    ) {
+      res.status(404).end();
+      return;
+    }
+    await remove(entry);
+    res.status(204).end();
+  });
+
+  async function serveAsset(req: Request, res: Response): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store');
+    const resource = firstParty(req) && resourceOf(req);
+    const asset = req.params.asset;
+    const entry = resource && entries.get(resource.playSessionId);
+    if (
+      !resource ||
+      !entry ||
+      typeof asset !== 'string' ||
+      !TS_ASSET.test(asset)
+    ) {
+      res.status(404).end();
+      return;
+    }
+    const existingAuth = sentAuthorization(req)
+      ? ((await proof(req))?.owner ?? null)
+      : undefined;
+    const allowed = () =>
+      sessions.permitsWebAsset(
+        resource,
+        {
+          ...transport(req),
+          method: req.method,
+          pathname: req.originalUrl,
+          asset,
+          cookieHeader: req.get('Cookie'),
+          headerAuth: existingAuth,
+        },
+        (entitlement) => options.isCurrent(entitlement)
+      );
+    if (!(await allowed()) || entry.controller.signal.aborted) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      if (!entry.artifact) {
+        if (!entry.job && req.method === 'GET' && asset === 'index.m3u8') {
+          clearTimeout(entry.timer);
+          entry.timer = setTimeout(
+            () => void remove(entry),
+            Math.max(0, entry.expiresAt - performance.now())
+          ).unref();
+          entry.job = Promise.resolve().then(() => {
+            if (entry.controller.signal.aborted)
+              throw new Error('Playback ended');
+            return entry.prepared.start(entry.controller.signal);
+          });
+          void entry.job
+            .then((job) => {
+              void job.ready.catch(() => remove(entry));
+              return job.done;
+            })
+            .catch(() => remove(entry));
+        }
+        if (!entry.job || asset !== 'index.m3u8' || req.method !== 'GET') {
+          res.status(404).end();
+          return;
+        }
+        const job = await entry.job;
+        const artifact = await job.ready;
+        if (!(await allowed()) || entry.controller.signal.aborted) {
+          res.status(404).end();
+          return;
+        }
+        entry.artifact = artifact;
+      }
+      const file = await entry.artifact.open(asset);
+      if (
+        !file ||
+        !Number.isSafeInteger(file.size) ||
+        file.size < 1 ||
+        entry.controller.signal.aborted
+      ) {
+        file?.stream.destroy();
+        res.status(404).end();
+        return;
+      }
+      res.setHeader(
+        'Content-Type',
+        asset === 'index.m3u8' ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
+      );
+      res.setHeader('Content-Length', file.size);
+      if (req.method === 'HEAD') {
+        file.stream.destroy();
+        res.end();
+        return;
+      }
+      await pipeline(file.stream, res);
+    } catch {
+      if (res.headersSent) res.destroy();
+      else res.status(503).end();
+    }
+  }
+
+  router.get(`${sessionPath}/:asset`, serveAsset);
+  router.head(`${sessionPath}/:asset`, serveAsset);
+  return {
+    router,
+    async revokeViewer(owner: Owner): Promise<void> {
+      const owned = [...entries.values()].filter((entry) =>
+        sessions.permits(owner, entry.resource)
+      );
+      sessions.revokeViewer(owner);
+      await Promise.all(owned.map(remove));
+    },
+    close(): Promise<void> {
+      if (closePromise) return closePromise;
+      closed = true;
+      for (const prepare of prepares) prepare.abort();
+      closePromise = Promise.all([...entries.values()].map(remove)).then(
+        () => undefined
+      );
+      return closePromise;
+    },
+  };
+}

@@ -29,6 +29,7 @@ import imagesRouter from './images.js';
 import playstateRouter from './playstate.js';
 import playlistsRouter from './playlists.js';
 import webRouter from './web.js';
+import { venaryoPlaybackRouter } from './venaryo-native.js';
 import { jellyfinWebRoot } from '../../app.js';
 
 export const jellyfinCors: express.RequestHandler = (req, res, next) => {
@@ -205,6 +206,7 @@ export function createJellyfinRouter(): Router {
     }
   );
 
+  router.use(venaryoPlaybackRouter);
   router.use(jellyfinContext);
   router.use(webRouter);
   router.use(systemRouter);

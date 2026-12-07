@@ -1,0 +1,359 @@
+/* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { openVenaryoHls, type VenaryoHlsRequest } from './venaryo-hls.js';
+
+const origin = 'https://video.example.test';
+const base = origin + '/jellyfin';
+const pageUrl = base + '/web/#/player';
+const itemId = 'a1'.repeat(16);
+const sourceId = 'a6'.repeat(16);
+const grant = 'b1'.repeat(16);
+const token = 'fixture-token-not-an-id';
+const path = `/Videos/${itemId}/Venaryo/${sourceId}/${grant}`;
+const prepare = `${base}/Items/${itemId}/Venaryo/Prepare`;
+const manifest = base + path + '/index.m3u8';
+const reply = () =>
+  Response.json({
+    TranscodingUrl: path + '/index.m3u8',
+    PlaySessionId: grant,
+  });
+const authorization = `MediaBrowser Token="${token}"`;
+const initial: VenaryoHlsRequest = {
+  enabled: true,
+  capability: true,
+  client: { base, token, authorization },
+  pageUrl,
+  itemId,
+  source: { Id: sourceId, aiostreams: { id: sourceId } },
+  deviceProfile: { TranscodingProfiles: [{ Container: 'ts' }] },
+  onLeaseFailure: () => assert.fail('unexpected lease failure'),
+};
+
+function harness(
+  respond: (request: Request) => Response | Promise<Response> = (request) =>
+    request.method === 'POST' && request.url === prepare
+      ? reply()
+      : new Response(null, { status: 204 })
+) {
+  const page = new EventTarget();
+  const calls: Request[] = [];
+  return {
+    page,
+    calls,
+    async fetch(input: RequestInfo | URL, init?: RequestInit) {
+      const request = new Request(input, init);
+      calls.push(request);
+      return respond(request);
+    },
+  };
+}
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test('prepares exact opaque path with same-origin authenticated control and cookie-only media URL', async () => {
+  const io = harness();
+  const handle = await openVenaryoHls({ ...initial, audioStreamIndex: 0 }, io);
+  assert.equal(handle?.url, manifest);
+  assert.equal(handle.url.includes(token), false);
+  assert.equal(new URL(handle.url).search, '');
+  assert.equal(new URL(handle.url).hash, '');
+  const first = io.calls[0];
+  assert.equal(first.url, prepare);
+  assert.equal(first.mode, 'same-origin');
+  assert.equal(first.credentials, 'same-origin');
+  assert.equal(first.redirect, 'error');
+  assert.equal(first.referrerPolicy, 'origin');
+  assert.equal(first.cache, 'no-store');
+  assert.equal(first.keepalive, false);
+  assert.equal(first.headers.get('Authorization'), authorization);
+  assert.deepEqual(await first.json(), {
+    IsPlayback: true,
+    VenaryoWebHls: true,
+    MediaSourceId: sourceId,
+    DeviceProfile: initial.deviceProfile,
+    SubtitleStreamIndex: -1,
+    AudioStreamIndex: 0,
+  });
+  assert.equal(handle.close(), handle.close());
+  await handle.close();
+  assert.deepEqual(
+    io.calls.map(({ method, url, keepalive }) => [method, url, keepalive]),
+    [
+      ['POST', prepare, false],
+      ['DELETE', base + path, true],
+    ]
+  );
+  assert.equal(io.calls[1].headers.get('Authorization'), authorization);
+});
+
+test('does not negotiate on insecure, other-origin, other-mount, default-off, or non-exact input', async () => {
+  const io = harness();
+  for (const change of [
+    { enabled: false },
+    { capability: false },
+    { capability: 'true' },
+    { client: { ...initial.client, token: null } },
+    { client: { ...initial.client, base: origin + '/jellyfin?token=secret' } },
+    {
+      client: {
+        ...initial.client,
+        base: 'https://user@video.example.test/jellyfin',
+      },
+    },
+    { pageUrl: 'http://video.example.test/jellyfin/web/' },
+    { pageUrl: 'https://other.example.test/jellyfin/web/' },
+    { pageUrl: origin + '/jellyfin/u/profile/web/' },
+    { pageUrl: origin + '/unrelated' },
+    { source: { Id: itemId, aiostreams: { id: itemId } } },
+    { source: { Id: sourceId, aiostreams: { id: itemId } } },
+    { source: { Id: sourceId } },
+    { source: { ...initial.source, IsInfiniteStream: true } },
+    {
+      source: { ...initial.source, aiostreams: { id: sourceId, torrent: {} } },
+    },
+    { itemId: '../unexpected' },
+    { audioStreamIndex: -1 },
+  ] satisfies Partial<VenaryoHlsRequest>[]) {
+    assert.equal(
+      await openVenaryoHls({ ...initial, ...change }, io),
+      undefined
+    );
+  }
+  assert.deepEqual(io.calls, []);
+});
+
+test('accepts canonical personal and profile mounts without dropping their path', async () => {
+  for (const mount of ['/jellyfin/p/a123456789', '/jellyfin/u/profile_1']) {
+    const scopedBase = origin + mount;
+    const io = harness((request) =>
+      request.method === 'POST' ? reply() : new Response(null, { status: 204 })
+    );
+    const handle = await openVenaryoHls(
+      {
+        ...initial,
+        client: { ...initial.client, base: scopedBase },
+        pageUrl: scopedBase + '/web/index.html#/player',
+      },
+      io
+    );
+    assert.equal(handle?.url, scopedBase + path + '/index.m3u8');
+    await handle.close();
+    assert.equal(
+      io.calls[0].url,
+      `${scopedBase}/Items/${itemId}/Venaryo/Prepare`
+    );
+    assert.equal(io.calls[1].url, scopedBase + path);
+  }
+});
+
+test('rejects any returned URL not exactly bound to the chosen item, source, and grant', async () => {
+  for (const TranscodingUrl of [
+    'https://elsewhere.example.test' + path + '/index.m3u8',
+    origin + path + '/index.m3u8',
+    '//local.example.test' + path + '/index.m3u8',
+    path + '/index.m3u8?Token=fixture-credential',
+    path + '/index.m3u8#fragment',
+    path + '/wrong/../index.m3u8',
+    path + '/%69ndex.m3u8',
+    path.replace(sourceId, 'c1'.repeat(16)) + '/index.m3u8',
+    path.replace(itemId, 'c1'.repeat(16)) + '/index.m3u8',
+    path.replace(grant, 'c1'.repeat(16)) + '/index.m3u8',
+  ]) {
+    const io = harness(() =>
+      Response.json({ PlaySessionId: grant, TranscodingUrl })
+    );
+    assert.equal(await openVenaryoHls(initial, io), undefined);
+    assert.equal(io.calls.length, 1);
+  }
+  const io = harness(() => reply());
+  assert.equal(
+    await openVenaryoHls(
+      {
+        ...initial,
+        client: { ...initial.client, token: grant },
+      },
+      io
+    ),
+    undefined
+  );
+  assert.equal(io.calls.length, 1);
+});
+
+test('optional route decline, malformed response, or rejected request does not disable fallback', async () => {
+  for (const respond of [
+    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status: 503 }),
+    () => new Response('not JSON', { status: 200 }),
+    () => {
+      throw new Error('network unavailable');
+    },
+  ]) {
+    const io = harness(respond);
+    assert.equal(await openVenaryoHls(initial, io), undefined);
+    assert.equal(io.calls.length, 1);
+  }
+});
+
+test('closes once on page exit and owns no requests after cleanup', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const io = harness();
+  const handle = await openVenaryoHls(initial, io);
+  assert.ok(handle);
+  io.page.dispatchEvent(new Event('pagehide'));
+  io.page.dispatchEvent(new Event('pagehide'));
+  await handle.close();
+  t.mock.timers.tick(180_000);
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['POST', 'DELETE']
+  );
+});
+
+test('does not start a session when cancelled and aborts an in-flight preparation', async () => {
+  const controller = new AbortController();
+  const io = harness(
+    (request) =>
+      new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener(
+          'abort',
+          () => reject(request.signal.reason),
+          { once: true }
+        );
+      })
+  );
+  const pending = openVenaryoHls({ ...initial, signal: controller.signal }, io);
+  controller.abort();
+  assert.equal(await pending, undefined);
+  assert.equal(io.calls[0].signal.aborted, true);
+  assert.equal(
+    await openVenaryoHls({ ...initial, signal: controller.signal }, io),
+    undefined
+  );
+  assert.equal(io.calls.length, 1);
+});
+
+test('negotiation has a deadline and falls back without a retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const io = harness(
+    (request) =>
+      new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener(
+          'abort',
+          () => reject(request.signal.reason),
+          { once: true }
+        );
+      })
+  );
+  const pending = openVenaryoHls(initial, io);
+  t.mock.timers.tick(25_000);
+  assert.equal(await pending, undefined);
+  assert.equal(io.calls[0].signal.aborted, true);
+  assert.equal(io.calls.length, 1);
+});
+
+test('renewals do not overlap, are header-authenticated, and release a denied session', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const lease = Promise.withResolvers<Response>();
+  let renewals = 0;
+  let failures = 0;
+  const io = harness((request) => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (request.url === prepare) return reply();
+    assert.equal(request.url, `${base}${path}/Lease`);
+    assert.equal(request.headers.get('Authorization'), authorization);
+    assert.equal(request.redirect, 'error');
+    return ++renewals === 1
+      ? lease.promise
+      : new Response(null, { status: 404 });
+  });
+  const handle = await openVenaryoHls(
+    {
+      ...initial,
+      onLeaseFailure: () => {
+        failures++;
+      },
+    },
+    io
+  );
+  assert.ok(handle);
+  t.mock.timers.tick(60_000);
+  t.mock.timers.tick(500);
+  assert.equal(renewals, 1);
+  lease.resolve(new Response(null, { status: 204 }));
+  await tick();
+  t.mock.timers.tick(60_000);
+  await tick();
+  assert.equal(renewals, 2);
+  assert.equal(failures, 1);
+  assert.equal(io.calls.at(-1)?.method, 'DELETE');
+  await handle.close();
+  t.mock.timers.tick(180_000);
+  assert.equal(io.calls.length, 4);
+});
+
+test('teardown cancels an outstanding lease renewal without triggering fallback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const lease = Promise.withResolvers<Response>();
+  const io = harness((request) => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    return request.url === prepare ? reply() : lease.promise;
+  });
+  const handle = await openVenaryoHls(
+    { ...initial, signal: controller.signal },
+    io
+  );
+  assert.ok(handle);
+  t.mock.timers.tick(60_000);
+  assert.equal(io.calls.length, 2);
+  controller.abort();
+  await handle.close();
+  assert.equal(io.calls[1].signal.aborted, true);
+  lease.resolve(new Response(null, { status: 204 }));
+  await tick();
+  t.mock.timers.tick(180_000);
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['POST', 'POST', 'DELETE']
+  );
+});
+
+test('discovers only the authenticated private feature at the exact mount before preparing', async () => {
+  const opts = { ...initial };
+  delete opts.capability;
+  const io = harness((request) => {
+    if (request.method === 'GET') {
+      assert.equal(request.url, base + '/System/Info');
+      assert.equal(request.headers.get('Authorization'), authorization);
+      return Response.json({ VenaryoWebHls: true });
+    }
+    return request.method === 'POST'
+      ? reply()
+      : new Response(null, { status: 204 });
+  });
+  const handle = await openVenaryoHls(opts, io);
+  assert.equal(handle?.url, manifest);
+  await handle.close();
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['GET', 'POST', 'DELETE']
+  );
+});
+
+test('an ordinary server gets no prepare request if private discovery is unavailable', async () => {
+  const opts = { ...initial };
+  delete opts.capability;
+  for (const result of [
+    () => Response.json({}),
+    () => Response.json({ VenaryoWebHls: 'true' }),
+    () => new Response(null, { status: 404 }),
+  ]) {
+    const io = harness(result);
+    assert.equal(await openVenaryoHls(opts, io), undefined);
+    assert.deepEqual(
+      io.calls.map(({ method }) => method),
+      ['GET']
+    );
+  }
+});

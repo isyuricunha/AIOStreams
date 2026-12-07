@@ -1,0 +1,244 @@
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+import {
+  createHttpSourceReader,
+  ExactSourceProber,
+  type ExactSourceObservation,
+  HlsWorker,
+  StreamHealthEngine,
+  type bootstrap,
+  type HealthSource,
+  type HlsJob,
+  type HlsPlaybackPlan,
+  type ProgressiveHttpReader,
+  type StreamHealth,
+} from '@aiostreams/core';
+
+export interface VenaryoOpenSource {
+  /** Read metadata from the same exact authorized representation used for packaging. */
+  observe(signal?: AbortSignal): Promise<ExactSourceObservation>;
+  /** A successful observation is required. No caller-supplied file metadata. */
+  start(plan: HlsPlaybackPlan, signal?: AbortSignal): HlsJob;
+}
+
+export interface VenaryoRuntime {
+  /** Reachability/format hints only. Not trusted metadata or authorization for HLS. */
+  probe(source: HealthSource, signal?: AbortSignal): Promise<StreamHealth>;
+  /** The optional signal owns the whole source lease, not just its opening request. */
+  openSource(
+    source: HealthSource,
+    signal?: AbortSignal
+  ): Promise<VenaryoOpenSource>;
+  close(): Promise<void>;
+}
+
+export class VenaryoRuntimeError extends Error {
+  constructor(
+    readonly code:
+      | 'closed'
+      | 'cancelled'
+      | 'unsupported-source'
+      | 'unobserved-source'
+      | 'source-in-use'
+      | 'cleanup-failed'
+  ) {
+    super(`Venaryo runtime: ${code}`);
+    this.name = 'VenaryoRuntimeError';
+  }
+}
+
+function headerlessSource(source: HealthSource): HealthSource {
+  // These operator grants deliberately do not authorize upstream headers. Never
+  // strip required headers and then attempt to use the source without them.
+  if (Object.keys(source.headers ?? {}).length !== 0)
+    throw new VenaryoRuntimeError('unsupported-source');
+  return {
+    principalScope: source.principalScope,
+    credentialScope: source.credentialScope,
+    url: source.url,
+  };
+}
+
+const MAX_PROBE_INPUT_BYTES = 24 * 1024 ** 2;
+const MIN_PROBE_INPUT_BYTES = 4096;
+
+function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The native FFPROBE_PATH accepts the default bare name. Resolve it without a shell. */
+function resolveFfprobePath(path: string): string | undefined {
+  if (isAbsolute(path)) return executable(path) ? path : undefined;
+  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(path) || path.trim() !== path)
+    return undefined;
+  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+    // Ignore implicit current-directory entries and relative directories.
+    if (!isAbsolute(entry)) continue;
+    const candidate = join(entry, path);
+    if (executable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Owned by one server instance, with no route, process hook, or work on import. */
+export function createVenaryoRuntime(
+  config: typeof bootstrap.venaryoPlayback,
+  ffprobePath: string
+): VenaryoRuntime | undefined {
+  if (!config.enabled || config.origins.length === 0) return undefined;
+
+  // Do not advertise the optional path if either executable is absent. This
+  // checks availability only; it does not claim that a runtime can encode.
+  const maxSourceBytes = config.maxInputBytes;
+  const maxProbeBytes = Math.min(maxSourceBytes, MAX_PROBE_INPUT_BYTES);
+  if (
+    maxProbeBytes < MIN_PROBE_INPUT_BYTES ||
+    !isAbsolute(config.ffmpegPath) ||
+    !executable(config.ffmpegPath)
+  )
+    return undefined;
+  const exactProbePath = resolveFfprobePath(ffprobePath);
+  if (!exactProbePath) return undefined;
+  const exactProbeOptions = {
+    ffprobePath: exactProbePath,
+    maxInputBytes: maxProbeBytes,
+    maxConcurrent: Math.min(2, config.maxConcurrent),
+    timeoutMs: 8000,
+    maxRanges: 64,
+  };
+
+  // Select fields explicitly: neither stored extras nor a caller can widen a
+  // grant to private addresses, insecure HTTP, or credential headers here.
+  const worker = new HlsWorker({
+    ffmpegPath: config.ffmpegPath,
+    maxConcurrent: config.maxConcurrent,
+    maxArtifacts: config.maxArtifacts,
+    maxInputBytes: maxSourceBytes,
+    maxOutputBytes: config.maxOutputBytes,
+  });
+  const transport = createHttpSourceReader(
+    config.origins.map(({ principalScope, credentialScope, origin }) => ({
+      principalScope,
+      credentialScope,
+      origin,
+    }))
+  );
+  const health = new StreamHealthEngine(transport.probeTransport);
+  const lifetime = new AbortController();
+  let closing: Promise<void> | undefined;
+  let prober: ExactSourceProber | undefined;
+  const probes = new Set<Promise<ExactSourceObservation>>();
+
+  function exactProber() {
+    return (prober ??= new ExactSourceProber(exactProbeOptions));
+  }
+
+  function assertOpen(signal?: AbortSignal) {
+    if (closing || lifetime.signal.aborted)
+      throw new VenaryoRuntimeError('closed');
+    if (signal?.aborted) throw new VenaryoRuntimeError('cancelled');
+  }
+
+  function scopedSignal(signal?: AbortSignal) {
+    return signal
+      ? AbortSignal.any([lifetime.signal, signal])
+      : lifetime.signal;
+  }
+
+  return {
+    async probe(source, signal) {
+      assertOpen(signal);
+      return health.probe(headerlessSource(source), scopedSignal(signal));
+    },
+    async openSource(source, signal) {
+      assertOpen(signal);
+      const sourceSignal = scopedSignal(signal);
+      const input = await transport.openProgressiveReader(
+        headerlessSource(source),
+        sourceSignal
+      );
+      assertOpen(signal);
+      if (
+        !Number.isSafeInteger(input.size) ||
+        input.size < 1 ||
+        input.size > maxSourceBytes
+      )
+        throw new VenaryoRuntimeError('unsupported-source');
+      function assertLeaseOpen(next?: AbortSignal) {
+        assertOpen(next);
+        if (sourceSignal.aborted) throw new VenaryoRuntimeError('cancelled');
+      }
+      function leaseSignal(next?: AbortSignal) {
+        return next ? AbortSignal.any([sourceSignal, next]) : sourceSignal;
+      }
+      // The transport keeps its final URL and representation validator private.
+      // The worker gets only the bounded range abstraction, never source metadata.
+      const reader: ProgressiveHttpReader = Object.freeze({
+        size: input.size,
+        async open(start: number, end: number, rangeSignal: AbortSignal) {
+          assertLeaseOpen(rangeSignal);
+          return input.open(start, end, leaseSignal(rangeSignal));
+        },
+      });
+      let started = false;
+      let observation: ExactSourceObservation | undefined;
+      let observing = false;
+      return {
+        async observe(probeSignal) {
+          assertLeaseOpen(probeSignal);
+          if (started || observing)
+            throw new VenaryoRuntimeError('source-in-use');
+          if (observation) return observation;
+          const task = exactProber().probe(reader, leaseSignal(probeSignal));
+          observing = true;
+          probes.add(task);
+          try {
+            const observed = await task;
+            assertLeaseOpen(probeSignal);
+            observation = observed;
+            return observed;
+          } finally {
+            observing = false;
+            probes.delete(task);
+          }
+        },
+        start(plan, jobSignal) {
+          assertLeaseOpen(jobSignal);
+          if (started) throw new VenaryoRuntimeError('source-in-use');
+          if (!observation) throw new VenaryoRuntimeError('unobserved-source');
+          const { format, durationSeconds } = observation;
+          const job = worker.start(
+            { reader, format, durationSeconds },
+            plan,
+            leaseSignal(jobSignal)
+          );
+          started = true;
+          return job;
+        },
+      };
+    },
+    close() {
+      if (closing) return closing;
+      closing = Promise.resolve().then(async () => {
+        lifetime.abort(new VenaryoRuntimeError('closed'));
+        // Both owners must close even if one rejects. Abort first so a worker
+        // awaiting an origin read does not keep shutdown stuck on that read.
+        const [results] = await Promise.all([
+          Promise.allSettled([
+            Promise.resolve().then(() => worker.close()),
+            Promise.resolve().then(() => transport.close()),
+          ]),
+          Promise.allSettled([...probes]),
+        ]);
+        if (results.some(({ status }) => status === 'rejected'))
+          throw new VenaryoRuntimeError('cleanup-failed');
+      });
+      return closing;
+    },
+  };
+}

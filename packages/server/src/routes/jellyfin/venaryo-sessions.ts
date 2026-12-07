@@ -20,6 +20,8 @@ interface PlaybackResource extends PlaybackTarget {
 interface IssuedPlaybackResource extends PlaybackResource {
   /** Relative to the Jellyfin API mount, not an absolute URL or a credential. */
   readonly manifestPath: string;
+  /** Server-only capability bound to this exact allocation, never returned to clients. */
+  retire(): boolean;
 }
 
 /** Proven by the regular Jellyfin authentication path, never a request field. */
@@ -67,6 +69,7 @@ interface SessionEntry extends PlaybackTarget {
   readonly expiresAt: number;
   readonly revision?: string;
   webAccess?: WebAccess;
+  previousWebAccess?: { access: WebAccess; expiresAt: number };
 }
 
 const MAX_SESSIONS = 128;
@@ -74,6 +77,7 @@ const MAX_TTL_MS = 4 * 60 * 60 * 1000;
 const CANONICAL_ID = /^[0-9a-f]{32}$/;
 const WEB_HLS_COOKIE = '__Secure-venaryo-hls';
 const WEB_HLS_MAX_AGE_SECONDS = 120;
+const WEB_HLS_REFRESH_GRACE_MS = 10_000;
 const WEB_HLS_COOKIE_VALUE = /^[0-9a-f]{64}$/;
 // Only mounts without configuration credentials in the path are supported.
 const WEB_HLS_MOUNT = /^\/jellyfin(?:\/(?:p|u)\/[a-z0-9][a-z0-9_-]{0,63})?$/;
@@ -152,6 +156,28 @@ function readWebCookie(header?: string): string | undefined {
   return value;
 }
 
+function matchingAccess(
+  entry: SessionEntry,
+  hash: Buffer,
+  now: number
+): WebAccess | undefined {
+  const current = entry.webAccess;
+  if (
+    current &&
+    current.expiresAt > now &&
+    timingSafeEqual(current.cookieHash, hash)
+  )
+    return current;
+  const previous = entry.previousWebAccess;
+  if (
+    previous &&
+    previous.expiresAt > now &&
+    timingSafeEqual(previous.access.cookieHash, hash)
+  )
+    return previous.access;
+  return undefined;
+}
+
 /**
  * Authorization only: does not resolve sources, start jobs, or own media files.
  * Instance-local; sharing a playback memo or watch history never grants access.
@@ -206,7 +232,7 @@ export class VenaryoPlaybackSessions {
     const playSessionId = randomBytes(16).toString('hex');
     if (this.#sessions.has(playSessionId)) return undefined;
     const { itemId, sourceId } = target;
-    this.#sessions.set(playSessionId, {
+    const entry: SessionEntry = {
       itemId,
       sourceId,
       uuid: context.uuid,
@@ -214,11 +240,15 @@ export class VenaryoPlaybackSessions {
       tokenHash: tokenHash(context.token),
       expiresAt: now + this.#ttlMs,
       revision,
-    });
+    };
+    this.#sessions.set(playSessionId, entry);
     const resource = { itemId, sourceId, playSessionId };
     return {
       ...resource,
       manifestPath: `${assetDirectory(resource)}index.m3u8`,
+      retire: () =>
+        this.#sessions.get(playSessionId) === entry &&
+        this.#sessions.delete(playSessionId),
     };
   }
 
@@ -264,6 +294,17 @@ export class VenaryoPlaybackSessions {
     );
     if (maxAge < 1) return undefined;
     const secret = randomBytes(32).toString('hex');
+    const previous = entry.webAccess;
+    entry.previousWebAccess =
+      previous && previous.expiresAt > now
+        ? {
+            access: previous,
+            expiresAt: Math.min(
+              previous.expiresAt,
+              now + WEB_HLS_REFRESH_GRACE_MS
+            ),
+          }
+        : undefined;
     entry.webAccess = {
       origin: request.serverOrigin,
       mountPath: request.mountPath,
@@ -294,20 +335,22 @@ export class VenaryoPlaybackSessions {
     )
       return false;
     const entry = this.#entry(resource);
-    const access = entry?.webAccess;
     if (
       !entry ||
       entry.revision === undefined ||
-      !access ||
-      access.origin !== request.serverOrigin ||
-      access.mountPath !== request.mountPath ||
-      access.expiresAt <= this.#now() ||
       request.pathname !==
         request.mountPath + assetDirectory(resource) + request.asset
     )
       return false;
     const secret = readWebCookie(request.cookieHeader);
-    if (!secret || !timingSafeEqual(access.cookieHash, tokenHash(secret)))
+    if (!secret) return false;
+    const hash = tokenHash(secret);
+    const access = matchingAccess(entry, hash, this.#now());
+    if (
+      !access ||
+      access.origin !== request.serverOrigin ||
+      access.mountPath !== request.mountPath
+    )
       return false;
     try {
       if (
@@ -321,11 +364,11 @@ export class VenaryoPlaybackSessions {
     } catch {
       return false;
     }
-    // Approval may be revoked or expire while the current revision is checked.
+    // Revocation and expiry apply while checking the live row. An owner renewal
+    // may move this same access to the bounded overlap rather than break it.
     return (
       this.#entry(resource) === entry &&
-      entry.webAccess === access &&
-      access.expiresAt > this.#now()
+      matchingAccess(entry, hash, this.#now()) === access
     );
   }
 

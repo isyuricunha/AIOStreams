@@ -32,6 +32,7 @@ import {
   sendFrameToClient,
   sessionIdOf,
 } from './session-sockets.js';
+import { revokeVenaryoViewer } from './venaryo-native.js';
 
 /*
  * Jellyfin's remote control. A client that posts its capabilities can be sent
@@ -278,7 +279,7 @@ router.post(
 
 router.post('/Sessions/Logout', (req, _res, next) => {
   if (!req.jf) return next();
-  void forget(req.jf)
+  void Promise.all([forget(req.jf), revokeVenaryoViewer(req.jf)])
     .catch(failed)
     .finally(() => next());
 });

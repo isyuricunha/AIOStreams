@@ -490,9 +490,30 @@ async function buildContext(
   profileId: string,
   keyClaim?: ApiKeyClaim,
   /** The token's PIN tag; absent when the context is not built from a token. */
-  lockClaim?: string
+  lockClaim?: string,
+  /** An exact, authenticated config row reserved for this playback operation. */
+  playbackSnapshot?: Readonly<{ userData: UserData; revision: string }>
 ): Promise<JellyfinRequestContext | typeof UNKNOWN_USER | null> {
-  const entry = await resolveConfigEntry(uuid, encryptedPassword);
+  let entry: CachedConfig | null;
+  if (playbackSnapshot) {
+    const input = {
+      ...playbackSnapshot.userData,
+      uuid,
+      encryptedPassword,
+      ip: undefined,
+    };
+    const stored = structuredClone(input);
+    const now = Date.now();
+    entry = {
+      userData: await syncAndValidate(input),
+      stored,
+      updatedAt: `venaryo:${profileId}:${playbackSnapshot.revision}`,
+      loadedAt: now,
+      checkedAt: now,
+    };
+  } else {
+    entry = await resolveConfigEntry(uuid, encryptedPassword);
+  }
   if (!entry) return null;
   let userData: UserData = { ...entry.userData, ip: req.userIp };
   const baseUserData = userData;
@@ -614,6 +635,66 @@ async function buildContext(
     leafEvidence: getLeafEvidence,
     scope: () => (scope ??= memoScope(finalUserData, entry.updatedAt)),
   };
+}
+
+/** Scoped opt-in path; never falls back to an anonymous pointer or cached config. */
+export async function venaryoFreshContext(
+  req: Request,
+  resolveSource: boolean
+): Promise<{
+  owner: Pick<JellyfinRequestContext, 'uuid' | 'profile' | 'token' | 'apiKey'>;
+  snapshot?: JellyfinRequestContext;
+  revision: string;
+} | undefined> {
+  const { token, client } = extractAuth({
+    header: (name) => req.get(name),
+    query: {},
+  });
+  const payload = token ? readToken(token) : null;
+  if (!token || !payload || payload.a || client.name !== 'AIOStreams Web')
+    return undefined;
+  const picked = /^\/jellyfin\/(p|u)\/([a-z0-9][a-z0-9_-]*)$/.exec(req.baseUrl);
+  if (picked) {
+    const mount =
+      picked[1] === 'p'
+        ? await resolveAddressCode(picked[2])
+        : await resolvePickerAlias(picked[2]);
+    if (!mount || mount.uuid !== payload.u) return undefined;
+  } else if (req.baseUrl !== '/jellyfin') {
+    return undefined;
+  }
+  const password = decryptString(payload.p);
+  if (!password.success || !password.data) return undefined;
+  const config = await UserRepository.getUserWithAuthorizationRevision(
+    payload.u,
+    password.data,
+    payload.k ?? '',
+    payload.l ?? ''
+  );
+  if (!config) return undefined;
+  const profile = profileById(config.userData, payload.k ?? '');
+  if (!profile || (picked?.[1] === 'p' && (!profile.hidden || profile.address !== picked[2])))
+    return undefined;
+  if (!resolveSource) {
+    return {
+      owner: { uuid: payload.u, token, profile, apiKey: null },
+      revision: config.revision,
+    };
+  }
+  const ctx = await buildContext(
+    req,
+    payload.u,
+    payload.p,
+    token,
+    client,
+    payload.k ?? '',
+    undefined,
+    payload.l ?? '',
+    config
+  );
+  return ctx && ctx !== UNKNOWN_USER
+    ? { owner: ctx, snapshot: ctx, revision: config.revision }
+    : undefined;
 }
 
 export const jellyfinContext: RequestHandler = async (req, res, next) => {

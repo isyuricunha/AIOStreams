@@ -1,0 +1,307 @@
+import { basename, delimiter, dirname } from 'node:path';
+import { Readable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ExactSourceObservation,
+  HlsPlaybackPlan,
+  ProgressiveHttpReader,
+} from '@aiostreams/core';
+import { createVenaryoRuntime } from './venaryo-runtime.js';
+
+const calls = vi.hoisted(() => ({
+  createReader: vi.fn(),
+  createWorker: vi.fn(),
+  createHealth: vi.fn(),
+  createExact: vi.fn(),
+  observe: vi.fn(),
+  probeTransport: vi.fn(),
+  probe: vi.fn(),
+  openProgressiveReader: vi.fn(),
+  read: vi.fn(),
+  start: vi.fn(),
+  closeReader: vi.fn(),
+  closeWorker: vi.fn(),
+}));
+
+vi.mock('@aiostreams/core', () => ({
+  createHttpSourceReader: calls.createReader,
+  HlsWorker: class {
+    constructor(options: unknown) {
+      calls.createWorker(options);
+    }
+    start = calls.start;
+    close = calls.closeWorker;
+  },
+  ExactSourceProber: class {
+    constructor(options: unknown) {
+      calls.createExact(options);
+    }
+    probe = calls.observe;
+  },
+  StreamHealthEngine: class {
+    constructor(transport: unknown) {
+      calls.createHealth(transport);
+    }
+    probe = calls.probe;
+  },
+}));
+
+const grant = {
+  principalScope: 'profile-one',
+  credentialScope: 'public',
+  origin: 'https://media.example.com',
+};
+const config = {
+  enabled: true,
+  origins: [grant],
+  ffmpegPath: process.execPath,
+  maxConcurrent: 1,
+  maxArtifacts: 2,
+  maxInputBytes: 2 * 1024 ** 3,
+  maxOutputBytes: 512 * 1024 ** 2,
+};
+const source = {
+  principalScope: grant.principalScope,
+  credentialScope: grant.credentialScope,
+  url: `${grant.origin}/movie?synthetic=not-for-ffmpeg`,
+};
+const media = { format: 'mov', durationSeconds: 5 } as const;
+const observation: ExactSourceObservation = {
+  ...media,
+  container: 'mp4',
+  size: 16,
+  tracks: [
+    { type: 'video', index: 0, codec: 'h264' },
+    { type: 'audio', index: 1, codec: 'aac' },
+  ],
+};
+const create = (options = config) =>
+  createVenaryoRuntime(options, process.execPath);
+const plan: HlsPlaybackPlan = {
+  mode: 'remux',
+  container: 'fmp4',
+  video: { index: 0, codec: 'h264', action: 'copy' },
+  audio: { index: 1, codec: 'aac', action: 'copy' },
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  calls.createReader.mockReturnValue({
+    probeTransport: calls.probeTransport,
+    openProgressiveReader: calls.openProgressiveReader,
+    close: calls.closeReader,
+  });
+  calls.openProgressiveReader.mockResolvedValue({
+    size: 16,
+    open: calls.read,
+    // The transport implementation does not expose these. An accidental extra
+    // property still must not reach the proc boundary.
+    unexpected: source.url,
+  });
+  calls.read.mockImplementation(() => Promise.resolve(Readable.from(['test'])));
+  calls.observe.mockResolvedValue(observation);
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe('Venaryo server runtime composition', () => {
+  it('allocates no worker, transport or probe cache when disabled or ungranted', () => {
+    expect(create({ ...config, enabled: false })).toBeUndefined();
+    expect(create({ ...config, origins: [] })).toBeUndefined();
+    expect(calls.createReader).not.toHaveBeenCalled();
+    expect(calls.createWorker).not.toHaveBeenCalled();
+    expect(calls.createHealth).not.toHaveBeenCalled();
+    expect(calls.createExact).not.toHaveBeenCalled();
+  });
+
+  it('passes only scoped grants and bounded worker options without opening a source', async () => {
+    const runtime = create({
+      ...config,
+      origins: [
+        {
+          ...grant,
+          ...{ headers: ['authorization'], pinnedAddress: 'private' },
+        },
+      ],
+    })!;
+    expect(calls.createReader).toHaveBeenCalledOnce();
+    expect(calls.createReader).toHaveBeenCalledWith([grant]);
+    expect(calls.createWorker).toHaveBeenCalledWith({
+      ffmpegPath: config.ffmpegPath,
+      maxConcurrent: config.maxConcurrent,
+      maxArtifacts: config.maxArtifacts,
+      maxInputBytes: config.maxInputBytes,
+      maxOutputBytes: config.maxOutputBytes,
+    });
+    expect(calls.createHealth).toHaveBeenCalledWith(calls.probeTransport);
+    expect(calls.createExact).not.toHaveBeenCalled();
+    expect(calls.openProgressiveReader).not.toHaveBeenCalled();
+    expect(calls.start).not.toHaveBeenCalled();
+    await runtime.close();
+  });
+
+  it('rejects credential headers without stripping them or contacting the source', async () => {
+    const runtime = create(config)!;
+    const protectedSource = {
+      ...source,
+      headers: { Authorization: 'private' },
+    };
+    await expect(runtime.probe(protectedSource)).rejects.toMatchObject({
+      code: 'unsupported-source',
+    });
+    await expect(runtime.openSource(protectedSource)).rejects.toMatchObject({
+      code: 'unsupported-source',
+    });
+    expect(calls.openProgressiveReader).not.toHaveBeenCalled();
+    expect(calls.probe).not.toHaveBeenCalled();
+    await runtime.close();
+  });
+
+  it('observes the exact reader before one worker start, without source URL or headers', async () => {
+    const runtime = create()!;
+    const setup = new AbortController();
+    const open = await runtime.openSource(source, setup.signal);
+    const setupSignal = calls.openProgressiveReader.mock
+      .calls[0][1] as AbortSignal;
+    expect(Object.keys(open)).toEqual(['observe', 'start']);
+    expect(() => open.start(plan)).toThrow('unobserved-source');
+    expect(calls.start).not.toHaveBeenCalled();
+    calls.observe.mockImplementationOnce(
+      async (reader: ProgressiveHttpReader, signal: AbortSignal) => {
+        const stream = await reader.open(0, 4, signal);
+        expect(await stream.toArray()).toEqual(['test']);
+        return observation;
+      }
+    );
+    await expect(open.observe(setup.signal)).resolves.toBe(observation);
+    await expect(open.observe(setup.signal)).resolves.toBe(observation);
+    expect(calls.observe).toHaveBeenCalledOnce();
+    expect(calls.createExact).toHaveBeenCalledWith({
+      ffprobePath: process.execPath,
+      maxConcurrent: 1,
+      maxInputBytes: 24 * 1024 ** 2,
+      timeoutMs: 8000,
+      maxRanges: 64,
+    });
+    const [observedReader] = calls.observe.mock.calls[0];
+    expect(Object.keys(observedReader)).toEqual(['size', 'open']);
+    const playback = new AbortController();
+    const job = {};
+    calls.start.mockReturnValue(job);
+    expect(open.start(plan, playback.signal)).toBe(job);
+    const [input, requestedPlan, jobSignal] = calls.start.mock.calls[0];
+    expect(input).toStrictEqual({ reader: observedReader, ...media });
+    expect(input.reader).toBe(observedReader);
+    expect(JSON.stringify(input)).not.toContain('not-for-ffmpeg');
+    expect(requestedPlan).toBe(plan);
+    expect(jobSignal.aborted).toBe(false);
+    expect(() => open.start(plan)).toThrow('source-in-use');
+    setup.abort();
+    expect(setupSignal.aborted).toBe(true);
+    expect(jobSignal.aborted).toBe(true);
+    expect(() => open.start(plan)).toThrow('cancelled');
+    await runtime.close();
+    await expect(
+      observedReader.open(0, 4, playback.signal)
+    ).rejects.toMatchObject({ code: 'closed' });
+    expect(() => open.start(plan)).toThrow('closed');
+  });
+
+  it('resolves the native bare executable from absolute PATH and honors a lower input cap', async () => {
+    vi.stubEnv('PATH', ['.', '', dirname(process.execPath)].join(delimiter));
+    const runtime = createVenaryoRuntime(
+      { ...config, maxInputBytes: 8192, maxConcurrent: 4, maxArtifacts: 8 },
+      basename(process.execPath)
+    )!;
+    const open = await runtime.openSource(source);
+    await expect(open.observe()).resolves.toBe(observation);
+    expect(calls.createExact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ffprobePath: process.execPath,
+        maxConcurrent: 2,
+        maxInputBytes: 8192,
+      })
+    );
+    await runtime.close();
+  });
+
+  it('keeps processing unavailable with missing executables or below the probe budget floor', () => {
+    for (const path of [
+      './private/not-for-logs',
+      '/private/not-for-logs',
+      dirname(process.execPath),
+    ]) {
+      expect(createVenaryoRuntime(config, path)).toBeUndefined();
+      expect(
+        createVenaryoRuntime({ ...config, ffmpegPath: path }, process.execPath)
+      ).toBeUndefined();
+    }
+    expect(create({ ...config, maxInputBytes: 4095 })).toBeUndefined();
+    expect(calls.createWorker).not.toHaveBeenCalled();
+    expect(calls.createReader).not.toHaveBeenCalled();
+    expect(calls.createExact).not.toHaveBeenCalled();
+  });
+
+  it('cancels and joins an in-flight probe on shutdown without using partial metadata', async () => {
+    const runtime = create()!;
+    const open = await runtime.openSource(source);
+    const native = Promise.withResolvers<ExactSourceObservation>();
+    calls.observe.mockReturnValueOnce(native.promise);
+    const probe = open.observe();
+    const signal = calls.observe.mock.calls[0][1] as AbortSignal;
+    await expect(open.observe()).rejects.toMatchObject({
+      code: 'source-in-use',
+    });
+    const done = runtime.close();
+    const closed = vi.fn();
+    void done.then(closed);
+    await Promise.resolve();
+    expect(signal.aborted).toBe(true);
+    expect(closed).not.toHaveBeenCalled();
+    native.resolve(observation);
+    await expect(probe).rejects.toMatchObject({ code: 'closed' });
+    await done;
+    expect(calls.start).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it('rejects oversized representations before exposing reads or starting work', async () => {
+    const runtime = create({ ...config, maxInputBytes: 4096 })!;
+    calls.openProgressiveReader.mockResolvedValueOnce({
+      size: 4097,
+      open: calls.read,
+    });
+    await expect(runtime.openSource(source)).rejects.toMatchObject({
+      code: 'unsupported-source',
+    });
+    expect(calls.read).not.toHaveBeenCalled();
+    expect(calls.start).not.toHaveBeenCalled();
+    await runtime.close();
+  });
+
+  it('cancels pending preparation, waits on both resource owners, and sanitizes close errors', async () => {
+    const runtime = create(config)!;
+    const pending = Promise.withResolvers<unknown>();
+    const workerClosed = Promise.withResolvers<void>();
+    calls.openProgressiveReader.mockReturnValue(pending.promise);
+    calls.closeWorker.mockReturnValue(workerClosed.promise);
+    calls.closeReader.mockRejectedValue(new Error(source.url));
+    const preparation = runtime.openSource(source);
+    const signal = calls.openProgressiveReader.mock.calls[0][1] as AbortSignal;
+    const close = runtime.close();
+    expect(runtime.close()).toBe(close);
+    const settled = vi.fn();
+    void close.catch(settled);
+    await Promise.resolve();
+    expect(signal.aborted).toBe(true);
+    await expect(runtime.probe(source)).rejects.toMatchObject({
+      code: 'closed',
+    });
+    pending.resolve({ size: 16, open: calls.read });
+    await expect(preparation).rejects.toMatchObject({ code: 'closed' });
+    expect(calls.closeReader).toHaveBeenCalledOnce();
+    expect(calls.closeWorker).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+    workerClosed.resolve();
+    await expect(close).rejects.toThrow(/^Venaryo runtime: cleanup-failed$/);
+  });
+});

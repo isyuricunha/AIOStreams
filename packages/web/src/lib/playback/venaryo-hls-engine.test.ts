@@ -1,0 +1,201 @@
+/* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { EngineEvent, EngineFactory, EngineFile } from './engine.js';
+import type { VenaryoHlsPlayback } from './venaryo-hls.js';
+import { venaryoHlsFallback } from './venaryo-hls-engine.js';
+
+const file: EngineFile = {
+  item: { Id: 'title' },
+  source: { Id: 'chosen', Container: 'mkv' },
+  prefs: { AudioLanguagePreference: 'por' },
+  url: 'https://provider.example.test/example.mkv',
+  headers: { 'X-Fixture': 'provider-only' },
+  startMs: 5_000,
+  subtitleDelayMs: 350,
+  volume: { volume: 0.8, muted: false },
+  subtitles: [],
+};
+const unsupported = {
+  type: 'unplayable',
+  reason: 'original source cannot play here',
+} as const;
+const start = { type: 'state', state: { started: true } } as const;
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function harness() {
+  const events: EngineEvent[] = [];
+  const loads: EngineFile[] = [];
+  let send: (event: EngineEvent) => void = () => assert.fail('not booted');
+  let closed = 0;
+  let leaseFailure: () => void = () => assert.fail('no session');
+  let latestSignal: AbortSignal | undefined;
+  let preparations = 0;
+  let released = 0;
+  const lease = Promise.withResolvers<VenaryoHlsPlayback | undefined>();
+  const converted = {
+    url: 'https://video.example.test/jellyfin/Videos/chosen/index.m3u8',
+    async close() {
+      released++;
+    },
+  };
+  const inner: EngineFactory = (emit) => {
+    send = emit;
+    return {
+      load: (next) => loads.push(next),
+      close: () => {
+        closed++;
+      },
+      setPaused() {},
+      seek() {},
+      setVolume() {},
+      setAudio() {},
+      setSubtitle() {},
+      setSubtitles() {},
+    };
+  };
+  const engine = venaryoHlsFallback(
+    inner,
+    (selected, signal, onLeaseFailure) => {
+      assert.equal(selected.source.Id, file.source.Id);
+      latestSignal = signal;
+      leaseFailure = onLeaseFailure;
+      preparations++;
+      return lease.promise;
+    }
+  )((event) => events.push(event), {});
+  return {
+    engine,
+    events,
+    loads,
+    converted,
+    lease,
+    send: (event: EngineEvent) => send(event),
+    get closed() {
+      return closed;
+    },
+    get released() {
+      return released;
+    },
+    get preparations() {
+      return preparations;
+    },
+    get signal() {
+      return latestSignal;
+    },
+    revoke() {
+      leaseFailure();
+    },
+  };
+}
+
+test('opens original immediately and never negotiates after direct playback works', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(start);
+  h.send(unsupported);
+  await tick();
+  assert.deepEqual(h.events, [start, unsupported]);
+  assert.deepEqual(h.loads, [file]);
+  assert.equal(h.preparations, 0);
+});
+
+test('uses exactly the same item and saved position, and does not forward provider headers to HLS', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.send(unsupported);
+  h.engine.setPaused(true);
+  h.engine.setSubtitleDelay?.(500);
+  h.engine.seek(7_000);
+  h.engine.setVolume(0.5, true);
+  h.lease.resolve(h.converted);
+  await tick();
+  assert.deepEqual(h.events, []);
+  assert.equal(h.preparations, 1);
+  assert.deepEqual(h.loads, [
+    file,
+    {
+      ...file,
+      source: { ...file.source, Container: 'ts' },
+      url: h.converted.url,
+      headers: undefined,
+      paused: true,
+      startMs: 7_000,
+      subtitleDelayMs: 500,
+      volume: { volume: 0.5, muted: true },
+    },
+  ]);
+  h.send(start);
+  assert.deepEqual(h.events, [start]);
+  h.engine.close();
+  assert.equal(h.released, 1);
+});
+
+test('a denied optional prepare is exactly the original native event', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve(undefined);
+  await tick();
+  assert.deepEqual(h.events, [unsupported]);
+  assert.deepEqual(h.loads, [file]);
+});
+
+test('teardown does not adopt a late grant and releases it instead', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.engine.close();
+  h.lease.resolve(h.converted);
+  await tick();
+  assert.equal(h.signal?.aborted, true);
+  assert.deepEqual(h.loads, [file]);
+  assert.deepEqual(h.events, []);
+  assert.equal(h.released, 1);
+});
+
+test('original playback recovering during negotiation keeps the original', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.send(start);
+  h.lease.resolve(h.converted);
+  await tick();
+  assert.equal(h.signal?.aborted, true);
+  assert.deepEqual(h.loads, [file]);
+  assert.deepEqual(h.events, [start]);
+  assert.equal(h.released, 1);
+});
+
+test('a remux failing before start goes through the original native error', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve(h.converted);
+  await tick();
+  h.send({ type: 'failed', error: 'HLS was rejected' });
+  assert.deepEqual(h.events, [unsupported]);
+  assert.equal(h.released, 1);
+  assert.equal(h.closed, 1);
+});
+
+test('a running remux lease failure releases media and invokes native failover without another source request', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve(h.converted);
+  await tick();
+  h.send(start);
+  const position = { type: 'position', positionMs: 9000 } as const;
+  h.send(position);
+  h.revoke();
+  assert.deepEqual(h.events, [
+    start,
+    position,
+    { type: 'failed', error: unsupported.reason },
+  ]);
+  assert.equal(h.preparations, 1);
+  assert.equal(h.released, 1);
+  assert.equal(h.closed, 1);
+});
