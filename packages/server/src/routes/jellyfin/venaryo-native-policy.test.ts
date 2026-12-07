@@ -20,6 +20,8 @@ vi.mock('@aiostreams/core', async () => {
 
 import {
   publicVenaryoSource,
+  venaryoAudioOnlyPlan,
+  venaryoAudioOnlyRequest,
   venaryoInitialPlan,
 } from './venaryo-native-policy.js';
 
@@ -168,5 +170,127 @@ describe('native Venaryo eligibility', () => {
     };
     expect(venaryoInitialPlan(multiple, device)).toBeUndefined();
     expect(venaryoInitialPlan(multiple, device, 2)?.audio?.index).toBe(2);
+  });
+});
+
+describe('narrow native Venaryo software audio policy', () => {
+  const [video, aac] = measured.tracks;
+  const stereo = { ...aac, codec: 'ac3', profile: undefined };
+  const source = { ...measured, tracks: [video, stereo] };
+  const exact = {
+    evidence: 'ffmpeg-software-listing',
+    plan: {
+      mode: 'audio-only',
+      container: 'mpegts',
+      video: { action: 'copy', index: 0, codec: 'h264' },
+      audio: { action: 'encode', index: 1, codec: 'aac' },
+    },
+  } as const;
+
+  it('requests only exact selected mono/stereo AC-3 family audio and H.264 video copy', () => {
+    for (const audio of [stereo, { ...stereo, codec: 'eac3', channels: 1 }]) {
+      const eligibility = venaryoAudioOnlyRequest(
+        { ...measured, tracks: [video, aac, { ...audio, index: 2 }] },
+        device,
+        2
+      );
+      expect(eligibility).toMatchObject({
+        videoStreamIndex: 0,
+        audioStreamIndex: 2,
+        output: 'mpegts',
+        allowVideoCopy: true,
+        allowAudioCopy: false,
+        allowVideoEncode: false,
+        allowAudioEncode: true,
+      });
+      expect(
+        venaryoAudioOnlyRequest(
+          { ...measured, tracks: [video, aac, { ...audio, index: 2 }] },
+          device
+        )
+      ).toBeUndefined();
+    }
+    expect(venaryoAudioOnlyRequest(source, device, 7)).toBeUndefined();
+    expect(venaryoAudioOnlyRequest(measured, device)).toBeUndefined();
+  });
+
+  it('preserves direct play and does not run through unknown or incompatible constraints', () => {
+    for (const profile of [
+      { ...device, DirectPlayProfiles: undefined },
+      {
+        ...device,
+        DirectPlayProfiles: [
+          {
+            Type: 'Video',
+            Container: 'mp4',
+            VideoCodec: 'h264',
+            AudioCodec: 'ac3',
+          },
+        ],
+      },
+      { ...device, MaxStreamingBitrate: 2_000_000 },
+      { ...device, MaxStaticBitrate: 2_000_000 },
+      {
+        ...device,
+        TranscodingProfiles: [
+          {
+            ...device.TranscodingProfiles[0],
+            MaxAudioChannels: '1',
+          },
+        ],
+      },
+      {
+        ...device,
+        TranscodingProfiles: [
+          {
+            ...device.TranscodingProfiles[0],
+            AudioCodec: 'ac3',
+          },
+        ],
+      },
+      {
+        ...device,
+        TranscodingProfiles: [
+          {
+            ...device.TranscodingProfiles[0],
+            Container: 'mp4',
+          },
+        ],
+      },
+      {
+        ...device,
+        CodecProfiles: [{ Type: 'Video', Codec: 'h264' }],
+      },
+    ])
+      expect(venaryoAudioOnlyRequest(source, profile)).toBeUndefined();
+    for (const tracks of [
+      [video, { ...stereo, channels: 6 }],
+      [video, { ...stereo, channels: undefined }],
+      [video, { ...stereo, codec: 'dts' }],
+      [{ ...video, colorTransfer: undefined }, stereo],
+      [{ ...video, colorTransfer: 'smpte2084' }, stereo],
+      [video, stereo, { type: 'subtitle', index: 2 } as const],
+      [video],
+    ])
+      expect(
+        venaryoAudioOnlyRequest({ ...source, tracks }, device)
+      ).toBeUndefined();
+  });
+
+  it('does not launch a missing backend or a different mode, container or lane', () => {
+    const request = venaryoAudioOnlyRequest(source, device)!;
+    expect(venaryoAudioOnlyPlan(request, exact)).toBe(exact.plan);
+    expect(venaryoAudioOnlyPlan(request, undefined)).toBeUndefined();
+    for (const plan of [
+      { ...exact.plan, container: 'fmp4' as const },
+      { ...exact.plan, audio: { ...exact.plan.audio, index: 2 } },
+      { ...exact.plan, audio: { ...exact.plan.audio, codec: 'mp3' } },
+      {
+        ...exact.plan,
+        mode: 'full' as const,
+        video: { ...exact.plan.video, action: 'encode' as const },
+      },
+    ])
+      expect(venaryoAudioOnlyPlan(request, { ...exact, plan })).toBeUndefined();
   });
 });

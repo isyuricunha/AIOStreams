@@ -41,6 +41,11 @@ export const bootstrap = {
     maxInputBytes: Env.VENARYO_FFMPEG_MAX_INPUT_BYTES,
     maxOutputBytes: Env.VENARYO_FFMPEG_MAX_OUTPUT_BYTES,
   }),
+  venaryoSoftwareTranscode: Object.freeze({
+    modes: Env.VENARYO_SOFTWARE_TRANSCODE_MODES,
+    // Encoding consumes one slot inside the ordinary HLS worker budget, not outside it.
+    maxConcurrent: 1,
+  }),
 } as const;
 
 export type BootstrapConfig = typeof bootstrap;

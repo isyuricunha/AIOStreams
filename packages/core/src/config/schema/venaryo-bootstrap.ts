@@ -129,3 +129,26 @@ function boundedPositiveInt(max: number) {
 export const venaryoConcurrentWorkers = boundedPositiveInt(4);
 export const venaryoInputLimit = boundedPositiveInt(32 * 1024 * MIB);
 export const venaryoOutputLimit = boundedPositiveInt(8 * 1024 * MIB);
+
+const SOFTWARE_MODES = ['audio-only', 'video-only', 'full'] as const;
+type SoftwareMode = (typeof SOFTWARE_MODES)[number];
+
+function isSoftwareMode(value: string): value is SoftwareMode {
+  return (SOFTWARE_MODES as readonly string[]).includes(value);
+}
+
+/** Each entry admits the exact mode only; audio-only plus video-only is not full. */
+export const venaryoSoftwareModes = makeExactValidator<readonly SoftwareMode[]>(
+  (input) => {
+    const fail = () =>
+      new EnvError(
+        'Expected unique comma-separated modes: audio-only, video-only, full'
+      );
+    if (input.length > 64) throw fail();
+    if (!input.trim()) return Object.freeze([]);
+    const modes = input.split(',').map((mode) => mode.trim());
+    if (!modes.every(isSoftwareMode) || new Set(modes).size !== modes.length)
+      throw fail();
+    return Object.freeze(modes);
+  }
+);

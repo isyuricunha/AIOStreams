@@ -21,6 +21,7 @@ import {
   venaryoInputLimit,
   venaryoOriginGrants,
   venaryoOutputLimit,
+  venaryoSoftwareModes,
 } from '../config/schema/venaryo-bootstrap.js';
 
 /**
@@ -289,6 +290,10 @@ export const Env = cleanEnv(process.env, {
   VENARYO_HTTP_PLAYBACK_ORIGINS: venaryoOriginGrants({
     default: Object.freeze([]),
     desc: 'Exact per-principal and per-credential HTTPS origins for Venaryo HTTP playback.',
+  }),
+  VENARYO_SOFTWARE_TRANSCODE_MODES: venaryoSoftwareModes({
+    default: Object.freeze([]),
+    desc: 'Exact software conversion modes allowed when a supported Venaryo route explicitly enables them.',
   }),
   VENARYO_FFMPEG_PATH: venaryoFfmpegPath({
     default: '/usr/local/bin/ffmpeg',

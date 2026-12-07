@@ -11,9 +11,13 @@ import { createVenaryoHlsRouter } from './venaryo-hls-router.js';
 import {
   createVenaryoRuntime,
   type VenaryoRuntime,
+  type VenaryoOpenSource,
 } from './venaryo-runtime.js';
 import {
   publicVenaryoSource,
+  venaryoAudioOnlyRequest,
+  venaryoAudioOnlyPlan,
+  type VenaryoAudioOnlyPlan,
   venaryoInitialPlan,
   VENARYO_PUBLIC_CREDENTIAL_SCOPE,
 } from './venaryo-native-policy.js';
@@ -51,6 +55,37 @@ export function initializeVenaryoPlayback(): void {
     appConfig.mediaInfo.ffprobePath
   );
   if (!runtime) return;
+  const software = appConfig.bootstrap.venaryoSoftwareTranscode;
+  const audioOnlyEnabled = software.modes.includes('audio-only');
+  let activeSoftwareJobs = 0;
+  const softwareSlots = Math.min(
+    software.maxConcurrent,
+    settings.maxConcurrent
+  );
+
+  function startAudioOnly(
+    lease: VenaryoOpenSource,
+    plan: VenaryoAudioOnlyPlan,
+    signal: AbortSignal,
+    expiresAt: number
+  ) {
+    // Reserve only at first authorized manifest GET. The same worker still
+    // applies its aggregate caps and can reject this launch.
+    if (activeSoftwareJobs >= softwareSlots)
+      throw new Error('Venaryo software encoding is busy');
+    activeSoftwareJobs++;
+    const release = () => {
+      activeSoftwareJobs--;
+    };
+    try {
+      const job = lease.start(plan, signal, { expiresAt });
+      void job.done.then(release, release);
+      return job;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
   const hls = createVenaryoHlsRouter({
     serverOrigin: origin.origin,
     maxSessions: settings.maxArtifacts,
@@ -95,17 +130,34 @@ export function initializeVenaryoPlayback(): void {
         signal
       );
       const observed = await lease.observe(signal);
-      const plan = venaryoInitialPlan(
+      const remux = venaryoInitialPlan(
         observed,
         request.deviceProfile,
         request.audioStreamIndex
       );
+      if (remux)
+        return {
+          target: request.target,
+          container: 'mpegts',
+          start: (jobSignal, expiresAt) =>
+            lease.start(remux, jobSignal, { expiresAt }),
+        };
+      if (!audioOnlyEnabled) return undefined;
+      const eligible = venaryoAudioOnlyRequest(
+        observed,
+        request.deviceProfile,
+        request.audioStreamIndex
+      );
+      if (!eligible) return undefined;
+      const candidate = await lease.softwareCandidate(eligible, signal);
+      signal.throwIfAborted();
+      const plan = venaryoAudioOnlyPlan(eligible, candidate);
       if (!plan) return undefined;
       return {
         target: request.target,
         container: 'mpegts',
         start: (jobSignal, expiresAt) =>
-          lease.start(plan, jobSignal, { expiresAt }),
+          startAudioOnly(lease, plan, jobSignal, expiresAt),
       };
     },
     isCurrent: ({ uuid, profileId, revision }) =>

@@ -8,6 +8,7 @@ import {
   venaryoInputLimit,
   venaryoOriginGrants,
   venaryoOutputLimit,
+  venaryoSoftwareModes,
 } from './venaryo-bootstrap.js';
 
 function parse<T>(raw: string, validator: RequiredValidatorSpec<T>): T {
@@ -135,11 +136,34 @@ test('enforces absolute worker executable path and typed hard limits', () => {
   assert.throws(() => parse('8589934593', venaryoOutputLimit()));
 });
 
+test('software conversion uses an exact immutable allowlist with no implied full mode', () => {
+  assert.deepEqual(parse('', venaryoSoftwareModes()), []);
+  const modes = parse('audio-only, video-only', venaryoSoftwareModes());
+  assert.deepEqual(modes, ['audio-only', 'video-only']);
+  assert.ok(Object.isFrozen(modes));
+  assert.deepEqual(parse('full', venaryoSoftwareModes()), ['full']);
+  for (const invalid of [
+    '*',
+    'remux',
+    'gpu',
+    'true',
+    'audio-only,audio-only',
+    'audio-only,',
+    'audio-only,private-not-for-logs',
+    'x'.repeat(65),
+  ])
+    assert.throws(() => parse(invalid, venaryoSoftwareModes()), {
+      message:
+        'Expected unique comma-separated modes: audio-only, video-only, full',
+    });
+});
+
 test('bootstrap forwards disabled, empty and bounded settings without changing units', () => {
   const env = {
     ...process.env,
     VENARYO_HTTP_PLAYBACK_ENABLED: 'false',
     VENARYO_HTTP_PLAYBACK_ORIGINS: '',
+    VENARYO_SOFTWARE_TRANSCODE_MODES: 'audio-only,video-only',
     VENARYO_FFMPEG_PATH: '/usr/local/bin/ffmpeg',
     VENARYO_FFMPEG_MAX_CONCURRENT: '1',
     VENARYO_FFMPEG_MAX_INPUT_BYTES: '2147483648',
@@ -154,18 +178,21 @@ test('bootstrap forwards disabled, empty and bounded settings without changing u
       './test/setup.ts',
       '--input-type=module',
       '-e',
-      'import { bootstrap } from "./src/config/bootstrap.ts"; console.log(JSON.stringify(bootstrap.venaryoPlayback));',
+      'import { bootstrap } from "./src/config/bootstrap.ts"; console.log(JSON.stringify([bootstrap.venaryoPlayback, bootstrap.venaryoSoftwareTranscode]));',
     ],
     { env, encoding: 'utf8', timeout: 10000 }
   );
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)!), {
-    enabled: false,
-    origins: [],
-    ffmpegPath: '/usr/local/bin/ffmpeg',
-    maxConcurrent: 1,
-    maxArtifacts: 2,
-    maxInputBytes: 2 * 1024 ** 3,
-    maxOutputBytes: 512 * 1024 ** 2,
-  });
+  assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)!), [
+    {
+      enabled: false,
+      origins: [],
+      ffmpegPath: '/usr/local/bin/ffmpeg',
+      maxConcurrent: 1,
+      maxArtifacts: 2,
+      maxInputBytes: 2 * 1024 ** 3,
+      maxOutputBytes: 512 * 1024 ** 2,
+    },
+    { modes: ['audio-only', 'video-only'], maxConcurrent: 1 },
+  ]);
 });

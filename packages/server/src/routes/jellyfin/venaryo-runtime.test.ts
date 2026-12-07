@@ -7,6 +7,7 @@ import type {
   ProgressiveHttpReader,
 } from '@aiostreams/core';
 import { createVenaryoRuntime } from './venaryo-runtime.js';
+import type { VenaryoSoftwareCandidateRequest } from './venaryo-software-planning.js';
 
 const calls = vi.hoisted(() => ({
   createReader: vi.fn(),
@@ -21,6 +22,8 @@ const calls = vi.hoisted(() => ({
   start: vi.fn(),
   closeReader: vi.fn(),
   closeWorker: vi.fn(),
+  softwareCandidate: vi.fn(),
+  settleSoftware: vi.fn(),
 }));
 
 vi.mock('@aiostreams/core', () => ({
@@ -44,6 +47,13 @@ vi.mock('@aiostreams/core', () => ({
     }
     probe = calls.probe;
   },
+}));
+
+vi.mock('./venaryo-software-planning.js', () => ({
+  createVenaryoSoftwarePlanner: () => ({
+    candidate: calls.softwareCandidate,
+    settle: calls.settleSoftware,
+  }),
 }));
 
 const grant = {
@@ -100,6 +110,10 @@ beforeEach(() => {
   });
   calls.read.mockImplementation(() => Promise.resolve(Readable.from(['test'])));
   calls.observe.mockResolvedValue(observation);
+  calls.softwareCandidate.mockResolvedValue({
+    evidence: 'ffmpeg-software-listing',
+    plan,
+  });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -162,7 +176,20 @@ describe('Venaryo server runtime composition', () => {
     const open = await runtime.openSource(source, setup.signal);
     const setupSignal = calls.openProgressiveReader.mock
       .calls[0][1] as AbortSignal;
-    expect(Object.keys(open)).toEqual(['observe', 'start']);
+    expect(Object.keys(open)).toEqual([
+      'softwareCandidate',
+      'observe',
+      'start',
+    ]);
+    const software: VenaryoSoftwareCandidateRequest = {
+      videoStreamIndex: 0,
+      audioStreamIndex: 1,
+      client: { hls: [{ container: 'fmp4', video: ['h264'], audio: ['aac'] }] },
+    };
+    await expect(open.softwareCandidate(software)).rejects.toMatchObject({
+      code: 'unobserved-source',
+    });
+    expect(calls.softwareCandidate).not.toHaveBeenCalled();
     expect(() => open.start(plan)).toThrow('unobserved-source');
     expect(calls.start).not.toHaveBeenCalled();
     calls.observe.mockImplementationOnce(
@@ -175,6 +202,15 @@ describe('Venaryo server runtime composition', () => {
     await expect(open.observe(setup.signal)).resolves.toBe(observation);
     await expect(open.observe(setup.signal)).resolves.toBe(observation);
     expect(calls.observe).toHaveBeenCalledOnce();
+    await expect(open.softwareCandidate(software)).resolves.toMatchObject({
+      evidence: 'ffmpeg-software-listing',
+    });
+    expect(calls.softwareCandidate).toHaveBeenCalledWith(
+      observation,
+      software,
+      expect.any(AbortSignal)
+    );
+    expect(calls.start).not.toHaveBeenCalled();
     expect(calls.createExact).toHaveBeenCalledWith({
       ffprobePath: process.execPath,
       maxConcurrent: 1,
@@ -200,6 +236,7 @@ describe('Venaryo server runtime composition', () => {
     expect(jobSignal.aborted).toBe(true);
     expect(() => open.start(plan)).toThrow('cancelled');
     await runtime.close();
+    expect(calls.settleSoftware).toHaveBeenCalledOnce();
     await expect(
       observedReader.open(0, 4, playback.signal)
     ).rejects.toMatchObject({ code: 'closed' });

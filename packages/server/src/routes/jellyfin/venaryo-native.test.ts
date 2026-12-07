@@ -8,7 +8,8 @@ const harness = vi.hoisted(() => ({
       baseUrl: 'https://player.example.test',
       venaryoPlayback: {
         enabled: false,
-        maxArtifacts: 2,
+        maxArtifacts: 4,
+        maxConcurrent: 2,
         origins: [
           {
             principalScope: 'fixture-profile',
@@ -16,6 +17,7 @@ const harness = vi.hoisted(() => ({
           },
         ],
       },
+      venaryoSoftwareTranscode: { modes: [] as string[], maxConcurrent: 1 },
     },
     mediaInfo: { ffprobePath: 'ffprobe' },
   },
@@ -24,6 +26,13 @@ const harness = vi.hoisted(() => ({
   createHls: vi.fn(),
   router: vi.fn(),
   close: vi.fn(async () => {}),
+  authenticate: vi.fn(),
+  decode: vi.fn(),
+  resolve: vi.fn(),
+  sourceUrl: vi.fn(),
+  baselinePlan: vi.fn(),
+  audioEligibility: vi.fn(),
+  audioPlan: vi.fn(),
 }));
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
@@ -37,13 +46,17 @@ vi.mock('./venaryo-hls-router.js', () => ({
   createVenaryoHlsRouter: harness.createHls,
 }));
 vi.mock('./context.js', () => ({
-  venaryoFreshContext: vi.fn(),
+  venaryoFreshContext: harness.authenticate,
   venaryoRequestBearer: vi.fn(),
 }));
-vi.mock('./items.js', () => ({ decodeForRequest: vi.fn() }));
-vi.mock('./resolve.js', () => ({ resolveVenaryoSource: vi.fn() }));
+vi.mock('./items.js', () => ({ decodeForRequest: harness.decode }));
+vi.mock('./resolve.js', () => ({ resolveVenaryoSource: harness.resolve }));
 vi.mock('./venaryo-native-policy.js', () => ({
   VENARYO_PUBLIC_CREDENTIAL_SCOPE: 'public-direct',
+  publicVenaryoSource: harness.sourceUrl,
+  venaryoInitialPlan: harness.baselinePlan,
+  venaryoAudioOnlyRequest: harness.audioEligibility,
+  venaryoAudioOnlyPlan: harness.audioPlan,
 }));
 
 import {
@@ -79,6 +92,14 @@ afterEach(async () => {
   harness.router.mockReset();
   harness.closeRuntime.mockClear();
   harness.close.mockClear();
+  harness.config.bootstrap.venaryoSoftwareTranscode.modes = [];
+  harness.authenticate.mockReset();
+  harness.decode.mockReset();
+  harness.resolve.mockReset();
+  harness.sourceUrl.mockReset();
+  harness.baselinePlan.mockReset();
+  harness.audioEligibility.mockReset();
+  harness.audioPlan.mockReset();
 });
 
 describe('native Venaryo route gating', () => {
@@ -132,5 +153,136 @@ describe('native Venaryo route gating', () => {
     expect(harness.close).toHaveBeenCalledOnce();
     expect(harness.closeRuntime).toHaveBeenCalledOnce();
     expect(advertisesVenaryoPlayback(request())).toBe(false);
+  });
+});
+
+const target = { itemId: 'a1'.repeat(16), sourceId: 'a6'.repeat(16) };
+const snd = {
+  mode: 'audio-only',
+  container: 'mpegts',
+  video: { index: 0, action: 'copy', codec: 'h264' },
+  audio: { index: 1, action: 'encode', codec: 'aac' },
+};
+
+function configureNativeFixture(modes: string[]) {
+  const lease = {
+    observe: vi.fn(async () => ({ format: 'matroska' })),
+    softwareCandidate: vi.fn(async () => ({ plan: snd })),
+    start: vi.fn(),
+  };
+  harness.config.bootstrap.venaryoPlayback.enabled = true;
+  harness.config.bootstrap.venaryoSoftwareTranscode.modes = modes;
+  harness.createRuntime.mockReturnValue({
+    close: harness.closeRuntime,
+    openSource: async () => lease,
+  });
+  harness.createHls.mockReturnValue({
+    router: harness.router,
+    close: harness.close,
+  });
+  harness.decode.mockResolvedValue({
+    kind: 'descriptor',
+    descriptor: { k: 'movie' },
+  });
+  harness.resolve.mockResolvedValue({ name: 'test-owned media' });
+  harness.sourceUrl.mockReturnValue('https://media.example.test/fixture.mkv');
+  harness.audioEligibility.mockReturnValue({
+    videoStreamIndex: 0,
+    audioStreamIndex: 1,
+  });
+  harness.audioPlan.mockReturnValue(snd);
+  initializeVenaryoPlayback();
+  const { prepareExactSource } = harness.createHls.mock.calls[0][0] as {
+    prepareExactSource: (
+      proof: { snapshot: { userId: string } },
+      input: {
+        target: typeof target;
+        deviceProfile: {};
+        audioStreamIndex: number;
+      },
+      signal: AbortSignal
+    ) => Promise<
+      { start: (signal: AbortSignal, expiresAt: number) => unknown } | undefined
+    >;
+  };
+  const prepare = (signal: AbortSignal = new AbortController().signal) =>
+    prepareExactSource(
+      { snapshot: { userId: 'fixture-profile' } },
+      { target, deviceProfile: {}, audioStreamIndex: 1 },
+      signal
+    );
+  return { prepare, lease };
+}
+
+describe('native Venaryo audio-only activation and capacity', () => {
+  it.each([
+    { modes: [] },
+    { modes: ['video-only'] },
+    { modes: ['full'] },
+    { modes: ['video-only', 'full'] },
+  ])(
+    'does not use software discovery when audio-only is not explicitly enabled: %j',
+    async ({ modes }) => {
+      const { prepare, lease } = configureNativeFixture(modes);
+      expect(await prepare()).toBeUndefined();
+      expect(harness.audioEligibility).not.toHaveBeenCalled();
+      expect(lease.softwareCandidate).not.toHaveBeenCalled();
+      expect(lease.start).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not discover or encumber remux, even with audio-only enabled', async () => {
+    const { prepare, lease } = configureNativeFixture(['audio-only']);
+    const remux = { ...snd, mode: 'remux', audio: null };
+    harness.baselinePlan.mockReturnValue(remux);
+    const prepared = await prepare();
+    expect(prepared).toBeDefined();
+    expect(lease.softwareCandidate).not.toHaveBeenCalled();
+    expect(lease.start).not.toHaveBeenCalled();
+    const signal = new AbortController().signal;
+    prepared!.start(signal, 123);
+    expect(lease.start).toHaveBeenCalledWith(remux, signal, { expiresAt: 123 });
+  });
+
+  it('uses only one running software job but releases on worker completion or failure', async () => {
+    const { prepare, lease } = configureNativeFixture(['audio-only', 'full']);
+    const jobs = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    for (const job of jobs)
+      lease.start.mockReturnValueOnce({ done: job.promise });
+    const first = (await prepare())!;
+    const second = (await prepare())!;
+    const third = (await prepare())!;
+    expect(lease.start).not.toHaveBeenCalled();
+    const signal = new AbortController().signal;
+    first.start(signal, 123);
+    expect(lease.start).toHaveBeenCalledExactlyOnceWith(snd, signal, {
+      expiresAt: 123,
+    });
+    expect(() => second.start(signal, 124)).toThrow(
+      'software encoding is busy'
+    );
+    jobs[0].resolve();
+    await jobs[0].promise;
+    second.start(signal, 124);
+    expect(() => third.start(signal, 125)).toThrow('software encoding is busy');
+    jobs[1].reject(new Error('fixture failure'));
+    await jobs[1].promise.catch(() => {});
+    expect(() => third.start(signal, 125)).not.toThrow();
+    jobs[2].resolve();
+    await jobs[2].promise;
+    expect(lease.start).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns the software slot if the aggregate runtime rejects a launch', async () => {
+    const { prepare, lease } = configureNativeFixture(['audio-only']);
+    const first = (await prepare())!;
+    const next = (await prepare())!;
+    lease.start.mockImplementationOnce(() => {
+      throw new Error('aggregate busy');
+    });
+    lease.start.mockReturnValueOnce({ done: Promise.resolve() });
+    const signal = new AbortController().signal;
+    expect(() => first.start(signal, 123)).toThrow('aggregate busy');
+    expect(() => next.start(signal, 124)).not.toThrow();
   });
 });

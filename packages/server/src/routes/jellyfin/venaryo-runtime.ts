@@ -13,8 +13,18 @@ import {
   type ProgressiveHttpReader,
   type StreamHealth,
 } from '@aiostreams/core';
+import {
+  createVenaryoSoftwarePlanner,
+  type VenaryoSoftwareCandidate,
+  type VenaryoSoftwareCandidateRequest,
+} from './venaryo-software-planning.js';
 
 export interface VenaryoOpenSource {
+  /** Advisory only; no route is allowed to execute it on this evidence alone. */
+  softwareCandidate(
+    request: VenaryoSoftwareCandidateRequest,
+    signal?: AbortSignal
+  ): Promise<VenaryoSoftwareCandidate | undefined>;
   /** Read metadata from the same exact authorized representation used for packaging. */
   observe(signal?: AbortSignal): Promise<ExactSourceObservation>;
   /** A successful observation is required. No caller-supplied file metadata. */
@@ -134,6 +144,11 @@ export function createVenaryoRuntime(
   );
   const health = new StreamHealthEngine(transport.probeTransport);
   const lifetime = new AbortController();
+  const software = createVenaryoSoftwarePlanner(
+    config.ffmpegPath,
+    lifetime.signal,
+    config.maxArtifacts
+  );
   let closing: Promise<void> | undefined;
   let prober: ExactSourceProber | undefined;
   const probes = new Set<Promise<ExactSourceObservation>>();
@@ -193,6 +208,19 @@ export function createVenaryoRuntime(
       let observation: ExactSourceObservation | undefined;
       let observing = false;
       return {
+        async softwareCandidate(request, plannerSignal) {
+          assertLeaseOpen(plannerSignal);
+          if (started) throw new VenaryoRuntimeError('source-in-use');
+          if (!observation) throw new VenaryoRuntimeError('unobserved-source');
+          const candidate = await software.candidate(
+            observation,
+            request,
+            leaseSignal(plannerSignal)
+          );
+          assertLeaseOpen(plannerSignal);
+          if (started) return undefined;
+          return candidate;
+        },
         async observe(probeSignal) {
           assertLeaseOpen(probeSignal);
           if (started || observing)
@@ -239,6 +267,7 @@ export function createVenaryoRuntime(
             Promise.resolve().then(() => transport.close()),
           ]),
           Promise.allSettled([...probes]),
+          software.settle(),
         ]);
         if (results.some(({ status }) => status === 'rejected'))
           throw new VenaryoRuntimeError('cleanup-failed');

@@ -141,3 +141,8 @@ export {
 } from './playback/exact-source-probe.js';
 export { planPlayback } from './playback/plan.js';
 export { normalizeJellyfinPlaybackProfile } from './playback/jellyfin-profile.js';
+export {
+  discoverLocalFfmpegCapabilities,
+  localFfmpegOutputs,
+  type LocalFfmpegCapabilities,
+} from './playback/local-ffmpeg-capabilities.js';
