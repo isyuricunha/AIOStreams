@@ -72,8 +72,14 @@ test('only a completed package supplies an unknown VOD duration; other media sta
   assert.equal(timeline.durationMs(2), 16_125);
   assert.equal(timeline.acceptsEnd(), true);
 
-  const standard = browserVideoTimeline(vod);
+  const standard = browserVideoTimeline({
+    ...vod,
+    source: { ...vod.source, RunTimeTicks: 900_000_000 },
+  });
   assert.equal(standard.durationMs(2), 2_000);
+  assert.equal(standard.durationMs(0), 0);
+  assert.equal(standard.durationMs(Infinity), Infinity);
+  assert.equal(standard.durationMs(NaN), 0);
   assert.equal(standard.acceptsEnd(), true);
   assert.equal(browserVideoTimeline(live).durationMs(Infinity), Infinity);
 });

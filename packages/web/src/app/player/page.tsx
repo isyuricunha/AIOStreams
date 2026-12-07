@@ -523,7 +523,9 @@ export function PlayerPage({
       {playing ? (
         <VersionPickerProvider>
           <Player
-            key={restart?.n}
+            // This page grants at most one prepared lifetime. A warm native
+            // result can replace it without an intermediate empty render.
+            key={`${playing.venaryoPrepared ? 'prepared' : 'native'}:${restart?.n ?? 0}`}
             {...playing}
             startMs={restart?.at ?? startMs}
             playlist={playlist}
