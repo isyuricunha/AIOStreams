@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { normalizeJellyfinPlaybackProfile } from './jellyfin-profile.js';
+import { planPlayback } from './plan.js';
 
 const webHls = {
   Type: 'Video',
@@ -22,7 +23,7 @@ const mp4 = {
 };
 
 describe('normalizeJellyfinPlaybackProfile', () => {
-  it('leaves absent, empty, and malformed declarations unknown', () => {
+  it('leaves absent and malformed declarations unknown', () => {
     for (const input of [
       undefined,
       null,
@@ -31,7 +32,7 @@ describe('normalizeJellyfinPlaybackProfile', () => {
       [],
       {},
       { SubtitleProfiles: [{ Method: 'External', Format: 'vtt' }] },
-      { DirectPlayProfiles: [], TranscodingProfiles: [] },
+      { DirectPlayProfiles: null, TranscodingProfiles: null },
       { DirectPlayProfiles: [null], TranscodingProfiles: ['hls'] },
       { DirectPlayProfiles: {}, TranscodingProfiles: {} },
     ]) {
@@ -39,6 +40,73 @@ describe('normalizeJellyfinPlaybackProfile', () => {
         capabilities: {},
       });
     }
+  });
+
+  it('preserves explicitly empty direct and HLS profile lists', () => {
+    assert.deepEqual(
+      normalizeJellyfinPlaybackProfile({
+        DirectPlayProfiles: [],
+        TranscodingProfiles: [],
+      }).capabilities,
+      { direct: [], hls: [] }
+    );
+    assert.deepEqual(
+      normalizeJellyfinPlaybackProfile({
+        DirectPlayProfiles: [],
+        TranscodingProfiles: [webHls, { ...webHls, AudioCodec: '' }],
+      }).capabilities,
+      { direct: [] }
+    );
+  });
+
+  it('plans advertised HLS for an empty direct list but not an unknown one', () => {
+    const media = {
+      container: 'mkv',
+      video: { index: 0, codec: 'h264' },
+      audio: { index: 1, codec: 'aac' },
+    };
+    const outputs = {
+      mpegts: {
+        videoCopy: ['h264'],
+        videoEncode: [],
+        audioCopy: ['aac'],
+        audioEncode: [],
+      },
+    };
+    const hls = [{ ...webHls, MaxAudioChannels: undefined }];
+    const planFor = (
+      DirectPlayProfiles: unknown,
+      TranscodingProfiles: unknown
+    ) =>
+      planPlayback(
+        media,
+        normalizeJellyfinPlaybackProfile({
+          DirectPlayProfiles,
+          TranscodingProfiles,
+        }).capabilities,
+        outputs
+      );
+
+    assert.deepEqual(planFor([], hls), {
+      mode: 'remux',
+      container: 'mpegts',
+      video: { action: 'copy', index: 0, codec: 'h264' },
+      audio: { action: 'copy', index: 1, codec: 'aac' },
+    });
+    for (const uncertain of [undefined, null, {}, [mp4, null]]) {
+      assert.deepEqual(planFor(uncertain, hls), {
+        mode: 'inconclusive',
+        reason: 'unknown-client',
+      });
+    }
+    assert.deepEqual(planFor([], []), {
+      mode: 'inconclusive',
+      reason: 'unsupported-output',
+    });
+    assert.deepEqual(planFor([], undefined), {
+      mode: 'inconclusive',
+      reason: 'unknown-client',
+    });
   });
 
   it('recognizes the exact existing native client wildcard and web HLS profile', () => {

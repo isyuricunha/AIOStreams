@@ -304,3 +304,21 @@ test('pre-cancelled work never calls transport and safe limits cannot be disable
     assert.throws(() => new StreamHealthEngine(transport, options), RangeError);
   }
 });
+
+test('an empty chunk does not terminate a fragmented partial media response', async () => {
+  const result = await once(
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array());
+            controller.enqueue(makeMedia());
+            controller.close();
+          },
+        }),
+        { status: 206, headers: { 'content-range': 'bytes 0-15/16' } }
+      )
+  );
+  assert.equal(result.verdict, 'reachable-media-candidate');
+  assert.equal(result.range, 'supported');
+});

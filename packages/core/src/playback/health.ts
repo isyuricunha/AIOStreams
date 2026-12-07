@@ -155,7 +155,7 @@ async function readPrefix(
       performance.now() < deadline
     ) {
       const { value, done } = await reader.read();
-      if (done || !value.length) break;
+      if (done) break;
       const length = Math.min(budget - written, value.length);
       out.set(value.subarray(0, length), written);
       written += length;

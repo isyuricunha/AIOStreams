@@ -64,9 +64,8 @@ function selectors(
 }
 
 function profileRows(value: unknown): unknown[] | undefined {
-  return Array.isArray(value) && value.length > 0 && value.length <= MAX_ROWS
-    ? value
-    : undefined;
+  // An explicit empty array means no advertised profiles, not missing evidence.
+  return Array.isArray(value) && value.length <= MAX_ROWS ? value : undefined;
 }
 
 function directCapabilities(
