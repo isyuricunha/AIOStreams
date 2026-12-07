@@ -92,9 +92,11 @@ jobs:
           else
             node scripts/generateMetadata.cjs --commit="$SHA"
           fi
-          docker buildx create --driver docker-container --use
+          docker buildx create --driver docker-container --use \
+            --driver-opt image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx build --platform "linux/$ARCH" --target venaryo-local \
-            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --provenance=mode=min --sbom=true \
+            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --provenance=mode=min \
+            --attest type=sbom,generator=docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 \
             --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.version=$VERSION" \
             --output "type=oci,dest=$RUNNER_TEMP/$ARCH.tar,rewrite-timestamp=true" .
       - name: Verify attestations and decode HLS using these exact image bytes
