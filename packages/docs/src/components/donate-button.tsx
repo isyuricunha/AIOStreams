@@ -68,7 +68,7 @@ export function DonateButton({ className }: { className?: string }) {
       <Dialog.Trigger asChild>
         <button className={className}>
           <FaHeart />
-          Donate
+          Support upstream
         </button>
       </Dialog.Trigger>
       <DonateDialogContent />
@@ -84,7 +84,7 @@ export function DonateIconButton() {
     <Dialog.Root>
       <Dialog.Trigger
         className="inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-fd-accent hover:text-fd-accent-foreground"
-        aria-label="Donate"
+        aria-label="Support upstream AIOStreams"
       >
         <FaHeart />
       </Dialog.Trigger>

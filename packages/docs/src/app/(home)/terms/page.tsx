@@ -8,20 +8,25 @@ const DESCRIPTION =
   'The terms for using AIOStreams, its apps, this site and the instances its developer runs.';
 
 export const metadata: Metadata = {
-  title: 'Terms',
+  title: 'Upstream AIOStreams terms',
   description: DESCRIPTION,
   alternates: { canonical: canonical('/terms') },
   openGraph: {
     ...sharedOpenGraph,
     url: canonical('/terms'),
-    title: 'Terms',
+    title: 'Upstream AIOStreams terms',
     description: DESCRIPTION,
   },
 };
 
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms" updated="10 November 2026">
+    <LegalPage title="Upstream AIOStreams terms" updated="10 November 2026">
+      <p>
+        This is an archived upstream document about AIOStreams, not a statement
+        about the operator of a Venaryo installation. Contact your own instance
+        operator for its policies.
+      </p>
       <p>
         These terms apply to AIOStreams: the software, its apps, this site and
         the instances its developer runs. &ldquo;We&rdquo; means the AIOStreams

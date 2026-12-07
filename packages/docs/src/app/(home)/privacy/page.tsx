@@ -7,20 +7,25 @@ const DESCRIPTION =
   'What this site, the AIOStreams instances its developer runs and the apps keep about you, why, for how long, and how to have it deleted.';
 
 export const metadata: Metadata = {
-  title: 'Privacy',
+  title: 'Upstream AIOStreams privacy',
   description: DESCRIPTION,
   alternates: { canonical: canonical('/privacy') },
   openGraph: {
     ...sharedOpenGraph,
     url: canonical('/privacy'),
-    title: 'Privacy',
+    title: 'Upstream AIOStreams privacy',
     description: DESCRIPTION,
   },
 };
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy" updated="10 November 2026">
+    <LegalPage title="Upstream AIOStreams privacy" updated="10 November 2026">
+      <p>
+        This is an archived upstream document about AIOStreams, not a statement
+        about the operator of a Venaryo installation. Contact your own instance
+        operator for its policies.
+      </p>
       <p>
         This policy explains what AIOStreams keeps about you and why: on this
         site, on the instances its developer runs, such as

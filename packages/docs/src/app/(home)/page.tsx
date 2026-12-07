@@ -440,22 +440,11 @@ const secondaryButton =
 
 const STRUCTURED_DATA = {
   '@context': 'https://schema.org',
-  '@graph': [
-    { '@type': 'WebSite', name: 'AIOStreams', url: canonical('/') },
-    {
-      '@type': 'SoftwareApplication',
-      name: 'AIOStreams',
-      url: canonical('/'),
-      description:
-        'Your Stremio addons, debrid services and Usenet in one list, filtered, sorted and formatted your way, in Stremio or the AIOStreams apps.',
-      applicationCategory: 'MultimediaApplication',
-      operatingSystem:
-        'Windows, macOS, Linux, Android, Android TV, webOS, Tizen',
-      downloadUrl: canonical('/download'),
-      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-      sameAs: ['https://github.com/Viren070/AIOStreams'],
-    },
-  ],
+  '@type': 'SoftwareSourceCode',
+  name: 'Venaryo',
+  url: canonical('/'),
+  description: 'Self-hosted media server and web player.',
+  codeRepository: 'https://github.com/isyuricunha/AIOStreams',
 };
 
 export default function HomePage() {
@@ -540,7 +529,7 @@ function Hero({
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-brand-500 opacity-75" />
               <span className="relative inline-flex size-1.5 rounded-full bg-brand-500" />
             </span>
-            New in v{latest.data.version ?? latest.slugs.at(-1)}
+            Upstream history: v{latest.data.version ?? latest.slugs.at(-1)}
             <span className="text-fd-foreground">{latest.data.title}</span>
             <FaArrowRight
               size={9}
@@ -549,17 +538,17 @@ function Hero({
           </Link>
         )}
         <h1 className="text-5xl font-bold tracking-tight md:text-6xl">
-          AIOStreams
+          Venaryo
         </h1>
         <p className="max-w-2xl text-lg text-fd-muted-foreground md:text-xl">
-          Your Stremio addons, debrid services and Usenet in one list, filtered,
-          sorted and formatted your way. Watch in the AIOStreams app on your
-          computer, phone and TV, or in Stremio.
+          Connect your catalogs and stream sources to your own media server.
+          Watch in the Venaryo web player, in Stremio, or in a compatible
+          Jellyfin client.
         </p>
         <div className="flex flex-wrap justify-center gap-3">
           <Link href="/download" className={primaryButton}>
             <FaDownload className="size-3.5" />
-            Download the app
+            Upstream client downloads
           </Link>
           <Link href="/getting-started" className={secondaryButton}>
             Get started

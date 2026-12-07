@@ -4,9 +4,9 @@ import { DonateIconButton } from '@/components/donate-button';
 import { SiDiscord, SiGithubsponsors, SiKofi } from 'react-icons/si';
 
 export const gitConfig = {
-  user: 'Viren070',
+  user: 'isyuricunha',
   repo: 'AIOStreams',
-  branch: 'main',
+  branch: 'Venaryo',
 };
 
 export function sidebarLinks(crossLink: LinkItemType): LinkItemType[] {
@@ -14,21 +14,21 @@ export function sidebarLinks(crossLink: LinkItemType): LinkItemType[] {
     crossLink,
     {
       type: 'icon',
-      text: 'Discord',
+      text: 'Upstream Discord',
       url: 'https://discord.viren070.me',
       icon: <SiDiscord />,
       external: true,
     },
     {
       type: 'icon',
-      text: 'Ko-fi',
+      text: 'Upstream Ko-fi',
       url: 'https://ko-fi.com/viren070',
       icon: <SiKofi />,
       external: true,
     },
     {
       type: 'icon',
-      text: 'GitHub Sponsors',
+      text: 'Upstream GitHub Sponsors',
       url: 'https://github.com/sponsors/Viren070',
       icon: <SiGithubsponsors />,
       external: true,
@@ -55,7 +55,7 @@ export function baseOptions(): BaseLayoutProps {
               className="object-contain transition-opacity duration-300 opacity-0 dark:opacity-100"
             />
           </span>
-          AIOStreams
+          Venaryo
         </>
       ),
     },
@@ -63,7 +63,7 @@ export function baseOptions(): BaseLayoutProps {
     links: [
       {
         type: 'main',
-        text: 'Download',
+        text: 'Upstream apps',
         url: '/download',
       },
       {
@@ -74,12 +74,12 @@ export function baseOptions(): BaseLayoutProps {
       },
       {
         type: 'main',
-        text: 'Changelog',
+        text: 'Upstream archive',
         url: '/changelog',
       },
       {
         type: 'icon',
-        text: 'Discord',
+        text: 'Upstream Discord',
         url: 'https://discord.viren070.me',
         icon: <SiDiscord />,
         external: true,
