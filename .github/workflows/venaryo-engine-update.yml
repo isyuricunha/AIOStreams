@@ -1,0 +1,80 @@
+name: Venaryo engine updates
+
+# The monitor runs from the default branch. Manual runs default to dry-run.
+on:
+  schedule:
+    - cron: '23 7 * * 2'
+  workflow_dispatch:
+    inputs:
+      open_pr:
+        description: Open the update PR (requires the repository opt-in)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: venaryo-engine-update
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check the pinned version against the official stable release
+        id: latest
+        run: |
+          set -euo pipefail
+          tag=$(python3 .github/scripts/engine_pins.py latest)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ -n "$tag" ]]; then echo "New upstream version: $tag"; else echo "No upgrade available."; fi
+      - name: Prepare the candidate and resolve both real Cargo lockfiles
+        if: steps.latest.outputs.tag != ''
+        env:
+          NEXT_TAG: ${{ steps.latest.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/engine_pins.py update "$NEXT_TAG"
+          git diff --check
+          git diff --stat
+      # Read-only by default. Two separately scoped credentials allow the PR to
+      # trigger ordinary pull_request CI under the repository's identity policy.
+      - name: Check the authorized GitHub accounts before writing
+        if: >-
+          steps.latest.outputs.tag != '' && vars.VENARYO_ENGINE_UPDATE_PRS == 'true' &&
+          (github.event_name == 'schedule' || inputs.open_pr)
+        env:
+          PUSH_TOKEN: ${{ secrets.VENARYO_ENGINE_PUSH_TOKEN }}
+          PR_TOKEN: ${{ secrets.VENARYO_ENGINE_PR_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$PUSH_TOKEN"
+          test -n "$PR_TOKEN"
+          test "$(GH_TOKEN="$PUSH_TOKEN" gh api user --jq .login)" = isyuricunha
+          test "$(GH_TOKEN="$PR_TOKEN" gh api user --jq .login)" = ellamizuki
+      - name: Create an isolated, non-overwriting update branch
+        id: branch
+        if: >-
+          steps.latest.outputs.tag != '' && vars.VENARYO_ENGINE_UPDATE_PRS == 'true' &&
+          (github.event_name == 'schedule' || inputs.open_pr)
+        env:
+          GH_TOKEN: ${{ secrets.VENARYO_ENGINE_PUSH_TOKEN }}
+          NEXT_TAG: ${{ steps.latest.outputs.tag }}
+        run: bash .github/scripts/engine-update-branch.sh
+      - name: Open the dedicated update PR without merging or publishing
+        if: steps.branch.outputs.name != ''
+        env:
+          GH_TOKEN: ${{ secrets.VENARYO_ENGINE_PR_TOKEN }}
+          NEXT_TAG: ${{ steps.latest.outputs.tag }}
+          UPDATE_BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          set -euo pipefail
+          gh pr create --repo "$GITHUB_REPOSITORY" --base Venaryo --head "isyuricunha:$UPDATE_BRANCH" \
+            --title "build(engine): pin official $NEXT_TAG" \
+            --body "Updates the pinned [upstream release](https://github.com/AIOStreams/engine/releases/tag/$NEXT_TAG), Linux asset digests, and Android and desktop Cargo dependencies. Cargo resolved both lockfiles. The normal PR checks validate this candidate before review; no release or deployment is requested."

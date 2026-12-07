@@ -1,0 +1,70 @@
+name: Venaryo engine compatibility
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [Venaryo]
+    paths: &inputs
+      - Dockerfile
+      - scripts/engine-pins.env
+      - packages/android/natives/rust/Cargo.*
+      - packages/desktop/Cargo.*
+      - packages/desktop/core/Cargo.toml
+      - .github/scripts/*engine*
+      - .github/workflows/venaryo-engine-*.yml
+  push:
+    branches: [Venaryo]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Engine compatibility (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check all engine references and their locked resolution
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s .github/scripts -p 'test_engine_*.py'
+          python3 .github/scripts/engine_pins.py check
+          for manifest in packages/{android/natives/rust,desktop}/Cargo.toml; do
+            cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null
+          done
+      - name: Exercise the official binary on its native CPU architecture
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          # engine_pins.py has validated every field of this restricted key-value file.
+          . scripts/engine-pins.env
+          asset="aiostreams-engine-linux-${ARCH}.tar.gz"
+          curl --fail --location --silent --show-error --retry 2 --max-time 120 \
+            "https://github.com/AIOStreams/engine/releases/download/$ENGINE_TAG/$asset" -o "$RUNNER_TEMP/$asset"
+          digest="ENGINE_LINUX_${ARCH^^}_SHA256"
+          printf '%s  %s\n' "${!digest}" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          tar -xzOf "$RUNNER_TEMP/$asset" aiostreams-engine > "$RUNNER_TEMP/aiostreams-engine"
+          chmod 700 "$RUNNER_TEMP/aiostreams-engine"
+          test "$("$RUNNER_TEMP/aiostreams-engine" --version)" = "aiostreams-engine ${ENGINE_TAG#v}"
+          python3 .github/scripts/test-engine-runtime.py "$RUNNER_TEMP/aiostreams-engine"
+      - name: Exercise the same x86_64 binary without AVX2
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          python3 .github/scripts/test-engine-runtime.py "$(command -v qemu-x86_64)" -cpu IvyBridge "$RUNNER_TEMP/aiostreams-engine"
