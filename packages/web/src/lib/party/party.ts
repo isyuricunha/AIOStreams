@@ -234,7 +234,7 @@ class Session {
       lock: { control: false, joins: false },
       members: [],
       chat: [],
-      group: 'Idle',
+      group: 'Idle' as const,
       queue: [],
       playingIndex: -1,
       timeline: null,
