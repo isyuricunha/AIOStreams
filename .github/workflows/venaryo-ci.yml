@@ -1,0 +1,32 @@
+name: Venaryo CI
+
+on:
+  push:
+    branches: [Venaryo]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: venaryo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - name: Enable the repository's pinned pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Test the core package
+        run: pnpm -F core test
+      - name: Build the application
+        run: pnpm run build
