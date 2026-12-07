@@ -13,6 +13,9 @@ on:
     paths: *tv
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: smart-tv-check-${{ github.ref }}
   cancel-in-progress: true
