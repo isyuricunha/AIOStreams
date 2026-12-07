@@ -35,12 +35,14 @@ async function harness({
   selectedId = sourceId,
   maxSessions = 2,
   cleanupTimeoutMs,
+  beforeAuthenticate,
   beforeResolve,
 }: {
   exact?: boolean;
   selectedId?: string;
   maxSessions?: number;
   cleanupTimeoutMs?: number;
+  beforeAuthenticate?: (viewer: typeof owner) => Promise<void>;
   beforeResolve?: (signal: AbortSignal) => Promise<void>;
 } = {}) {
   const app = express();
@@ -105,13 +107,17 @@ async function harness({
     };
   });
   let current = true;
-  const authenticate = vi.fn(async (req: express.Request) => {
+  const identify = (req: express.Request) => {
     const authorization = req.get('Authorization');
-    if (authorization === 'Fixture owner')
-      return { owner, snapshot, revision: 'revision-one' };
-    if (authorization === 'Fixture other')
-      return { owner: otherViewer, snapshot, revision: 'revision-one' };
+    if (authorization === 'Fixture owner') return owner;
+    if (authorization === 'Fixture other') return otherViewer;
     return undefined;
+  };
+  const authenticate = vi.fn(async (req: express.Request) => {
+    const viewer = identify(req);
+    if (!viewer) return undefined;
+    await beforeAuthenticate?.(viewer);
+    return { owner: viewer, snapshot, revision: 'revision-one' };
   });
   const prepareExactSource = vi.fn(
     async (_proof: unknown, _play: unknown, signal: AbortSignal) => {
@@ -130,6 +136,7 @@ async function harness({
     maxSessions,
     sessionTtlMs: 30_000,
     cleanupTimeoutMs,
+    presentedBearer: (req: express.Request) => identify(req)?.token,
     authenticate,
     prepareExactSource,
     isCurrent: async () => current,
@@ -404,6 +411,66 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
       ).status
     ).toBe(404);
     expect(renew).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending authorization read on logout without cancelling another sign-in of the same viewer', async () => {
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const { prepare, hls, prepareExactSource, start } = await harness({
+      beforeAuthenticate: (viewer) => {
+        if (viewer !== owner) return Promise.resolve();
+        entered.resolve();
+        return proceed.promise;
+      },
+    });
+    const pending = prepare();
+    await entered.promise;
+    try {
+      await hls.revokeViewer(owner);
+      const other = await prepare(play, 'Fixture other');
+      expect(other.status).toBe(200);
+      expect(other.headers.get('Set-Cookie')).not.toBeNull();
+      await other.text();
+    } finally {
+      proceed.resolve();
+    }
+    const response = await pending;
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(prepareExactSource).toHaveBeenCalledOnce();
+    expect(prepareExactSource.mock.calls[0][0]).toMatchObject({
+      owner: otherViewer,
+    });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('cancels an already authorized prepare and denies an in-progress sign-in handoff after logout', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const proceed = Promise.withResolvers<void>();
+    const { prepare, hls, prepareExactSource, start } = await harness({
+      beforeResolve: (signal) => {
+        entered.resolve(signal);
+        return proceed.promise;
+      },
+    });
+    const pending = prepare();
+    const signal = await entered.promise;
+    try {
+      await hls.revokeViewer(otherViewer);
+      expect(signal.aborted).toBe(false);
+      await hls.revokeViewer(owner);
+      expect(signal.aborted).toBe(true);
+      const afterLogout = await prepare();
+      expect(afterLogout.status).toBe(404);
+      expect(afterLogout.headers.get('Set-Cookie')).toBeNull();
+    } finally {
+      proceed.resolve();
+    }
+    const response = await pending;
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(prepareExactSource).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('joins a cancelled prepare and does not admit a new request after close', async () => {

@@ -36,7 +36,10 @@ vi.mock('./venaryo-runtime.js', () => ({
 vi.mock('./venaryo-hls-router.js', () => ({
   createVenaryoHlsRouter: harness.createHls,
 }));
-vi.mock('./context.js', () => ({ venaryoFreshContext: vi.fn() }));
+vi.mock('./context.js', () => ({
+  venaryoFreshContext: vi.fn(),
+  venaryoRequestBearer: vi.fn(),
+}));
 vi.mock('./items.js', () => ({ decodeForRequest: vi.fn() }));
 vi.mock('./resolve.js', () => ({ resolveVenaryoSource: vi.fn() }));
 vi.mock('./venaryo-native-policy.js', () => ({

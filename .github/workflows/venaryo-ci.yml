@@ -34,6 +34,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Test the core package
         run: pnpm -F core test
+      - name: Test the Venaryo web playback fallback
+        run: pnpm -F web test:venaryo
       - name: Build the application
         run: pnpm run build
       - name: Test the server package

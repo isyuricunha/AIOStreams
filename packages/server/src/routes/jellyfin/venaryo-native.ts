@@ -1,6 +1,10 @@
 import type { Request, RequestHandler } from 'express';
 import { config as appConfig, UserRepository } from '@aiostreams/core';
-import { venaryoFreshContext, type JellyfinRequestContext } from './context.js';
+import {
+  venaryoFreshContext,
+  venaryoRequestBearer,
+  type JellyfinRequestContext,
+} from './context.js';
 import { decodeForRequest } from './items.js';
 import { resolveVenaryoSource } from './resolve.js';
 import { createVenaryoHlsRouter } from './venaryo-hls-router.js';
@@ -51,6 +55,7 @@ export function initializeVenaryoPlayback(): void {
     serverOrigin: origin.origin,
     maxSessions: settings.maxArtifacts,
     sessionTtlMs: 4 * 60 * 60 * 1000,
+    presentedBearer: venaryoRequestBearer,
     authenticate: async (req) => {
       const accepted = await venaryoFreshContext(
         req,

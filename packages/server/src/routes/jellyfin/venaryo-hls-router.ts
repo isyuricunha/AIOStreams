@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { Router, type Request, type Response } from 'express';
@@ -48,6 +49,8 @@ interface Options<Snapshot> {
   readonly maxSessions: number;
   readonly sessionTtlMs: number;
   readonly cleanupTimeoutMs?: number;
+  /** A presented header bearer, never permission; the fresh native proof must match. */
+  presentedBearer(req: Request): string | undefined;
   /** Authenticates the signed token and mount against a fresh native read. */
   authenticate(req: Request): Promise<PlaybackProof<Snapshot> | undefined>;
   /** Resolves only this exact selected source under proof.snapshot. Must not launch a job. */
@@ -76,6 +79,9 @@ interface Entry {
 const ID = /^[0-9a-f]{32}$/;
 const TS_ASSET = /^(?:index\.m3u8|segment-\d{6}\.ts)$/;
 const PREPARED_IDLE_MS = 120_000;
+// Cover arrivals still in request parsing without changing native token lifetime.
+const LOGOUT_HANDOFF_MS = 120_000;
+const MAX_RECENT_LOGOUTS = 1024;
 // Shutdown joins cooperative work, without letting a dependency that ignores
 // cancellation hold the server open indefinitely.
 const DEFAULT_CLEANUP_TIMEOUT_MS = 5000;
@@ -152,6 +158,10 @@ function sentAuthorization(req: Request): boolean {
   ].some((name) => req.get(name) !== undefined);
 }
 
+function bearerKey(token?: string): string | undefined {
+  return token ? createHash('sha256').update(token).digest('hex') : undefined;
+}
+
 function controllerFor(res: Response): AbortController {
   const controller = new AbortController();
   if (res.destroyed) controller.abort();
@@ -193,7 +203,11 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
   )
     throw new RangeError('Invalid Venaryo cleanup deadline');
   const entries = new Map<string, Entry>();
-  const prepares = new Map<AbortController, Promise<void>>();
+  const prepares = new Map<
+    AbortController,
+    { viewer: string; settled: Promise<void> }
+  >();
+  const loggedOut = new Map<string, number>();
   const retirements = new Set<Promise<void>>();
   let incompleteCleanup = false;
   let closed = false;
@@ -268,6 +282,11 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.status(404).end();
       return;
     }
+    const viewer = bearerKey(options.presentedBearer(req));
+    if (!viewer || (loggedOut.get(viewer) ?? 0) > performance.now()) {
+      res.status(404).end();
+      return;
+    }
     if (
       entries.size + prepares.size + retirements.size >=
       options.maxSessions
@@ -277,11 +296,16 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     }
     const controller = controllerFor(res);
     const settled = Promise.withResolvers<void>();
-    prepares.set(controller, settled.promise);
+    prepares.set(controller, { viewer, settled: settled.promise });
     let retained: Entry | undefined;
     try {
       const verified = await proof(req);
-      if (!verified || closed || controller.signal.aborted) {
+      if (
+        !verified ||
+        bearerKey(verified.owner.token) !== viewer ||
+        closed ||
+        controller.signal.aborted
+      ) {
         res.status(404).end();
         return;
       }
@@ -571,6 +595,20 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
   return {
     router,
     async revokeViewer(owner: Owner): Promise<void> {
+      const viewer = owner.apiKey === null ? bearerKey(owner.token) : undefined;
+      if (!viewer) return;
+      const now = performance.now();
+      // Scope revocation only to this sign-in. Active controllers retain an
+      // irreversible abort even after a bounded handoff tombstone is removed.
+      for (const [key, until] of loggedOut) {
+        if (until <= now || key === viewer) loggedOut.delete(key);
+      }
+      if (loggedOut.size >= MAX_RECENT_LOGOUTS)
+        loggedOut.delete(loggedOut.keys().next().value!);
+      loggedOut.set(viewer, now + LOGOUT_HANDOFF_MS);
+      for (const [controller, pending] of prepares) {
+        if (pending.viewer === viewer) controller.abort();
+      }
       const owned = [...entries.values()].filter((entry) =>
         sessions.permits(owner, entry.resource)
       );
@@ -580,7 +618,10 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     close(): Promise<void> {
       if (closePromise) return closePromise;
       closed = true;
-      const pending = [...prepares.values(), ...retirements];
+      const pending = [
+        ...Array.from(prepares.values(), ({ settled }) => settled),
+        ...retirements,
+      ];
       for (const prepare of prepares.keys()) prepare.abort();
       const drained = Promise.all([
         ...pending,

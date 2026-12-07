@@ -637,6 +637,21 @@ async function buildContext(
   };
 }
 
+function venaryoWebHeader(req: Request) {
+  const { token, client } = extractAuth({
+    header: (name) => req.get(name),
+    query: {},
+  });
+  return token && client.name === 'AIOStreams Web'
+    ? { token, client }
+    : undefined;
+}
+
+/** An untrusted bearer for cancellation correlation, not proof of authorization. */
+export function venaryoRequestBearer(req: Request): string | undefined {
+  return venaryoWebHeader(req)?.token;
+}
+
 /** Scoped opt-in path; never falls back to an anonymous pointer or cached config. */
 export async function venaryoFreshContext(
   req: Request,
@@ -646,13 +661,11 @@ export async function venaryoFreshContext(
   snapshot?: JellyfinRequestContext;
   revision: string;
 } | undefined> {
-  const { token, client } = extractAuth({
-    header: (name) => req.get(name),
-    query: {},
-  });
-  const payload = token ? readToken(token) : null;
-  if (!token || !payload || payload.a || client.name !== 'AIOStreams Web')
-    return undefined;
+  const header = venaryoWebHeader(req);
+  if (!header) return undefined;
+  const { token, client } = header;
+  const payload = readToken(token);
+  if (!payload || payload.a) return undefined;
   const picked = /^\/jellyfin\/(p|u)\/([a-z0-9][a-z0-9_-]*)$/.exec(req.baseUrl);
   if (picked) {
     const mount =

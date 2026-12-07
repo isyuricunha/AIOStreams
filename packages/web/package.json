@@ -9,6 +9,7 @@
     "build": "rsbuild build",
     "build:standalone": "rsbuild build --env-mode standalone",
     "typecheck": "tsc --noEmit",
+    "test:venaryo": "node --import tsx --test src/lib/playback/venaryo-hls.test.ts src/lib/playback/venaryo-hls-engine.test.ts",
     "preview": "rsbuild preview",
     "lint": "eslint src",
     "i18n:extract": "lingui extract --clean && lingui extract-template"
