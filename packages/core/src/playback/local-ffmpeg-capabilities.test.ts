@@ -7,7 +7,11 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
 import { ExactSourceProber } from './exact-source-probe.js';
-import { HlsWorker } from './hls-worker.js';
+import {
+  HlsWorker,
+  HlsWorkerError,
+  isHlsVideoEncodeSource,
+} from './hls-worker.js';
 import {
   discoverLocalFfmpegCapabilities,
   localFfmpegOutputs,
@@ -286,6 +290,65 @@ const native = (path: string, args: string[]) =>
     maxBuffer: 1024 * 1024,
   });
 
+test('legacy software decoder discovery is advisory, not admission to video encoding', async () => {
+  const root = await sandbox();
+  let worker: HlsWorker | undefined;
+  try {
+    const ffmpegPath = await nativeFixture(root, {
+      '-encoders': [
+        ' V..... libx264 H.264 software encoder',
+        ' A....D aac AAC encoder',
+      ].join(String.fromCharCode(10)),
+      '-decoders': [
+        ' V..... ffv1 FFV1 software decoder',
+        ' A....D flac FLAC software decoder',
+      ].join(String.fromCharCode(10)),
+    });
+    const info = await discoverLocalFfmpegCapabilities({ ffmpegPath });
+    assert.deepEqual(info.softwareDecoderCodecs, {
+      video: ['ffv1'],
+      audio: ['flac'],
+    });
+    worker = new HlsWorker({ ffmpegPath, tempRoot: root });
+    for (const [audio, mode] of [
+      ['aac', 'video-only'],
+      ['flac', 'full'],
+    ] as const) {
+      const plan = planPlayback(
+        observed('ffv1', audio),
+        wants,
+        localFfmpegOutputs(info, {
+          format: 'matroska',
+          videoCodec: 'ffv1',
+          audioCodec: audio,
+        })
+      );
+      assert.equal(plan.mode, mode);
+      assert.throws(
+        () =>
+          worker!.start(
+            {
+              format: 'matroska',
+              durationSeconds: 1,
+              reader: {
+                size: 4096,
+                async open() {
+                  assert.fail('Unapproved input must not be read');
+                },
+              },
+            },
+            plan
+          ),
+        (error: unknown) =>
+          error instanceof HlsWorkerError && error.code === 'unsupported-plan'
+      );
+    }
+  } finally {
+    await worker?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test(
   'discovered native FFmpeg projects planner modes that really package and decode owned media',
   {
@@ -302,13 +365,13 @@ test(
       const info = await discoverLocalFfmpegCapabilities({
         ffmpegPath: ffmpeg,
       });
-      for (const [videoEncoder, audioEncoder, mode] of [
-        ['libx264', 'aac', 'remux'],
-        ['libx264', 'flac', 'audio-only'],
-        ['ffv1', 'aac', 'video-only'],
-        ['ffv1', 'flac', 'full'],
+      for (const [suffix, videoEncoder, audioEncoder, mode] of [
+        ['mkv', 'libx264', 'aac', 'remux'],
+        ['mkv', 'libx264', 'flac', 'audio-only'],
+        ['ts', 'mpeg2video', 'aac', 'video-only'],
+        ['ts', 'mpeg2video', 'ac3', 'full'],
       ] as const) {
-        const input = join(root, `${mode}.mkv`);
+        const input = join(root, `${mode}.${suffix}`);
         native(ffmpeg, [
           '-nostdin',
           '-v',
@@ -329,6 +392,14 @@ test(
           '12',
           '-threads:v',
           '1',
+          ...(suffix === 'ts'
+            ? [
+                '-bsf:v',
+                'mpeg2_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+                '-f',
+                'mpegts',
+              ]
+            : []),
           '-c:a',
           audioEncoder,
           input,
@@ -355,11 +426,20 @@ test(
         );
         assert.equal(plan.mode, mode);
         assert.equal(plan.container, 'mpegts');
+        if (plan.video.action === 'encode') {
+          assert.equal(media.format, 'mpegts');
+          assert.equal(video.codec, 'mpeg2video');
+          assert.equal(video.profile, 'Main');
+          assert(isHlsVideoEncodeSource(video, media.format, plan.video.index));
+        }
         const hls = await worker.package(
           {
             reader,
             format: media.format,
             durationSeconds: media.durationSeconds,
+            ...(plan.video.action === 'encode'
+              ? { videoEncodeSource: video }
+              : {}),
           },
           plan
         );
@@ -384,7 +464,7 @@ test(
             '-v',
             'error',
             '-show_entries',
-            'stream=codec_type,codec_name',
+            'stream=codec_type,codec_name,profile,level,sample_rate,channels',
             '-of',
             'json',
             join(out, 'index.m3u8'),
@@ -394,6 +474,13 @@ test(
           streams.map((item: { codec_name: string }) => item.codec_name),
           ['h264', 'aac']
         );
+        assert.equal(streams[1].profile, 'LC');
+        assert.equal(streams[1].channels, audio.channels);
+        assert.equal(streams[1].sample_rate, '48000');
+        if (plan.video.action === 'encode') {
+          assert.equal(streams[0].profile, 'Main');
+          assert.equal(streams[0].level, 40);
+        }
         native(ffmpeg, [
           '-nostdin',
           '-xerror',
