@@ -20,6 +20,7 @@ const calls = vi.hoisted(() => ({
   openProgressiveReader: vi.fn(),
   read: vi.fn(),
   start: vi.fn(),
+  videoSourceAdmitted: vi.fn(),
   closeReader: vi.fn(),
   closeWorker: vi.fn(),
   softwareCandidate: vi.fn(),
@@ -28,6 +29,7 @@ const calls = vi.hoisted(() => ({
 
 vi.mock('@aiostreams/core', () => ({
   createHttpSourceReader: calls.createReader,
+  isHlsVideoEncodeSource: calls.videoSourceAdmitted,
   HlsWorker: class {
     constructor(options: unknown) {
       calls.createWorker(options);
@@ -227,6 +229,7 @@ describe('Venaryo server runtime composition', () => {
     const [input, requestedPlan, jobSignal] = calls.start.mock.calls[0];
     expect(input).toStrictEqual({ reader: observedReader, ...media });
     expect(input.reader).toBe(observedReader);
+    expect(calls.videoSourceAdmitted).not.toHaveBeenCalled();
     expect(JSON.stringify(input)).not.toContain('not-for-ffmpeg');
     expect(requestedPlan).toBe(plan);
     expect(jobSignal.aborted).toBe(false);
@@ -241,6 +244,101 @@ describe('Venaryo server runtime composition', () => {
       observedReader.open(0, 4, playback.signal)
     ).rejects.toMatchObject({ code: 'closed' });
     expect(() => open.start(plan)).toThrow('closed');
+  });
+
+  it('passes only the exact selected observed video to the encoding worker', async () => {
+    const runtime = create()!;
+    const selected: ExactSourceObservation['tracks'][number] = Object.freeze({
+      type: 'video',
+      index: 3,
+      codec: 'mpeg2video',
+      profile: 'Main',
+      attachedPic: false,
+      width: 1280,
+      height: 720,
+      fieldOrder: 'progressive',
+      bitDepth: 8,
+      chromaSubsampling: '420',
+      pixelFormat: 'yuv420p',
+      colorRange: 'tv',
+      colorPrimaries: 'bt709',
+      colorSpace: 'bt709',
+      colorTransfer: 'bt709',
+      frameRate: { numerator: 30000, denominator: 1001 },
+      averageFrameRate: { numerator: 30000, denominator: 1001 },
+      sampleAspectRatio: { numerator: 1, denominator: 1 },
+      displayAspectRatio: { numerator: 16, denominator: 9 },
+      reportedVideoSideData: {
+        types: ['CPB properties'],
+        displayMatrixReported: false,
+        rotateTagReported: false,
+        hdrMarkers: [],
+      },
+    });
+    const sourceFacts: ExactSourceObservation = {
+      ...observation,
+      format: 'mpegts',
+      container: 'mpegts',
+      tracks: [
+        Object.freeze({ ...selected, index: 0 }),
+        ...observation.tracks.slice(1),
+        selected,
+      ],
+    };
+    calls.observe.mockResolvedValueOnce(sourceFacts);
+    calls.videoSourceAdmitted.mockImplementation((track) => track === selected);
+    const open = await runtime.openSource(source);
+    await open.observe();
+    const encode: HlsPlaybackPlan = {
+      mode: 'video-only',
+      container: 'mpegts',
+      video: { index: 3, codec: 'h264', action: 'encode' },
+      audio: { index: 1, codec: 'aac', action: 'copy' },
+    };
+    const otherVideo = { ...encode, video: { ...encode.video, index: 0 } };
+    const audioAsVideo = { ...encode, video: { ...encode.video, index: 1 } };
+    const unknownVideo = { ...encode, video: { ...encode.video, index: 5 } };
+    expect(() => open.start(otherVideo)).toThrow('unsupported-source');
+    expect(calls.videoSourceAdmitted).toHaveBeenCalledWith(
+      sourceFacts.tracks[0],
+      'mpegts',
+      0
+    );
+    expect(() => open.start(audioAsVideo)).toThrow('unsupported-source');
+    expect(() => open.start(unknownVideo)).toThrow('unsupported-source');
+    expect(calls.videoSourceAdmitted).toHaveBeenCalledOnce();
+    expect(calls.start).not.toHaveBeenCalled();
+    open.start(encode);
+    expect(calls.videoSourceAdmitted).toHaveBeenLastCalledWith(
+      selected,
+      'mpegts',
+      3
+    );
+    const [input, planFromLease] = calls.start.mock.calls[0];
+    expect(input.videoEncodeSource).toBe(selected);
+    expect(input.reader).toBe(calls.observe.mock.calls[0][0]);
+    expect(input.format).toBe('mpegts');
+    expect(planFromLease).toBe(encode);
+    expect(JSON.stringify(input)).not.toContain('not-for-ffmpeg');
+    await runtime.close();
+  });
+
+  it('does not add video encode evidence when only the audio is encoded', async () => {
+    const runtime = create()!;
+    const open = await runtime.openSource(source);
+    await open.observe();
+    const encode: HlsPlaybackPlan = {
+      mode: 'audio-only',
+      container: 'mpegts',
+      video: { index: 0, codec: 'h264', action: 'copy' },
+      audio: { index: 1, codec: 'aac', action: 'encode' },
+    };
+    open.start(encode);
+    expect(calls.videoSourceAdmitted).not.toHaveBeenCalled();
+    expect(calls.start.mock.calls[0][0]).not.toHaveProperty(
+      'videoEncodeSource'
+    );
+    await runtime.close();
   });
 
   it('resolves the native bare executable from absolute PATH and honors a lower input cap', async () => {

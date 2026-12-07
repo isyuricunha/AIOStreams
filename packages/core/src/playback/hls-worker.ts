@@ -21,12 +21,57 @@ export type HlsPlaybackPlan = Extract<
 >;
 export type HlsInputFormat = 'mov' | 'matroska' | 'mpegts';
 
+type ObservedRatio = Readonly<{ numerator: number; denominator: number }>;
+
+/** Facts from the exact selected track on the same pinned FileReader, never a client profile. */
+export interface HlsVideoEncodeSource {
+  readonly type: string;
+  readonly index: number;
+  readonly codec?: string;
+  readonly profile?: string;
+  readonly attachedPic?: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly frameRate?: ObservedRatio;
+  readonly averageFrameRate?: ObservedRatio;
+  readonly sampleAspectRatio?: ObservedRatio;
+  readonly displayAspectRatio?: ObservedRatio;
+  readonly fieldOrder?: string;
+  readonly pixelFormat?: string;
+  readonly bitDepth?: number;
+  readonly chromaSubsampling?: string;
+  readonly colorRange?: string;
+  readonly colorPrimaries?: string;
+  readonly colorTransfer?: string;
+  readonly colorSpace?: string;
+  readonly reportedVideoSideData?: Readonly<{
+    types: readonly string[];
+    displayMatrixReported: boolean;
+    rotateTagReported: boolean;
+    rotationDegrees?: number;
+    hdrMarkers: readonly string[];
+  }>;
+}
+
+export const HLS_SDR_VIDEO = Object.freeze({
+  profile: 'main',
+  level: 40,
+  maxWidth: 1280,
+  maxHeight: 720,
+  maxFramesPerSecond: 30,
+  targetBitRate: 4_000_000,
+  peakBitRate: 6_000_000,
+  bufferBits: 12_000_000,
+});
+
 export interface HlsInput {
   /** An authorized, stable, seekable representation. The provider never reaches FFmpeg. */
   reader: FileReader;
   /** From a verified binary container, not from a URL extension or header alone. */
   format: HlsInputFormat;
   durationSeconds: number;
+  /** Required only for explicit video encoding; no guessed parameters or implicit conversion. */
+  videoEncodeSource?: HlsVideoEncodeSource;
 }
 
 export interface HlsWorkerOptions {
@@ -146,6 +191,88 @@ function optionsLimits(options: HlsWorkerOptions): Limits {
   };
 }
 
+function positiveInteger(value: unknown, maximum: number): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= maximum
+  );
+}
+
+function ratio(value: ObservedRatio | undefined): value is ObservedRatio {
+  return (
+    positiveInteger(value?.numerator, 1_000_000) &&
+    positiveInteger(value?.denominator, 1_000_000)
+  );
+}
+
+/** Conservative SDR lane: nominal and average rate are admission evidence, not CFR proof. */
+export function isHlsVideoEncodeSource(
+  source: HlsVideoEncodeSource | undefined,
+  format: HlsInputFormat,
+  selectedIndex: number
+): boolean {
+  if (
+    !source ||
+    format !== 'mpegts' ||
+    source.type !== 'video' ||
+    !Number.isSafeInteger(selectedIndex) ||
+    selectedIndex < 0 ||
+    selectedIndex > 255 ||
+    source.index !== selectedIndex ||
+    source.codec !== 'mpeg2video' ||
+    source.profile?.toLowerCase() !== 'main' ||
+    source.attachedPic !== false ||
+    source.fieldOrder !== 'progressive' ||
+    source.pixelFormat !== 'yuv420p' ||
+    source.bitDepth !== 8 ||
+    source.chromaSubsampling !== '420' ||
+    source.colorRange !== 'tv' ||
+    source.colorPrimaries !== 'bt709' ||
+    source.colorSpace !== 'bt709' ||
+    source.colorTransfer !== 'bt709'
+  )
+    return false;
+  const {
+    width,
+    height,
+    sampleAspectRatio: sar,
+    displayAspectRatio: dar,
+    frameRate: rate,
+    averageFrameRate: average,
+    reportedVideoSideData: side,
+  } = source;
+  return (
+    positiveInteger(width, HLS_SDR_VIDEO.maxWidth) &&
+    width >= 16 &&
+    width % 2 === 0 &&
+    positiveInteger(height, HLS_SDR_VIDEO.maxHeight) &&
+    height >= 16 &&
+    height % 2 === 0 &&
+    ratio(sar) &&
+    sar.numerator === sar.denominator &&
+    ratio(dar) &&
+    dar.numerator * height === dar.denominator * width &&
+    ratio(rate) &&
+    ratio(average) &&
+    rate.numerator <= rate.denominator * HLS_SDR_VIDEO.maxFramesPerSecond &&
+    rate.numerator * average.denominator ===
+      average.numerator * rate.denominator &&
+    !!side &&
+    side.displayMatrixReported === false &&
+    side.rotateTagReported === false &&
+    side.rotationDegrees === undefined &&
+    Array.isArray(side.hdrMarkers) &&
+    side.hdrMarkers.length === 0 &&
+    Array.isArray(side.types) &&
+    side.types.every(
+      (type) =>
+        typeof type === 'string' && type.toLowerCase() === 'cpb properties'
+    )
+  );
+}
+
 function validate(
   input: HlsInput,
   plan: HlsPlaybackPlan,
@@ -175,6 +302,15 @@ function validate(
         plan.video.index === plan.audio.index ||
         plan.audio.codec !== 'aac' ||
         !['copy', 'encode'].includes(plan.audio.action)))
+  )
+    throw new HlsWorkerError('unsupported-plan');
+  if (
+    plan.video.action === 'encode' &&
+    !isHlsVideoEncodeSource(
+      input.videoEncodeSource,
+      input.format,
+      plan.video.index
+    )
   )
     throw new HlsWorkerError('unsupported-plan');
 }
@@ -611,6 +747,7 @@ function ffmpegArgs(
       : []),
     '-threads',
     '1',
+    ...(plan.video.action === 'encode' ? ['-noautorotate'] : []),
     '-i',
     source,
     '-map',
@@ -639,8 +776,33 @@ function ffmpegArgs(
           '1',
           '-preset',
           'veryfast',
-          '-pix_fmt',
-          'yuv420p',
+          '-pix_fmt:v',
+          '+yuv420p',
+          '-noautoscale',
+          '-fps_mode:v',
+          'passthrough',
+          '-profile:v',
+          HLS_SDR_VIDEO.profile,
+          '-level:v',
+          String(HLS_SDR_VIDEO.level),
+          '-refs:v',
+          '2',
+          '-b:v',
+          String(HLS_SDR_VIDEO.targetBitRate),
+          '-maxrate:v',
+          String(HLS_SDR_VIDEO.peakBitRate),
+          '-bufsize:v',
+          String(HLS_SDR_VIDEO.bufferBits),
+          '-x264-params',
+          'nal-hrd=vbr',
+          '-color_range:v',
+          'tv',
+          '-colorspace:v',
+          'bt709',
+          '-color_primaries:v',
+          'bt709',
+          '-color_trc:v',
+          'bt709',
           '-force_key_frames',
           'expr:gte(t,n_forced*2)',
         ]

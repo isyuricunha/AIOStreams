@@ -81,9 +81,9 @@ These configure the logger.
 Venaryo provides an experimental MPEG-TS HLS fallback in the built-in AIOStreams
 web player. If the browser rejects original playback before it starts, the
 fallback tries the same source once. It first tries to repackage compatible
-tracks without re-encoding them (remux). With the separate `audio-only` opt-in,
-it can also convert eligible audio while copying the H.264 video unchanged. If
-the source is ineligible or the fallback fails, the player keeps its normal
+tracks without re-encoding them (remux). The optional software modes below
+allow conversion for specific, verified audio and video formats. If the source
+is ineligible or the fallback fails, the player keeps its normal
 playback and source fallback behavior. This does not add support for external
 Jellyfin, Stremio, or native app clients.
 
@@ -133,29 +133,40 @@ headers, wildcards, IP literals, or private-network exceptions. Proxied and
 service-backed streams, torrents, Usenet, and live/playlist sources do not use
 this path.
 
-The browser must support MPEG-TS HLS playback with the emitted codecs. Both
-fallbacks require independently measured H.264 SDR video (8-bit 4:2:0,
-BT.709, up to 1080p and level 4.1). Remuxing can copy compatible AAC-LC mono or
+The browser must support MPEG-TS HLS playback with the emitted codecs. Remux
+and `audio-only` require independently measured H.264 SDR video (8-bit 4:2:0,
+BT.709, up to 1080p and level 4.1). Remux can copy compatible AAC-LC mono or
 stereo audio when audio is selected. Original direct playback and legacy routes
-still work as before.
+are unchanged.
 
-#### Optional audio-only conversion
+#### Optional software conversion
 
-To opt in, set `VENARYO_SOFTWARE_TRANSCODE_MODES=audio-only` and restart. Unset
-or clear the list to disable encoding while keeping remux available when the
-separate HTTP playback flag and viewer grant allow it. The browser route supports
-only `audio-only`; `video-only` and `full` are reserved and do not enable video
-encoding or any other mode.
+Set `VENARYO_SOFTWARE_TRANSCODE_MODES` to the exact mode or comma-separated modes
+you want to allow, then restart. Clear the list and restart to disable all
+encoding; remux remains available when HTTP playback and the viewer grant
+allow it. Allowing `audio-only,video-only` does **not** allow `full`.
 
-The server converts only the selected, independently measured mono or stereo
-AC-3 or E-AC-3 track to AAC-LC, leaving the H.264 video unchanged. The exact
-source representation, viewer/origin authorization, client limits, and local
-FFmpeg support must all be established. It does not guess channel counts, downmix
-surround sound, substitute another audio track, tone-map HDR, or burn subtitles.
-Unsupported or unknown media and client constraints stay on the existing
-playback path. There is no hardware acceleration. The process permits at most
-one active audio conversion within its existing worker and byte/time budgets,
-even if more remux jobs are allowed; that is not a machine-wide CPU limit.
+| Mode         | What the fallback does                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC.                                              |
+| `video-only` | Encodes eligible MPEG-2 video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                           |
+| `full`       | Encodes eligible MPEG-2 video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. Requires an explicit `full` opt-in. |
+
+Video encoding is limited to tagged MPEG-2 Main video in an MPEG-TS source:
+progressive 8-bit 4:2:0 SDR, limited-range BT.709, square pixels, a matching
+reported display aspect ratio, dimensions up to 1280×720, and agreeing nominal
+and average rates no higher than 30 fps. The encoder uses H.264 Main at level
+4.0, with a 4 Mb/s target, 6 Mb/s peak constraint and 12 Mbit rate-control buffer.
+It does not scale the picture, change the frame rate, or rotate the image.
+
+The server must verify the exact source, signed viewer and origin grant, client
+limits, selected tracks, and local software capabilities. It does not guess
+channel counts, downmix surround sound, substitute tracks, tone-map HDR, or
+burn subtitles. HEVC, HDR, interlaced video, and unrecognized video metadata
+are outside the video encoding path. There is no hardware acceleration. Each
+process permits at most one active software conversion under its existing
+worker and byte/time limits, even if more remux jobs are allowed. This is a
+concurrency bound, not a machine-wide CPU limit.
 
 A repeated range counts again against the input budget. A range reservation is
 not refunded if FFmpeg closes the read early, so a job can exhaust its budget

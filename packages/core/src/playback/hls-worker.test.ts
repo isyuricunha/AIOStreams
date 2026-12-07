@@ -13,9 +13,12 @@ import { test } from 'node:test';
 import {
   HlsWorker,
   HlsWorkerError,
+  HLS_SDR_VIDEO,
+  isHlsVideoEncodeSource,
   type HlsArtifact,
   type HlsInput,
   type HlsPlaybackPlan,
+  type HlsVideoEncodeSource,
 } from './hls-worker.js';
 import { planPlayback, type HlsContainer } from './plan.js';
 
@@ -271,7 +274,7 @@ test(
 );
 
 test(
-  'real FFmpeg generates, exposes and decodes MPEG-TS/fMP4 in all four selective modes',
+  'real FFmpeg generates, exposes and decodes legacy remux and audio-only MPEG-TS/fMP4',
   {
     timeout: 30_000,
     skip: !ffmpeg || !ffprobe,
@@ -282,21 +285,15 @@ test(
     await mkdir(staging);
     const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: staging });
     try {
-      for (const [video, audio, mode] of [
-        ['libx264', 'aac', 'remux'],
-        ['libx264', 'flac', 'audio-only'],
-        ['ffv1', 'aac', 'video-only'],
-        ['ffv1', 'flac', 'full'],
+      for (const [audio, mode] of [
+        ['aac', 'remux'],
+        ['flac', 'audio-only'],
       ] as const) {
         const path = join(root, `${mode}.mkv`);
-        makeFixture(path, video, audio);
+        makeFixture(path, 'libx264', audio);
         const input = await localInput(path);
         for (const container of ['mpegts', 'fmp4'] as const) {
-          const plan = negotiate(
-            container,
-            video === 'libx264' ? 'h264' : video,
-            audio
-          );
+          const plan = negotiate(container, 'h264', audio);
           assert.equal(plan.mode, mode);
           const job = worker.start(input, plan);
           const artifact = await job.ready;
@@ -364,6 +361,381 @@ test(
           ]);
           await artifact.release();
           assert.equal(await artifact.open('index.m3u8'), undefined);
+          assert.deepEqual(await readdir(staging), []);
+        }
+      }
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+const observedVideo: HlsVideoEncodeSource = {
+  type: 'video',
+  index: 0,
+  codec: 'mpeg2video',
+  profile: 'Main',
+  attachedPic: false,
+  width: 160,
+  height: 96,
+  pixelFormat: 'yuv420p',
+  fieldOrder: 'progressive',
+  colorRange: 'tv',
+  colorPrimaries: 'bt709',
+  colorTransfer: 'bt709',
+  colorSpace: 'bt709',
+  bitDepth: 8,
+  chromaSubsampling: '420',
+  frameRate: { numerator: 12, denominator: 1 },
+  averageFrameRate: { numerator: 12, denominator: 1 },
+  sampleAspectRatio: { numerator: 1, denominator: 1 },
+  displayAspectRatio: { numerator: 5, denominator: 3 },
+  reportedVideoSideData: {
+    types: ['CPB properties'],
+    displayMatrixReported: false,
+    rotateTagReported: false,
+    hdrMarkers: [],
+  },
+};
+
+test('video encoding requires exact known bounded SDR track metadata before spawn', () => {
+  const worker = new HlsWorker({ ffmpegPath: '/unused/ffmpeg' });
+  const plan = negotiate('mpegts', 'mpeg2video', 'aac');
+  const input: HlsInput = {
+    format: 'mpegts',
+    durationSeconds: 1,
+    reader: {
+      size: 5000,
+      async open() {
+        assert.fail('Should not read before rejecting');
+      },
+    },
+  };
+  assert(isHlsVideoEncodeSource(observedVideo, 'mpegts', 0));
+  assert(!isHlsVideoEncodeSource(observedVideo, 'mov', 0));
+  assert(!isHlsVideoEncodeSource(observedVideo, 'mpegts', 1));
+  for (const source of [
+    undefined,
+    ...[
+      { width: 1920 },
+      { height: 1080 },
+      { width: 159 },
+      { width: undefined },
+      { bitDepth: 10 },
+      { colorPrimaries: undefined },
+      { colorRange: 'pc' },
+      { colorTransfer: 'smpte2084' },
+      { fieldOrder: 'tt' },
+      { fieldOrder: undefined },
+      { codec: 'hevc' },
+      { sampleAspectRatio: { numerator: 4, denominator: 3 } },
+      {
+        frameRate: { numerator: 60, denominator: 1 },
+        averageFrameRate: { numerator: 60, denominator: 1 },
+      },
+      { averageFrameRate: { numerator: 10, denominator: 1 } },
+      { reportedVideoSideData: undefined },
+      {
+        reportedVideoSideData: {
+          ...observedVideo.reportedVideoSideData!,
+          displayMatrixReported: true,
+        },
+      },
+      {
+        reportedVideoSideData: {
+          ...observedVideo.reportedVideoSideData!,
+          hdrMarkers: ['HDR metadata'],
+        },
+      },
+      {
+        reportedVideoSideData: {
+          ...observedVideo.reportedVideoSideData!,
+          types: ['Unrecognized metadata'],
+        },
+      },
+    ].map((value) => ({ ...observedVideo, ...value })),
+  ]) {
+    assert.throws(
+      () => worker.start({ ...input, videoEncodeSource: source }, plan),
+      expects('unsupported-plan')
+    );
+  }
+});
+
+const inspectedMedia = (path: string) =>
+  JSON.parse(
+    run(ffprobe!, [
+      '-v',
+      'error',
+      '-count_frames',
+      '-show_streams',
+      '-of',
+      'json',
+      path,
+    ])
+  ).streams as Record<string, any>[];
+
+function decodedPts(path: string, kind: 'v' | 'a' = 'v') {
+  const {
+    frames,
+  }: {
+    frames: { best_effort_timestamp_time: string; interlaced_frame?: number }[];
+  } = JSON.parse(
+    run(ffprobe!, [
+      '-v',
+      'error',
+      '-select_streams',
+      `${kind}:0`,
+      '-show_frames',
+      '-show_entries',
+      'frame=best_effort_timestamp_time,interlaced_frame',
+      '-of',
+      'json',
+      path,
+    ])
+  );
+  return frames.map((frame) => {
+    if (kind === 'v') assert.equal(frame.interlaced_frame, 0);
+    const timestamp = Number(frame.best_effort_timestamp_time);
+    assert(Number.isFinite(timestamp));
+    return timestamp;
+  });
+}
+
+function assertBitstreamBudget(path: string) {
+  const trace = spawnSync(
+    ffmpeg!,
+    [
+      '-nostdin',
+      '-v',
+      'info',
+      '-i',
+      path,
+      '-map',
+      '0:v:0',
+      '-c:v',
+      'copy',
+      '-bsf:v',
+      'trace_headers',
+      '-frames:v',
+      '1',
+      '-f',
+      'null',
+      '-',
+    ],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }
+  );
+  assert.equal(trace.status, 0);
+  const value = (field: string) => {
+    const row = trace.stderr
+      .split(String.fromCharCode(10))
+      .find((line) => line.includes(' ' + field + ' '));
+    const tail = row?.slice(row.lastIndexOf('=') + 1).trim();
+    assert(tail && Number.isSafeInteger(Number(tail)), field);
+    return Number(tail);
+  };
+  assert.equal(value('nal_hrd_parameters_present_flag'), 1);
+  assert.equal(
+    (value('bit_rate_value_minus1[0]') + 1) *
+      2 ** (6 + value('bit_rate_scale')),
+    HLS_SDR_VIDEO.peakBitRate
+  );
+  assert.equal(
+    (value('cpb_size_value_minus1[0]') + 1) *
+      2 ** (4 + value('cpb_size_scale')),
+    HLS_SDR_VIDEO.bufferBits
+  );
+}
+
+test(
+  'verified MPEG-2 video-only/full HLS produces bounded SDR Main 4.0 without resizing or dropping frames',
+  {
+    timeout: 30_000,
+    skip: !ffmpeg || !ffprobe,
+  },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: staging });
+    try {
+      for (const [audio, container, mode] of [
+        ['aac', 'mpegts', 'video-only'],
+        ['ac3', 'fmp4', 'full'],
+      ] as const) {
+        const path = join(root, `${mode}.ts`);
+        run(ffmpeg!, [
+          '-v',
+          'error',
+          '-nostdin',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=s=160x96:r=12',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:sample_rate=48000',
+          '-t',
+          '5',
+          '-c:v',
+          'mpeg2video',
+          '-g',
+          '12',
+          '-threads:v',
+          '1',
+          '-bsf:v',
+          'mpeg2_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+          '-c:a',
+          audio,
+          '-f',
+          'mpegts',
+          path,
+        ]);
+        const [sourceVideo, sourceAudio] = inspectedMedia(path);
+        assert.equal(sourceVideo.codec_name, observedVideo.codec);
+        assert.equal(sourceVideo.profile, observedVideo.profile);
+        assert.equal(sourceVideo.sample_aspect_ratio, '1:1');
+        assert.equal(sourceVideo.display_aspect_ratio, '5:3');
+        assert.equal(sourceVideo.r_frame_rate, '12/1');
+        assert.equal(sourceVideo.avg_frame_rate, '12/1');
+        assert.equal(sourceVideo.width, observedVideo.width);
+        assert.equal(sourceVideo.height, observedVideo.height);
+        assert.equal(sourceVideo.pix_fmt, observedVideo.pixelFormat);
+        assert.equal(sourceVideo.field_order, observedVideo.fieldOrder);
+        assert.equal(sourceVideo.color_range, observedVideo.colorRange);
+        assert.equal(sourceVideo.color_primaries, observedVideo.colorPrimaries);
+        assert.equal(sourceVideo.color_transfer, observedVideo.colorTransfer);
+        assert.equal(sourceVideo.color_space, observedVideo.colorSpace);
+        assert.equal(sourceVideo.disposition.attached_pic, 0);
+        assert.deepEqual(
+          sourceVideo.side_data_list.map(
+            (item: { side_data_type: string }) => item.side_data_type
+          ),
+          ['CPB properties']
+        );
+        const plan = negotiate(container, 'mpeg2video', audio);
+        assert.equal(plan.mode, mode);
+        const input: HlsInput = {
+          ...(await localInput(path)),
+          format: 'mpegts',
+          videoEncodeSource: observedVideo,
+        };
+        const artifact = await worker.package(input, plan);
+        const playlistText = await text(artifact);
+        assert.match(playlistText, /#EXT-X-ENDLIST/);
+        const destination = join(root, mode);
+        await mkdir(destination);
+        for (const name of [
+          'index.m3u8',
+          ...(container === 'fmp4' ? ['init.mp4'] : []),
+          ...playlistText
+            .split('\n')
+            .filter((line) => line.startsWith('segment-')),
+        ]) {
+          const file = await artifact.open(name);
+          assert(file);
+          await pipeline(
+            file.stream,
+            createWriteStream(join(destination, name))
+          );
+        }
+        const playlist = join(destination, 'index.m3u8');
+        const [outputVideo, outputAudio] = inspectedMedia(playlist);
+        assert.equal(outputVideo.codec_name, 'h264');
+        assert.equal(outputVideo.profile, 'Main');
+        assert.equal(outputVideo.level, 40);
+        assert.equal(outputVideo.width, sourceVideo.width);
+        assert.equal(outputVideo.height, sourceVideo.height);
+        for (const field of [
+          'pix_fmt',
+          'r_frame_rate',
+          'avg_frame_rate',
+          'color_range',
+          'color_primaries',
+          'color_transfer',
+          'color_space',
+          'sample_aspect_ratio',
+          'nb_read_frames',
+        ])
+          assert.equal(
+            outputVideo[field],
+            sourceVideo[field],
+            mode + ':' + field
+          );
+        assert.equal(outputVideo.nb_read_frames, '60');
+        const sourcePts = decodedPts(path);
+        const outputPts = decodedPts(playlist);
+        assert.equal(sourcePts.length, 60);
+        assert.equal(outputPts.length, 60);
+        for (const [index, pts] of sourcePts.entries())
+          assert(
+            Math.abs(pts - sourcePts[0] - (outputPts[index] - outputPts[0])) <
+              0.002
+          );
+        assert.equal(outputAudio.codec_name, 'aac');
+        assert.equal(outputAudio.profile, 'LC');
+        assert.equal(outputAudio.channels, sourceAudio.channels);
+        assert.equal(outputAudio.sample_rate, '48000');
+        assertBitstreamBudget(playlist);
+        const sourceAudioPts = decodedPts(path, 'a');
+        const outputAudioPts = decodedPts(playlist, 'a');
+        const startAv = (video: number[], audio: number[]) =>
+          video[0] - audio[0];
+        const endAv = (video: number[], audio: number[]) =>
+          video.at(-1)! - audio.at(-1)!;
+        assert(
+          Math.abs(
+            startAv(outputPts, outputAudioPts) -
+              startAv(sourcePts, sourceAudioPts)
+          ) < 0.08
+        );
+        assert(
+          Math.abs(
+            endAv(outputPts, outputAudioPts) - endAv(sourcePts, sourceAudioPts)
+          ) < 0.08
+        );
+        if (mode === 'video-only') {
+          const hash = (entry: string) =>
+            run(ffmpeg!, [
+              '-v',
+              'error',
+              '-nostdin',
+              '-i',
+              entry,
+              '-map',
+              '0:a:0',
+              '-c:a',
+              'pcm_s16le',
+              '-f',
+              'hash',
+              '-',
+            ]);
+          assert.equal(hash(playlist), hash(path));
+        }
+        run(ffmpeg!, [
+          '-nostdin',
+          '-xerror',
+          '-v',
+          'error',
+          '-i',
+          playlist,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          '-f',
+          'null',
+          '-',
+        ]);
+        await artifact.release();
+        assert.deepEqual(await readdir(staging), []);
+        if (mode === 'video-only') {
+          await assert.rejects(
+            worker.package({ ...input, durationSeconds: 6 }, plan),
+            expects('output-invalid')
+          );
           assert.deepEqual(await readdir(staging), []);
         }
       }

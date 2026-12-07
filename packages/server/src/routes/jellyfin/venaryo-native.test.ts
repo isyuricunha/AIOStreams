@@ -33,6 +33,8 @@ const harness = vi.hoisted(() => ({
   baselinePlan: vi.fn(),
   audioEligibility: vi.fn(),
   audioPlan: vi.fn(),
+  videoEligibility: vi.fn(),
+  videoPlan: vi.fn(),
 }));
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
@@ -57,6 +59,8 @@ vi.mock('./venaryo-native-policy.js', () => ({
   venaryoInitialPlan: harness.baselinePlan,
   venaryoAudioOnlyRequest: harness.audioEligibility,
   venaryoAudioOnlyPlan: harness.audioPlan,
+  venaryoVideoEncodeRequest: harness.videoEligibility,
+  venaryoVideoEncodePlan: harness.videoPlan,
 }));
 
 import {
@@ -100,6 +104,8 @@ afterEach(async () => {
   harness.baselinePlan.mockReset();
   harness.audioEligibility.mockReset();
   harness.audioPlan.mockReset();
+  harness.videoEligibility.mockReset();
+  harness.videoPlan.mockReset();
 });
 
 describe('native Venaryo route gating', () => {
@@ -214,7 +220,7 @@ function configureNativeFixture(modes: string[]) {
   return { prepare, lease };
 }
 
-describe('native Venaryo audio-only activation and capacity', () => {
+describe('native Venaryo software activation and capacity', () => {
   it.each([
     { modes: [] },
     { modes: ['video-only'] },
@@ -284,5 +290,91 @@ describe('native Venaryo audio-only activation and capacity', () => {
     const signal = new AbortController().signal;
     expect(() => first.start(signal, 123)).toThrow('aggregate busy');
     expect(() => next.start(signal, 124)).not.toThrow();
+  });
+});
+
+describe('video conversion honors exact resulting mode', () => {
+  const indexes = { videoStreamIndex: 0, audioStreamIndex: 1 };
+  const videoOnly = {
+    mode: 'video-only',
+    container: 'mpegts',
+    video: { index: 0, action: 'encode', codec: 'h264' },
+    audio: { index: 1, action: 'copy', codec: 'aac' },
+  };
+  const full = {
+    ...videoOnly,
+    mode: 'full',
+    audio: { ...videoOnly.audio, action: 'encode' },
+  };
+
+  it('never treats two configured singleton modes as approval to encode both lanes', async () => {
+    const { prepare, lease } = configureNativeFixture([
+      'audio-only',
+      'video-only',
+    ]);
+    harness.audioEligibility.mockReturnValue(undefined);
+    harness.videoEligibility.mockImplementation((mode) =>
+      mode === 'full' ? indexes : undefined
+    );
+    expect(await prepare()).toBeUndefined();
+    expect(harness.videoEligibility.mock.calls.map(([mode]) => mode)).toEqual([
+      'video-only',
+    ]);
+    expect(lease.softwareCandidate).not.toHaveBeenCalled();
+    expect(lease.start).not.toHaveBeenCalled();
+  });
+
+  it.each([{ plan: videoOnly }, { plan: full }])(
+    'launches only the independently allowed resulting mode: $plan.mode',
+    async ({ plan }) => {
+      const { prepare, lease } = configureNativeFixture([plan.mode]);
+      harness.videoEligibility.mockImplementation((mode) =>
+        mode === plan.mode ? indexes : undefined
+      );
+      const binaryCandidate = { plan };
+      lease.softwareCandidate.mockResolvedValue(binaryCandidate);
+      harness.videoPlan.mockImplementation((mode, request, candidate) =>
+        mode === plan.mode &&
+        request === indexes &&
+        candidate === binaryCandidate
+          ? plan
+          : undefined
+      );
+      lease.start.mockReturnValue({ done: Promise.resolve() });
+      const signal = new AbortController().signal;
+      const prepared = await prepare(signal);
+      expect(prepared).toBeDefined();
+      expect(lease.softwareCandidate).toHaveBeenCalledExactlyOnceWith(
+        indexes,
+        signal
+      );
+      expect(lease.start).not.toHaveBeenCalled();
+      prepared!.start(signal, 121);
+      expect(lease.start).toHaveBeenCalledExactlyOnceWith(plan, signal, {
+        expiresAt: 121,
+      });
+    }
+  );
+
+  it('shares the one software slot across different planned lanes', async () => {
+    const { prepare, lease } = configureNativeFixture([
+      'audio-only',
+      'video-only',
+    ]);
+    const audio = (await prepare())!;
+    harness.audioEligibility.mockReturnValue(undefined);
+    harness.videoEligibility.mockReturnValue(indexes);
+    lease.softwareCandidate.mockResolvedValue({ plan: videoOnly });
+    harness.videoPlan.mockReturnValue(videoOnly);
+    const video = (await prepare())!;
+    const running = Promise.withResolvers<void>();
+    lease.start.mockReturnValueOnce({ done: running.promise });
+    lease.start.mockReturnValueOnce({ done: Promise.resolve() });
+    const signal = new AbortController().signal;
+    audio.start(signal, 121);
+    expect(() => video.start(signal, 121)).toThrow('software encoding is busy');
+    running.resolve();
+    await running.promise;
+    expect(() => video.start(signal, 121)).not.toThrow();
   });
 });

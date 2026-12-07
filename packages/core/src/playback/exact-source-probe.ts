@@ -7,6 +7,30 @@ import type { HlsInputFormat } from './hls-worker.js';
 
 type Container = 'mp4' | 'mov' | 'mkv' | 'webm' | 'mpegts';
 
+export interface ExactSourceRatio {
+  readonly numerator: number;
+  readonly denominator: number;
+}
+
+type HdrStreamMarker =
+  | 'dolby-vision'
+  | 'hdr10-plus'
+  | 'hdr-vivid'
+  | 'mastering-display'
+  | 'content-light'
+  | 'alternative-transfer'
+  | 'ambient-viewing';
+
+/** FFprobe's reported stream-level data, not an inspection of frame side data. */
+export interface ExactSourceVideoSideData {
+  readonly types: readonly string[];
+  readonly displayMatrixReported: boolean;
+  readonly rotateTagReported: boolean;
+  readonly rotationDegrees?: number;
+  /** Positive markers only. An empty list does not establish absence of HDR. */
+  readonly hdrMarkers: readonly HdrStreamMarker[];
+}
+
 export interface ExactSourceTrack {
   readonly index: number;
   readonly type: 'video' | 'audio' | 'subtitle' | 'data' | 'attachment';
@@ -16,7 +40,19 @@ export interface ExactSourceTrack {
   readonly level?: number;
   readonly width?: number;
   readonly height?: number;
+  readonly sampleAspectRatio?: ExactSourceRatio;
+  readonly displayAspectRatio?: ExactSourceRatio;
+  /** FFprobe r_frame_rate; a nominal rate, not evidence of fixed cadence. */
+  readonly frameRate?: ExactSourceRatio;
+  readonly averageFrameRate?: ExactSourceRatio;
+  readonly fieldOrder?: 'progressive' | 'tt' | 'bb' | 'tb' | 'bt';
   readonly pixelFormat?: string;
+  /** Positive raw depth and/or a known software pixel descriptor, never a default. */
+  readonly bitDepth?: number;
+  readonly chromaSubsampling?: '420' | '422' | '444' | '400';
+  readonly colorRange?: 'tv' | 'pc';
+  /** Does not establish zero rotation or exclude frame-level or dynamic HDR. */
+  readonly reportedVideoSideData?: ExactSourceVideoSideData;
   readonly colorPrimaries?: string;
   readonly colorSpace?: string;
   readonly colorTransfer?: string;
@@ -275,8 +311,19 @@ function classify(
   throw new ExactSourceProbeError('unsupported-media');
 }
 
-const entries =
-  'format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,codec_tag_string,profile,level,width,height,pix_fmt,color_primaries,color_space,color_transfer,bit_rate,channels:stream_disposition=attached_pic,default,forced';
+const streamEntries = [
+  'index,codec_type,codec_name,codec_tag_string,profile,level,width,height,pix_fmt,bits_per_raw_sample',
+  'color_primaries,color_space,color_transfer,color_range,bit_rate,channels',
+  'sample_aspect_ratio,display_aspect_ratio,r_frame_rate,avg_frame_rate,field_order',
+].join(',');
+// Select fixed names, not arbitrary metadata or unspecified side-data contents.
+const probeEntries = [
+  'format=format_name,duration,size,bit_rate',
+  `stream=${streamEntries}`,
+  'stream_disposition=attached_pic,default,forced',
+  'stream_side_data=side_data_type,rotation',
+  'stream_tags=rotate,ROTATE',
+].join(':');
 
 async function runNative(
   path: string,
@@ -310,7 +357,7 @@ async function runNative(
       '-threads',
       '1',
       '-show_entries',
-      entries,
+      probeEntries,
       '-of',
       'json',
       '-i',
@@ -404,6 +451,135 @@ function observed(value: unknown): string | undefined {
 const flag = (value: unknown) =>
   value === 1 ? true : value === 0 ? false : undefined;
 
+/** Use canonical exact rationals and reject zeros, placeholders and unbounded values. */
+function ratio(
+  value: unknown,
+  separator: ':' | '/'
+): ExactSourceRatio | undefined {
+  if (typeof value !== 'string') return;
+  const pieces = value.split(separator);
+  if (
+    pieces.length !== 2 ||
+    pieces.some((part) => !/^[1-9]\d{0,6}$/.test(part))
+  )
+    return;
+  const [numerator, denominator] = pieces.map(Number);
+  if (numerator > 1_000_000 || denominator > 1_000_000) return;
+  let a = numerator;
+  let b = denominator;
+  while (b) [a, b] = [b, a % b];
+  return Object.freeze({
+    numerator: numerator / a,
+    denominator: denominator / a,
+  });
+}
+
+function pixelFacts(pixelFormat: string | undefined, rawDepth: unknown) {
+  const planar =
+    /^yuv(420|422|444)p(?:(9|10|12|14|16)(?:le|be))?$/.exec(
+      pixelFormat ?? ''
+    ) ?? /^yuvj(420|422|444)p$/.exec(pixelFormat ?? '');
+  const gray = /^gray(?:(9|10|12|14|16)(?:le|be))?$/.exec(pixelFormat ?? '');
+  const describedDepth = planar
+    ? Number(planar[2] ?? 8)
+    : gray
+      ? Number(gray[1] ?? 8)
+      : undefined;
+  const reportedDepth = count(rawDepth);
+  const bitDepth =
+    reportedDepth === undefined
+      ? describedDepth
+      : reportedDepth <= 32 &&
+          (describedDepth === undefined || reportedDepth === describedDepth)
+        ? reportedDepth
+        : undefined;
+  const chroma = planar?.[1];
+  const chromaSubsampling =
+    chroma === '420' || chroma === '422' || chroma === '444'
+      ? chroma
+      : gray
+        ? ('400' as const)
+        : undefined;
+  return { bitDepth, chromaSubsampling };
+}
+
+function fieldOrder(value: unknown): ExactSourceTrack['fieldOrder'] {
+  return value === 'progressive' ||
+    value === 'tt' ||
+    value === 'bb' ||
+    value === 'tb' ||
+    value === 'bt'
+    ? value
+    : undefined;
+}
+
+function hdrMarker(type: string): HdrStreamMarker | undefined {
+  if (/dolby vision|\bdovi\b/i.test(type)) return 'dolby-vision';
+  if (/smpte[ _-]*2094[ _-]*40|hdr10\+/i.test(type)) return 'hdr10-plus';
+  if (/cuva|hdr vivid/i.test(type)) return 'hdr-vivid';
+  if (/mastering display/i.test(type)) return 'mastering-display';
+  if (/content light/i.test(type)) return 'content-light';
+  if (/alternative transfer/i.test(type)) return 'alternative-transfer';
+  if (/ambient viewing/i.test(type)) return 'ambient-viewing';
+}
+
+function degrees(value: unknown): number | undefined {
+  const number =
+    typeof value === 'string' && /^-?\d{1,3}(?:\.\d{1,6})?$/.test(value)
+      ? Number(value)
+      : value;
+  if (
+    typeof number === 'number' &&
+    Number.isFinite(number) &&
+    Math.abs(number) <= 360
+  )
+    return number === 0 ? 0 : number;
+}
+
+function videoSideData(
+  item: Record<string, unknown>
+): ExactSourceVideoSideData | undefined {
+  // FFprobe omits the optional JSON array when no stream side data is reported.
+  // That does not mean no transform or HDR data exists outside these entries.
+  const list = item.side_data_list === undefined ? [] : item.side_data_list;
+  if (!Array.isArray(list) || list.length > 24) return;
+  const types: string[] = [];
+  const markers = new Set<HdrStreamMarker>();
+  const rotations: (number | undefined)[] = [];
+  let displayMatrixReported = false;
+  for (const raw of list) {
+    const side = record(raw);
+    const type = side.side_data_type;
+    if (
+      typeof type !== 'string' ||
+      !/^[a-zA-Z][a-zA-Z0-9 ._+()/,:-]{0,95}$/.test(type)
+    )
+      return;
+    if (!types.includes(type)) types.push(type);
+    if (/^display matrix$/i.test(type)) {
+      displayMatrixReported = true;
+      rotations.push(degrees(side.rotation));
+    }
+    const marker = hdrMarker(type);
+    if (marker) markers.add(marker);
+  }
+  const rotationTags = Object.entries(record(item.tags)).filter(
+    ([name]) => name.toLowerCase() === 'rotate'
+  );
+  for (const [, value] of rotationTags) rotations.push(degrees(value));
+  const rotation = rotations[0];
+  return Object.freeze({
+    types: Object.freeze(types),
+    displayMatrixReported,
+    rotateTagReported: rotationTags.length !== 0,
+    rotationDegrees:
+      rotation !== undefined && rotations.every((value) => value === rotation)
+        ? rotation
+        : undefined,
+    hdrMarkers: Object.freeze([...markers]),
+  });
+}
+
 function track(raw: unknown): ExactSourceTrack {
   const item = record(raw);
   const type = item.codec_type;
@@ -422,6 +598,23 @@ function track(raw: unknown): ExactSourceTrack {
     throw new ExactSourceProbeError('inconclusive');
   }
   const disposition = record(item.disposition);
+  const pixelFormat = observed(item.pix_fmt);
+  const video =
+    type === 'video'
+      ? ({
+          sampleAspectRatio: ratio(item.sample_aspect_ratio, ':'),
+          displayAspectRatio: ratio(item.display_aspect_ratio, ':'),
+          frameRate: ratio(item.r_frame_rate, '/'),
+          averageFrameRate: ratio(item.avg_frame_rate, '/'),
+          fieldOrder: fieldOrder(item.field_order),
+          ...pixelFacts(pixelFormat, item.bits_per_raw_sample),
+          colorRange:
+            item.color_range === 'tv' || item.color_range === 'pc'
+              ? item.color_range
+              : undefined,
+          reportedVideoSideData: videoSideData(item),
+        } as const)
+      : {};
   return Object.freeze({
     index,
     type,
@@ -431,7 +624,8 @@ function track(raw: unknown): ExactSourceTrack {
     level: count(item.level),
     width: count(item.width),
     height: count(item.height),
-    pixelFormat: observed(item.pix_fmt),
+    pixelFormat,
+    ...video,
     colorPrimaries: observed(item.color_primaries),
     colorSpace: observed(item.color_space),
     colorTransfer: observed(item.color_transfer),

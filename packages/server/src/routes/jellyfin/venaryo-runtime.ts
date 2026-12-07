@@ -5,6 +5,7 @@ import {
   ExactSourceProber,
   type ExactSourceObservation,
   HlsWorker,
+  isHlsVideoEncodeSource,
   StreamHealthEngine,
   type bootstrap,
   type HealthSource,
@@ -243,9 +244,33 @@ export function createVenaryoRuntime(
           assertLeaseOpen(jobSignal);
           if (started) throw new VenaryoRuntimeError('source-in-use');
           if (!observation) throw new VenaryoRuntimeError('unobserved-source');
-          const { format, durationSeconds } = observation;
+          const { format, durationSeconds, tracks } = observation;
+          let videoEncodeSource:
+            ExactSourceObservation['tracks'][number] | undefined;
+          if (plan.video.action === 'encode') {
+            // Only the selected video on this same exact reader is evidence.
+            // Never use the target codec, client metadata, or another stream's facts.
+            videoEncodeSource = tracks.find(
+              (track) =>
+                track.index === plan.video.index && track.type === 'video'
+            );
+            if (
+              !videoEncodeSource ||
+              !isHlsVideoEncodeSource(
+                videoEncodeSource,
+                format,
+                plan.video.index
+              )
+            )
+              throw new VenaryoRuntimeError('unsupported-source');
+          }
           const job = worker.start(
-            { reader, format, durationSeconds },
+            {
+              reader,
+              format,
+              durationSeconds,
+              ...(videoEncodeSource && { videoEncodeSource }),
+            },
             plan,
             leaseSignal(jobSignal),
             lease

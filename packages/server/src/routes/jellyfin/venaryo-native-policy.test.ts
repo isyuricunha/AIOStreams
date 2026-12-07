@@ -15,13 +15,24 @@ vi.mock('@aiostreams/core', async () => {
       import.meta.url
     ).href
   );
-  return { ...plans, ...profiles, constants: { HTTP_STREAM_TYPE: 'http' } };
+  const worker = await import(
+    new URL('../../../../core/dist/playback/hls-worker.js', import.meta.url)
+      .href
+  );
+  return {
+    ...plans,
+    ...profiles,
+    isHlsVideoEncodeSource: worker.isHlsVideoEncodeSource,
+    constants: { HTTP_STREAM_TYPE: 'http' },
+  };
 });
 
 import {
   publicVenaryoSource,
   venaryoAudioOnlyPlan,
   venaryoAudioOnlyRequest,
+  venaryoVideoEncodePlan,
+  venaryoVideoEncodeRequest,
   venaryoInitialPlan,
 } from './venaryo-native-policy.js';
 
@@ -277,6 +288,24 @@ describe('narrow native Venaryo software audio policy', () => {
       ).toBeUndefined();
   });
 
+  it('does not use otherwise compatible 8-bit SDR HEVC as copyable video for either existing lane', () => {
+    const hevc = {
+      ...video,
+      codec: 'hevc',
+      profile: 'Main',
+      codecTag: 'hvc1',
+      level: 93,
+    };
+    // Valid BT.709/basic codec facts alone say nothing about display matrices,
+    // frame cadence or the output level of a software video encode.
+    expect(
+      venaryoInitialPlan({ ...measured, tracks: [hevc, aac] }, device)
+    ).toBeUndefined();
+    expect(
+      venaryoAudioOnlyRequest({ ...source, tracks: [hevc, stereo] }, device)
+    ).toBeUndefined();
+  });
+
   it('does not launch a missing backend or a different mode, container or lane', () => {
     const request = venaryoAudioOnlyRequest(source, device)!;
     expect(venaryoAudioOnlyPlan(request, exact)).toBe(exact.plan);
@@ -292,5 +321,184 @@ describe('narrow native Venaryo software audio policy', () => {
       },
     ])
       expect(venaryoAudioOnlyPlan(request, { ...exact, plan })).toBeUndefined();
+  });
+});
+
+describe('exact MPEG-2 native software video eligibility', () => {
+  const [video, aac] = measured.tracks;
+  const mpeg2 = {
+    ...video,
+    codec: 'mpeg2video',
+    profile: 'Main',
+    level: 8,
+    width: 640,
+    height: 360,
+    fieldOrder: 'progressive',
+    colorRange: 'tv',
+    bitDepth: 8,
+    chromaSubsampling: '420',
+    sampleAspectRatio: { numerator: 1, denominator: 1 },
+    displayAspectRatio: { numerator: 16, denominator: 9 },
+    frameRate: { numerator: 24, denominator: 1 },
+    averageFrameRate: { numerator: 24, denominator: 1 },
+    reportedVideoSideData: {
+      types: ['CPB properties'],
+      displayMatrixReported: false,
+      rotateTagReported: false,
+      hdrMarkers: [],
+    },
+  } as const;
+  const example = {
+    ...measured,
+    format: 'mpegts',
+    container: 'mpegts',
+    tracks: [mpeg2, aac],
+  } as const satisfies ExactSourceObservation;
+  const converted = {
+    evidence: 'ffmpeg-software-listing',
+    plan: {
+      mode: 'video-only',
+      container: 'mpegts',
+      video: { action: 'encode', index: 0, codec: 'h264' },
+      audio: { action: 'copy', index: 1, codec: 'aac' },
+    },
+  } as const;
+
+  it('keeps video-only and full requests mutually exclusive on the actual indexed audio', () => {
+    expect(
+      venaryoVideoEncodeRequest('video-only', example, device)
+    ).toMatchObject({
+      videoStreamIndex: 0,
+      audioStreamIndex: 1,
+      allowVideoCopy: false,
+      allowVideoEncode: true,
+      allowAudioCopy: true,
+      allowAudioEncode: false,
+      output: 'mpegts',
+    });
+    expect(venaryoVideoEncodeRequest('full', example, device)).toBeUndefined();
+    const ac3 = { ...aac, codec: 'ac3', index: 2 };
+    const exact = { ...example, tracks: [mpeg2, aac, ac3] };
+    expect(
+      venaryoVideoEncodeRequest('video-only', exact, device)
+    ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest('video-only', exact, device, 2)
+    ).toBeUndefined();
+    expect(venaryoVideoEncodeRequest('full', exact, device, 1)).toBeUndefined();
+    expect(venaryoVideoEncodeRequest('full', exact, device, 2)).toMatchObject({
+      videoStreamIndex: 0,
+      audioStreamIndex: 2,
+      allowVideoCopy: false,
+      allowAudioCopy: false,
+      allowVideoEncode: true,
+      allowAudioEncode: true,
+      output: 'mpegts',
+    });
+  });
+
+  it('preserves native Direct Play and declines unknown geometry, cadence, color, side data and constraints', () => {
+    const provenDirect = {
+      ...device,
+      DirectPlayProfiles: [
+        {
+          Type: 'Video',
+          Container: 'ts',
+          VideoCodec: 'mpeg2video',
+          AudioCodec: 'aac',
+        },
+      ],
+    };
+    expect(
+      venaryoVideoEncodeRequest('video-only', example, provenDirect)
+    ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest('video-only', example, {
+        ...device,
+        MaxStreamingBitrate: 4_000_000,
+      })
+    ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest('video-only', example, {
+        ...device,
+        DirectPlayProfiles: undefined,
+      })
+    ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest(
+        'video-only',
+        {
+          ...example,
+          container: 'mp4',
+          format: 'mov',
+        },
+        device
+      )
+    ).toBeUndefined();
+    for (const changed of [
+      { ...mpeg2, codec: 'hevc' },
+      { ...mpeg2, width: 1920 },
+      { ...mpeg2, fieldOrder: undefined },
+      { ...mpeg2, frameRate: undefined },
+      { ...mpeg2, averageFrameRate: { numerator: 60, denominator: 1 } },
+      { ...mpeg2, sampleAspectRatio: { numerator: 2, denominator: 1 } },
+      { ...mpeg2, colorTransfer: 'smpte2084' },
+      { ...mpeg2, colorRange: undefined },
+      { ...mpeg2, reportedVideoSideData: undefined },
+      {
+        ...mpeg2,
+        reportedVideoSideData: {
+          ...mpeg2.reportedVideoSideData,
+          types: ['Display Matrix'],
+          displayMatrixReported: true,
+          rotationDegrees: 90,
+        },
+      },
+    ])
+      expect(
+        venaryoVideoEncodeRequest(
+          'video-only',
+          {
+            ...example,
+            tracks: [changed, aac],
+          },
+          device
+        )
+      ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest(
+        'video-only',
+        {
+          ...example,
+          tracks: [
+            mpeg2,
+            aac,
+            { index: 2, type: 'subtitle', codec: 'hdmv_pgs_subtitle' },
+          ],
+        },
+        device
+      )
+    ).toBeUndefined();
+  });
+
+  it('requires exact configured decoder/encoder evidence and resulting mode, container and selected indices', () => {
+    const request = venaryoVideoEncodeRequest('video-only', example, device)!;
+    expect(venaryoVideoEncodePlan('video-only', request, converted)).toBe(
+      converted.plan
+    );
+    expect(
+      venaryoVideoEncodePlan('video-only', request, undefined)
+    ).toBeUndefined();
+    expect(venaryoVideoEncodePlan('full', request, converted)).toBeUndefined();
+    for (const plan of [
+      { ...converted.plan, container: 'fmp4' as const },
+      { ...converted.plan, video: { ...converted.plan.video, index: 2 } },
+      { ...converted.plan, audio: { ...converted.plan.audio, index: 2 } },
+      { ...converted.plan, audio: { ...converted.plan.audio, codec: 'mp3' } },
+      { ...converted.plan, audio: null },
+    ])
+      expect(
+        venaryoVideoEncodePlan('video-only', request, { ...converted, plan })
+      ).toBeUndefined();
   });
 });

@@ -419,3 +419,270 @@ test(
     }
   }
 );
+
+test(
+  'records exact bounded MPEG-2 TS geometry, BT.709, field order and its reported CPB side data',
+  { timeout: 15_000, skip: !available },
+  async () => {
+    const root = await sandbox();
+    const probe = new ExactSourceProber({ ffprobePath: ffprobe });
+    try {
+      const limited709 =
+        'setsar=1,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709';
+      for (const fields of [false, true]) {
+        const path = join(root, fields ? 'fields.ts' : 'progressive.ts');
+        make([
+          '-f',
+          'lavfi',
+          '-i',
+          `testsrc2=size=128x72:rate=${fields ? 50 : 24}`,
+          '-t',
+          '2',
+          '-threads:v',
+          '1',
+          '-vf',
+          fields ? `tinterlace=mode=interleave_top,${limited709}` : limited709,
+          '-pix_fmt',
+          'yuv420p',
+          '-color_range',
+          'tv',
+          '-color_primaries',
+          'bt709',
+          '-color_trc',
+          'bt709',
+          '-colorspace',
+          'bt709',
+          '-c:v',
+          'mpeg2video',
+          '-seq_disp_ext',
+          'always',
+          ...(fields
+            ? ['-flags', '+ildct+ilme', '-top', '1']
+            : ['-field_order', 'progressive']),
+          '-f',
+          'mpegts',
+          path,
+        ]);
+        const observation = await probe.probe(await fromFile(path));
+        assert.equal(observation.container, 'mpegts');
+        const video = observation.tracks.find((item) => item.type === 'video');
+        assert.ok(video);
+        assert.equal(video.codec, 'mpeg2video');
+        assert.equal(video.profile, 'Main');
+        assert.equal(video.attachedPic, false);
+        assert.equal(video.bitDepth, 8);
+        assert.equal(video.chromaSubsampling, '420');
+        assert.equal(video.colorRange, 'tv');
+        assert.deepEqual(
+          [video.colorPrimaries, video.colorTransfer, video.colorSpace],
+          ['bt709', 'bt709', 'bt709']
+        );
+        assert.deepEqual(video.sampleAspectRatio, {
+          numerator: 1,
+          denominator: 1,
+        });
+        assert.deepEqual(video.displayAspectRatio, {
+          numerator: 16,
+          denominator: 9,
+        });
+        if (fields) {
+          assert.ok(video.fieldOrder && video.fieldOrder !== 'progressive');
+        } else {
+          assert.equal(video.fieldOrder, 'progressive');
+          assert.deepEqual(video.frameRate, { numerator: 24, denominator: 1 });
+          assert.deepEqual(video.averageFrameRate, {
+            numerator: 24,
+            denominator: 1,
+          });
+        }
+        assert.deepEqual(video.reportedVideoSideData, {
+          types: ['CPB properties'],
+          displayMatrixReported: false,
+          rotateTagReported: false,
+          rotationDegrees: undefined,
+          hdrMarkers: [],
+        });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'observes actual display matrix presence and preserves a fractional nominal rate',
+  { timeout: 15_000, skip: !available },
+  async () => {
+    const root = await sandbox();
+    const probe = new ExactSourceProber({ ffprobePath: ffprobe });
+    try {
+      const ordinary = join(root, 'ordinary.mp4');
+      make([
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=128x72:rate=24000/1001',
+        '-t',
+        '2',
+        '-threads:v',
+        '1',
+        '-c:v',
+        'libx264',
+        '-movflags',
+        '+faststart',
+        ordinary,
+      ]);
+      const before = (await probe.probe(await fromFile(ordinary))).tracks[0];
+      assert.deepEqual(before.frameRate, {
+        numerator: 24000,
+        denominator: 1001,
+      });
+      assert.deepEqual(before.averageFrameRate, before.frameRate);
+      assert.equal(before.reportedVideoSideData?.displayMatrixReported, false);
+      assert.equal(before.reportedVideoSideData?.rotationDegrees, undefined);
+
+      const rotated = join(root, 'rotate.mp4');
+      make([
+        '-display_rotation:v:0',
+        '90',
+        '-i',
+        ordinary,
+        '-map',
+        '0',
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        rotated,
+      ]);
+      const after = (await probe.probe(await fromFile(rotated))).tracks[0];
+      assert.equal(after.reportedVideoSideData?.displayMatrixReported, true);
+      assert.equal(after.reportedVideoSideData?.rotationDegrees, 90);
+      assert.deepEqual(after.reportedVideoSideData?.types, ['Display Matrix']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'positive HEVC Main 10 and PQ facts do not depend on a stream HDR marker being present',
+  { timeout: 15_000, skip: !available },
+  async () => {
+    const root = await sandbox();
+    const probe = new ExactSourceProber({ ffprobePath: ffprobe });
+    try {
+      const path = join(root, 'owned-pq.mp4');
+      make([
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=128x72:rate=25',
+        '-t',
+        '2',
+        '-threads:v',
+        '1',
+        '-pix_fmt',
+        'yuv420p10le',
+        '-vf',
+        'setparams=range=limited:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc',
+        '-c:v',
+        'libx265',
+        '-x265-params',
+        'pools=none:frame-threads=1:wpp=0:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400',
+        '-movflags',
+        '+faststart',
+        path,
+      ]);
+      const video = (await probe.probe(await fromFile(path))).tracks[0];
+      assert.equal(video.codec, 'hevc');
+      assert.equal(video.profile, 'Main 10');
+      assert.equal(video.bitDepth, 10);
+      assert.equal(video.chromaSubsampling, '420');
+      assert.equal(video.colorTransfer, 'smpte2084');
+      assert.equal(video.colorPrimaries, 'bt2020');
+      assert.equal(video.colorSpace, 'bt2020nc');
+      for (const marker of video.reportedVideoSideData?.hdrMarkers ?? [])
+        assert.ok(['mastering-display', 'content-light'].includes(marker));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test('keeps unknown metadata missing and maps only positive stream side-data facts', async () => {
+  const root = await sandbox();
+  try {
+    const path = join(root, 'ffprobe-wire-fixture');
+    const header = Buffer.from([
+      0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0,
+    ]);
+    const metadata = {
+      format: {
+        format_name: 'mov,mp4',
+        size: String(header.length),
+        duration: '1.00',
+      },
+      streams: [
+        {
+          index: 0,
+          codec_type: 'video',
+          codec_name: 'hevc',
+          field_order: 'unknown',
+          sample_aspect_ratio: '0:1',
+          display_aspect_ratio: '9231000:1',
+          r_frame_rate: '0/0',
+          avg_frame_rate: '60000/2002',
+          color_range: 'unknown',
+          pix_fmt: 'yuv420p',
+          bits_per_raw_sample: '10',
+          disposition: { attached_pic: 0 },
+          tags: { rotate: '180' },
+          side_data_list: [
+            { side_data_type: 'Display Matrix', rotation: 90 },
+            { side_data_type: 'DOVI configuration record' },
+            { side_data_type: 'HDR Dynamic Metadata SMPTE2094-40 (HDR10+)' },
+            { side_data_type: 'Ambient viewing environment' },
+          ],
+        },
+      ],
+    };
+    await writeFile(
+      path,
+      `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(JSON.stringify(metadata))});\n`,
+      { mode: 0o700 }
+    );
+    const probe = new ExactSourceProber({ ffprobePath: path });
+    const observation = await probe.probe({
+      size: header.length,
+      async open() {
+        return Readable.from([header]);
+      },
+    });
+    const video = observation.tracks[0];
+    assert.equal(video.fieldOrder, undefined);
+    assert.equal(video.sampleAspectRatio, undefined);
+    assert.equal(video.displayAspectRatio, undefined);
+    assert.equal(video.frameRate, undefined);
+    assert.deepEqual(video.averageFrameRate, {
+      numerator: 30000,
+      denominator: 1001,
+    });
+    assert.equal(video.bitDepth, undefined);
+    assert.equal(video.colorRange, undefined);
+    assert.equal(video.reportedVideoSideData?.displayMatrixReported, true);
+    assert.equal(video.reportedVideoSideData?.rotateTagReported, true);
+    assert.equal(video.reportedVideoSideData?.rotationDegrees, undefined);
+    assert.deepEqual(video.reportedVideoSideData?.hdrMarkers, [
+      'dolby-vision',
+      'hdr10-plus',
+      'ambient-viewing',
+    ]);
+    assert.ok(
+      Object.isFrozen(video.averageFrameRate) &&
+        Object.isFrozen(video.reportedVideoSideData?.types)
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,6 @@
 import {
   constants,
+  isHlsVideoEncodeSource,
   normalizeJellyfinPlaybackProfile,
   planPlayback,
   type ExactSourceObservation,
@@ -10,6 +11,8 @@ import type {
   VenaryoSoftwareCandidate,
   VenaryoSoftwareCandidateRequest,
 } from './venaryo-software-planning.js';
+
+type ExactSourceTrack = ExactSourceObservation['tracks'][number];
 
 export const VENARYO_PUBLIC_CREDENTIAL_SCOPE = 'public-direct';
 
@@ -43,7 +46,25 @@ export function publicVenaryoSource(
   return url.href;
 }
 
-/** Both lanes preserve the one positively compatible, exactly measured SDR video. */
+function copiedH264(video: ExactSourceTrack): boolean {
+  return (
+    video.codec === 'h264' &&
+    ['Baseline', 'Constrained Baseline', 'Main', 'High'].includes(
+      video.profile ?? ''
+    ) &&
+    video.pixelFormat === 'yuv420p' &&
+    video.colorTransfer === 'bt709' &&
+    video.colorPrimaries === 'bt709' &&
+    video.colorSpace === 'bt709' &&
+    !!video.level &&
+    video.level <= 41 &&
+    !!video.width &&
+    video.width <= 1920 &&
+    !!video.height &&
+    video.height <= 1080
+  );
+}
+
 function selectTracks(
   observation: ExactSourceObservation,
   audioStreamIndex?: number
@@ -56,26 +77,7 @@ function selectTracks(
     return undefined;
   const videos = observation.tracks.filter((track) => track.type === 'video');
   const video = videos[0];
-  if (
-    videos.length !== 1 ||
-    !video ||
-    video.attachedPic ||
-    video.codec !== 'h264' ||
-    !['Baseline', 'Constrained Baseline', 'Main', 'High'].includes(
-      video.profile ?? ''
-    ) ||
-    video.pixelFormat !== 'yuv420p' ||
-    video.colorTransfer !== 'bt709' ||
-    video.colorPrimaries !== 'bt709' ||
-    video.colorSpace !== 'bt709' ||
-    !video.level ||
-    video.level > 41 ||
-    !video.width ||
-    video.width > 1920 ||
-    !video.height ||
-    video.height > 1080
-  )
-    return undefined;
+  if (videos.length !== 1 || !video || video.attachedPic) return undefined;
   const audios = observation.tracks.filter((track) => track.type === 'audio');
   const audio =
     audioStreamIndex !== undefined
@@ -108,6 +110,21 @@ function tsPlaybackCapabilities(deviceProfile: unknown, channels?: number) {
   return { direct: profile.capabilities.direct, hls };
 }
 
+function copiedAac(audio: ExactSourceTrack): boolean {
+  return (
+    audio.codec === 'aac' &&
+    audio.profile === 'LC' &&
+    (audio.channels === 1 || audio.channels === 2)
+  );
+}
+
+function transcodableAudio(audio: ExactSourceTrack): boolean {
+  return (
+    (audio.codec === 'ac3' || audio.codec === 'eac3') &&
+    (audio.channels === 1 || audio.channels === 2)
+  );
+}
+
 /** Initial route supports exact TS copy with independently measured SDR and audio facts only. */
 export function venaryoInitialPlan(
   observation: ExactSourceObservation,
@@ -117,14 +134,7 @@ export function venaryoInitialPlan(
   const tracks = selectTracks(observation, audioStreamIndex);
   if (!tracks) return undefined;
   const { video, audio } = tracks;
-  if (
-    audio &&
-    (audio.codec !== 'aac' ||
-      audio.profile !== 'LC' ||
-      !audio.channels ||
-      audio.channels > 2)
-  )
-    return undefined;
+  if (!copiedH264(video) || (audio && !copiedAac(audio))) return undefined;
   const client = tsPlaybackCapabilities(deviceProfile, audio?.channels);
   if (!client) return undefined;
   const plan = planPlayback(
@@ -155,11 +165,7 @@ export function venaryoAudioOnlyRequest(
   const { video, audio } = tracks;
   // Only the independently verified initial codec families. Do not downmix
   // surround sound, infer channel counts, or choose a different audio track.
-  if (
-    !audio ||
-    (audio.codec !== 'ac3' && audio.codec !== 'eac3') ||
-    (audio.channels !== 1 && audio.channels !== 2)
-  )
+  if (!copiedH264(video) || !audio || !transcodableAudio(audio))
     return undefined;
   const client = tsPlaybackCapabilities(deviceProfile, audio.channels);
   if (!client) return undefined;
@@ -209,6 +215,77 @@ export function venaryoAudioOnlyPlan(
     plan.video.index === request.videoStreamIndex &&
     plan.video.codec === 'h264' &&
     plan.audio.action === 'encode' &&
+    plan.audio.index === request.audioStreamIndex &&
+    plan.audio.codec === 'aac'
+    ? plan
+    : undefined;
+}
+
+export type VenaryoVideoEncodeMode = 'video-only' | 'full';
+export type VenaryoVideoEncodePlan = Extract<
+  HlsPlaybackPlan,
+  { mode: VenaryoVideoEncodeMode }
+>;
+
+/** This is intentionally not a generic HEVC/HDR conversion policy. */
+export function venaryoVideoEncodeRequest(
+  mode: VenaryoVideoEncodeMode,
+  observation: ExactSourceObservation,
+  deviceProfile: unknown,
+  audioStreamIndex?: number
+): VenaryoSoftwareCandidateRequest | undefined {
+  const tracks = selectTracks(observation, audioStreamIndex);
+  if (!tracks || observation.container !== 'mpegts') return undefined;
+  const { video, audio } = tracks;
+  const encodeAudio = mode === 'full';
+  if (
+    !isHlsVideoEncodeSource(video, observation.format, video.index) ||
+    !audio ||
+    (encodeAudio ? !transcodableAudio(audio) : !copiedAac(audio))
+  )
+    return undefined;
+  const client = tsPlaybackCapabilities(deviceProfile, audio.channels);
+  if (!client) return undefined;
+  // Check Direct Play first. This is just eligibility; the selected binary's
+  // native input decoder, software encoder and TS muxer are still required.
+  const eligible = planPlayback(
+    { container: observation.container, video, audio },
+    client,
+    {
+      mpegts: {
+        videoCopy: [],
+        videoEncode: ['h264'],
+        audioCopy: encodeAudio ? [] : ['aac'],
+        audioEncode: encodeAudio ? ['aac'] : [],
+      },
+    }
+  );
+  if (eligible.mode !== mode) return undefined;
+  return {
+    videoStreamIndex: video.index,
+    audioStreamIndex: audio.index,
+    client,
+    output: 'mpegts',
+    allowVideoCopy: false,
+    allowAudioCopy: !encodeAudio,
+    allowVideoEncode: true,
+    allowAudioEncode: encodeAudio,
+  };
+}
+
+export function venaryoVideoEncodePlan(
+  mode: VenaryoVideoEncodeMode,
+  request: VenaryoSoftwareCandidateRequest,
+  candidate: VenaryoSoftwareCandidate | undefined
+): VenaryoVideoEncodePlan | undefined {
+  if (candidate?.evidence !== 'ffmpeg-software-listing') return undefined;
+  const { plan } = candidate;
+  return plan.mode === mode &&
+    plan.container === 'mpegts' &&
+    plan.video.action === 'encode' &&
+    plan.video.index === request.videoStreamIndex &&
+    plan.video.codec === 'h264' &&
+    plan.audio?.action === (mode === 'full' ? 'encode' : 'copy') &&
     plan.audio.index === request.audioStreamIndex &&
     plan.audio.codec === 'aac'
     ? plan

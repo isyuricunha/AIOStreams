@@ -17,7 +17,10 @@ import {
   publicVenaryoSource,
   venaryoAudioOnlyRequest,
   venaryoAudioOnlyPlan,
+  venaryoVideoEncodeRequest,
+  venaryoVideoEncodePlan,
   type VenaryoAudioOnlyPlan,
+  type VenaryoVideoEncodePlan,
   venaryoInitialPlan,
   VENARYO_PUBLIC_CREDENTIAL_SCOPE,
 } from './venaryo-native-policy.js';
@@ -56,16 +59,17 @@ export function initializeVenaryoPlayback(): void {
   );
   if (!runtime) return;
   const software = appConfig.bootstrap.venaryoSoftwareTranscode;
-  const audioOnlyEnabled = software.modes.includes('audio-only');
+  const allowedSoftware = new Set(software.modes);
+  const softwareModes = ['audio-only', 'video-only', 'full'] as const;
   let activeSoftwareJobs = 0;
   const softwareSlots = Math.min(
     software.maxConcurrent,
     settings.maxConcurrent
   );
 
-  function startAudioOnly(
+  function startSoftware(
     lease: VenaryoOpenSource,
-    plan: VenaryoAudioOnlyPlan,
+    plan: VenaryoAudioOnlyPlan | VenaryoVideoEncodePlan,
     signal: AbortSignal,
     expiresAt: number
   ) {
@@ -142,23 +146,38 @@ export function initializeVenaryoPlayback(): void {
           start: (jobSignal, expiresAt) =>
             lease.start(remux, jobSignal, { expiresAt }),
         };
-      if (!audioOnlyEnabled) return undefined;
-      const eligible = venaryoAudioOnlyRequest(
-        observed,
-        request.deviceProfile,
-        request.audioStreamIndex
-      );
-      if (!eligible) return undefined;
-      const candidate = await lease.softwareCandidate(eligible, signal);
-      signal.throwIfAborted();
-      const plan = venaryoAudioOnlyPlan(eligible, candidate);
-      if (!plan) return undefined;
-      return {
-        target: request.target,
-        container: 'mpegts',
-        start: (jobSignal, expiresAt) =>
-          startAudioOnly(lease, plan, jobSignal, expiresAt),
-      };
+      for (const mode of softwareModes) {
+        // Approval is by resulting mode, not a union of independent lanes.
+        if (!allowedSoftware.has(mode)) continue;
+        const eligible =
+          mode === 'audio-only'
+            ? venaryoAudioOnlyRequest(
+                observed,
+                request.deviceProfile,
+                request.audioStreamIndex
+              )
+            : venaryoVideoEncodeRequest(
+                mode,
+                observed,
+                request.deviceProfile,
+                request.audioStreamIndex
+              );
+        if (!eligible) continue;
+        const candidate = await lease.softwareCandidate(eligible, signal);
+        signal.throwIfAborted();
+        const plan =
+          mode === 'audio-only'
+            ? venaryoAudioOnlyPlan(eligible, candidate)
+            : venaryoVideoEncodePlan(mode, eligible, candidate);
+        if (!plan) return undefined;
+        return {
+          target: request.target,
+          container: 'mpegts',
+          start: (jobSignal, expiresAt) =>
+            startSoftware(lease, plan, jobSignal, expiresAt),
+        };
+      }
+      return undefined;
     },
     isCurrent: ({ uuid, profileId, revision }) =>
       UserRepository.isAuthorizationRevisionCurrent(uuid, profileId, revision),
