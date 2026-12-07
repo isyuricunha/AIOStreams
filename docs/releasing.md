@@ -1,6 +1,6 @@
 # Releasing Venaryo
 
-Venaryo versions the player independently of the AIOStreams engine. A push runs checks; it does **not** publish a GitHub Release, push an image, deploy a server, update the engine, or build desktop, Android or TV installers.
+Venaryo versions the player independently of the AIOStreams engine. A push runs checks. Changes to client code or packaging can trigger Android debug builds or produce webOS (`.ipk`) and Tizen (`.wgt`) packages as GitHub Actions artifacts. Android debug APKs are attached only on a manual Android Check run. These are CI builds, not published installers. A push does **not** publish a GitHub Release or production installers, push an image, deploy a server, or update the engine.
 
 ## Version and history
 
