@@ -168,15 +168,13 @@ try {
       await page
         .getByRole('button', { name: 'Pause short', exact: true })
         .click();
-      const metrics = await page
-        .locator('video')
-        .evaluate((v) => ({
-          paused: v.paused,
-          src: v.currentSrc,
-          duration: v.duration,
-          w: v.videoWidth,
-          h: v.videoHeight,
-        }));
+      const metrics = await page.locator('video').evaluate((v) => ({
+        paused: v.paused,
+        src: v.currentSrc,
+        duration: v.duration,
+        w: v.videoWidth,
+        h: v.videoHeight,
+      }));
       assert.equal(metrics.paused, true);
       assert.equal(metrics.src, origin + base + 'media/' + key + '.mp4');
       assert.ok(metrics.duration >= 8.9 && metrics.duration <= 9.1);
