@@ -64,6 +64,7 @@ import {
 import {
   makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
+  nativePlaybackLookup,
   type VenaryoAutomaticIntent,
 } from '@/lib/playback/venaryo-automatic';
 import { useAutomaticVenaryoPlayback } from '@/lib/playback/venaryo-automatic-browser';
@@ -341,11 +342,11 @@ export function PlayerPage({
     )
   );
   const native = !negotiatingEntry && !automatic.pending && !prepared;
+  const { explicit, useRankedList } = nativePlaybackLookup(sourceId, instead);
   const listed = usePlaybackInfo(itemId, {
-    enabled: native && !local && !sourceId,
+    enabled: native && !local && useRankedList,
   });
-  const named =
-    instead || sourceId || playableSources(listed.data)[0]?.Id || undefined;
+  const named = explicit || playableSources(listed.data)[0]?.Id || undefined;
   const info = usePlaybackInfo(itemId, {
     sourceId: named,
     enabled: native && !local && !!named,
@@ -387,7 +388,7 @@ export function PlayerPage({
     native &&
     !playing &&
     !!item.data &&
-    (info.data ? !source : !sourceId && !!listed.error);
+    (info.data ? !source : useRankedList && !!listed.error);
   // A named version that is gone: its release from another addon, else the
   // first where the setting skips the list.
   let standIn: SourceInfo | undefined;

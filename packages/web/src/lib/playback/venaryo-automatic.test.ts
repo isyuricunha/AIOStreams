@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
+  nativePlaybackLookup,
   stageVenaryoAutomaticIntent,
   takeVenaryoAutomaticIntent,
 } from './venaryo-automatic.js';
@@ -256,4 +257,23 @@ test('coincident manual or later automatic playback cannot consume an old same-p
   assert.equal(retryFrom({ ...prior })(12_345), false);
   assert.equal(retryFrom(prior)(Infinity), false);
   assert.equal(retryFrom(prior)(-1), false);
+});
+
+test('only an unnamed native entry consults the ranked list', () => {
+  assert.deepEqual(nativePlaybackLookup(''), {
+    explicit: undefined,
+    useRankedList: true,
+  });
+  assert.deepEqual(nativePlaybackLookup('url-source'), {
+    explicit: 'url-source',
+    useRankedList: false,
+  });
+  assert.deepEqual(nativePlaybackLookup('', 'already-selected'), {
+    explicit: 'already-selected',
+    useRankedList: false,
+  });
+  assert.deepEqual(nativePlaybackLookup('url-source', 'local-override'), {
+    explicit: 'local-override',
+    useRankedList: false,
+  });
 });

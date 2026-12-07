@@ -60,6 +60,12 @@ export function makeVenaryoNativeRetry(
   };
 }
 
+/** An in-page exact override is named playback even without a source in the URL. */
+export function nativePlaybackLookup(sourceId: string, instead?: string) {
+  const explicit = instead || sourceId || undefined;
+  return { explicit, useRankedList: !explicit };
+}
+
 /** One ordered native transition on terminal startup failure, not a health observation. */
 export function makeVenaryoStartupTransition(
   stillOwnsPlayback: () => boolean,
