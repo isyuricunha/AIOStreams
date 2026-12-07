@@ -1,6 +1,6 @@
 # Venaryo identity and compatibility
 
-Venaryo's application and release history are maintained in [this repository](https://github.com/isyuricunha/AIOStreams/tree/Venaryo). The GitHub slug has not changed. An upstream AIOStreams release, native client download, or public instance is not a Venaryo server release. Existing operator branding takes precedence over the new display default.
+Venaryo's application and release history are maintained in [isyuricunha/Venaryo](https://github.com/isyuricunha/Venaryo/tree/Venaryo). The repository rename does not change the upstream relationship. An upstream AIOStreams release, native client download, or public instance is not a Venaryo server release. Existing operator branding takes precedence over the new display default.
 
 | Use of a name | Policy |
 | --- | --- |
