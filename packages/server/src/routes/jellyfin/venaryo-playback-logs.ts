@@ -293,6 +293,12 @@ export function createPlaybackLogs(
     keep(k, entry);
     entry.attempt.reportStart();
   }
+  function progress(scope: PlanKey) {
+    const k = planKey(scope);
+    const entry = lookup(k);
+    // Progress can renew an active binding, not create or reactivate one.
+    if (k && entry?.state === 'active') keep(k, entry);
+  }
   function stopped(scope: PlanKey) {
     const k = planKey(scope);
     const entry = lookup(k);
@@ -383,5 +389,5 @@ export function createPlaybackLogs(
       throw error;
     }
   }
-  return { attempt, plan, reported, stopped, redirected, worker };
+  return { attempt, plan, reported, progress, stopped, redirected, worker };
 }

@@ -236,6 +236,72 @@ describe('server playback logs', () => {
     }
   );
 
+  it('renews an external playback through Progress alone across more than four hours', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.plan(scope, source);
+    log.reported(scope);
+    time = 180 * MINUTE;
+    log.progress(scope);
+    time = 360 * MINUTE;
+    log.progress(scope);
+    expect(records).toHaveLength(2);
+    time = 420 * MINUTE;
+    log.stopped(scope);
+    time = 480 * MINUTE;
+    log.reported(scope);
+    expect(records).toHaveLength(3);
+    expect(records[2]).toMatchObject({
+      mode: 'unknown',
+      result: 'client-reported-start',
+    });
+    expect(records[2].attemptId).not.toBe(records[1].attemptId);
+  });
+
+  it('does not renew another owner, profile, viewer, item, session, or source using Progress', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.plan(scope, source);
+    log.reported(scope);
+    time = MEMO_TTL - MINUTE;
+    for (const field of Object.keys(scope))
+      log.progress({ ...scope, [field]: 'unrelated' });
+    time += 2 * MINUTE;
+    log.stopped(scope);
+    log.reported(scope);
+    expect(records).toHaveLength(2);
+  });
+
+  it('does not promote unconfirmed offers or create a binding from Progress', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.progress(scope);
+    log.reported(scope);
+    expect(records).toHaveLength(0);
+    log.plan(scope, source);
+    time = 4 * MINUTE;
+    log.progress(scope);
+    time = 6 * MINUTE;
+    log.reported(scope);
+    expect(records.map(({ result }) => result)).toEqual(['selected']);
+  });
+
+  it('does not renew a stopped or already expired attempt from Progress', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.plan(scope, source);
+    log.reported(scope);
+    time = 10 * MINUTE;
+    log.stopped(scope);
+    time = MEMO_TTL;
+    log.progress(scope);
+    expect(records).toHaveLength(2);
+    time += 11 * MINUTE;
+    log.progress(scope);
+    log.reported(scope);
+    expect(records).toHaveLength(2);
+  });
+
   it('expires an unconfirmed offer rather than attributing a late client report to it', () => {
     let time = 0;
     const { records, log } = recorder({ now: () => time });

@@ -113,11 +113,22 @@ async function playingLive(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor,
   itemId: string,
-  mediaSourceId: string | undefined
+  mediaSourceId: string | undefined,
+  progress?: ReturnType<typeof playbackReportScope>
 ): Promise<boolean> {
   const memo = await resolveByItem(ctx.uuid, ctx.scope(), itemId).catch(
     () => null
   );
+  // This read has already renewed the real memo. Only keep the diagnostics
+  // binding alive for the signed viewer's exact memo and playable source.
+  if (progress && memo?.psid === progress.session) {
+    const playing = pickSource(
+      memo,
+      progress.sourceId === itemId ? undefined : progress.sourceId
+    );
+    if (playing && !playing.notice && !playing.needs)
+      playbackLogs.progress(progress);
+  }
   const source =
     memo &&
     pickSource(memo, mediaSourceId === itemId ? undefined : mediaSourceId);
@@ -216,7 +227,19 @@ async function record(
   if (!d || (d.k !== 'movie' && d.k !== 'episode')) return;
   const itemId = programme ? encodeItemId(d) : rawId;
   const { tracks } = opts;
-  if (programme || (await playingLive(ctx, d, itemId, opts.mediaSourceId))) {
+  const progress =
+    type === 'progress'
+      ? playbackReportScope(
+          ctx,
+          rawId,
+          opts.playSessionId,
+          tracks?.mediaSourceId
+        )
+      : undefined;
+  if (
+    programme ||
+    (await playingLive(ctx, d, itemId, opts.mediaSourceId, progress))
+  ) {
     // The session still tracks what is on; only the history is skipped.
     const session = sessionOf(ctx, opts.playSessionId);
     if (type === 'start')
@@ -362,7 +385,7 @@ function playbackReportScope(
   ctx: JellyfinRequestContext,
   itemId: string,
   session: string | undefined,
-  sourceId: string | undefined
+  sourceId: string | null | undefined
 ) {
   if (ctx.apiKey !== null || !session || !sourceId) return;
   return {
