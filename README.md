@@ -95,7 +95,7 @@ A catalog without compatible metadata can leave the library empty. A stream that
 
 ## Releases and containers
 
-[Releases](https://github.com/isyuricunha/Venaryo/releases) list Venaryo's published versions and images. See the [changelog](CHANGELOG.md) for changes and the [release runbook](docs/releasing.md) for how they are published. Venaryo uses tags of the form `venaryo-vX.Y.Z`. Its container destination is `ghcr.io/isyuricunha/venaryo`. Build from source unless the release you want lists a published image; for updates, use the digest listed for that release rather than an unverified `latest`.
+[Releases](https://github.com/isyuricunha/Venaryo/releases) lists Venaryo's published versions and release notes. See the [changelog](CHANGELOG.md) for changes and the [release runbook](docs/releasing.md) for how they are published. Venaryo uses tags of the form `venaryo-vX.Y.Z`. Its container destination is `ghcr.io/isyuricunha/venaryo`. Build from source if the image for your version has not been published. To pin an image, use the multi-architecture digest from the successful publish job’s [Actions summary](https://github.com/isyuricunha/Venaryo/actions/workflows/release.yml) or the matching version in [GitHub Packages](https://github.com/users/isyuricunha/packages/container/package/venaryo), rather than an unverified `latest`.
 
 Venaryo checks the application and container builds on native Linux **amd64** and **arm64**. Release automation checks the exact commit and then uses Semantic Release and GHCR. Publishing a release or an image does not start, upgrade, or deploy your installation. Passing CI does not guarantee how every source, device, or codec behaves in actual playback.
 

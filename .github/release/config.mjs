@@ -9,6 +9,7 @@ const conventional = fileURLToPath(
   new URL('./conventional.mjs', import.meta.url)
 );
 const github = fileURLToPath(import.meta.resolve('@semantic-release/github'));
+const finalGate = fileURLToPath(new URL('./final-gate.mjs', import.meta.url));
 
 export function releaseConfig() {
   return {
@@ -27,6 +28,7 @@ export function releaseConfig() {
           labels: false,
         },
       ],
+      finalGate,
     ],
   };
 }

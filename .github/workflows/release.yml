@@ -46,7 +46,7 @@ jobs:
     # not be able to replace a pending, validated release job.
     concurrency:
       group: venaryo-release
-      cancel-in-progress: false
+      queue: max
     environment: venaryo-release
     permissions:
       contents: write

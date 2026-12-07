@@ -69,6 +69,21 @@ class Evidence(unittest.TestCase):
         self.data['git/ref/heads/Venaryo']['object']['sha'] = 'b' * 40
         self.assertIsNone(self.candidate(self.event()))
 
+    def test_final_gate_rejects_a_superseded_tip_failed_check_and_mismatched_sha(self):
+        def get(path):
+            return self.data[path.split('?')[0]]
+        event = self.event()
+        self.assertEqual(gate.assert_candidate(event, SHA, get), SHA)
+        with self.assertRaisesRegex(ValueError, 'no longer eligible'):
+            gate.assert_candidate(event, 'b' * 40, get)
+        self.data['git/ref/heads/Venaryo']['object']['sha'] = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'no longer eligible'):
+            gate.assert_candidate(event, SHA, get)
+        self.data['git/ref/heads/Venaryo']['object']['sha'] = SHA
+        self.data['actions/runs/11']['conclusion'] = 'failure'
+        with self.assertRaisesRegex(ValueError, 'no longer eligible'):
+            gate.assert_candidate(event, SHA, get)
+
     def test_first_completion_waits_for_successful_sibling(self):
         sibling = self.data['actions/workflows/venaryo-container-check.yml/runs']
         self.assertEqual(sibling['total_count'], 1)

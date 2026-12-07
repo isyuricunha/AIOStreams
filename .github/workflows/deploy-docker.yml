@@ -25,9 +25,6 @@ on:
         default: false
 
 permissions: {}
-concurrency:
-  group: venaryo-container-distribution
-  cancel-in-progress: false
 
 jobs:
   candidate:
@@ -140,6 +137,11 @@ jobs:
     needs: [candidate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Only registry writers, not dry runs or builds, compete for this queue.
+    # Keep immutable versions and latest promotion serialized.
+    concurrency:
+      group: venaryo-ghcr-promotion
+      queue: max
     environment: venaryo-ghcr
     permissions: { actions: read, contents: read, packages: write }
     env:

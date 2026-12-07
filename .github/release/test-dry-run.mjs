@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import semanticRelease from 'semantic-release';
 import { releaseConfig } from './config.mjs';
+import { requireFinalEvidence } from './final-gate.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'venaryo-release-smoke-'));
 const env = {
@@ -45,6 +46,8 @@ async function simulate(branch, change, expected, previous) {
   assert.deepEqual(opts.branches, ['Venaryo']);
   assert.match(opts.plugins[1][0], /semantic-release\/github/);
   const [module] = opts.plugins[0];
+  const finalGate = opts.plugins.at(-1);
+  assert.match(finalGate, /final-gate\.mjs$/);
   const before = git('ls-remote', 'origin');
   const result = await semanticRelease(
     {
@@ -54,7 +57,7 @@ async function simulate(branch, change, expected, previous) {
       repositoryUrl: pathToFileURL(remote).href,
       // Deliberately omit the network-writing GitHub publisher in this synthetic
       // repository. The version engine, fork cutoff and notes remain production code.
-      plugins: [[module, { forkBoundary: boundary }]],
+      plugins: [[module, { forkBoundary: boundary }], finalGate],
     },
     { cwd, env }
   );
@@ -75,7 +78,65 @@ async function simulate(branch, change, expected, previous) {
   );
 }
 
+function testFinalGate() {
+  const sha = 'a'.repeat(40);
+  const valid = {
+    cwd: dir,
+    env: { ...env, SHA: sha },
+    branch: { name: 'Venaryo' },
+    nextRelease: { gitHead: sha, gitTag: 'venaryo-v1.0.0', version: '1.0.0' },
+  };
+  const calls = [];
+  const run = (tool, args, options) => {
+    calls.push(tool);
+    assert.equal(options.cwd, valid.cwd);
+    assert.equal(options.env.SHA, sha);
+    if (tool === 'python3') {
+      assert.deepEqual(args, [
+        '-B',
+        '.github/scripts/venaryo-release-gates.py',
+        '--require-workflow-run-sha',
+        sha,
+      ]);
+      return null;
+    }
+    return args[0] === 'rev-parse' ? sha : 'Venaryo';
+  };
+  assert.doesNotThrow(() => requireFinalEvidence(valid, run));
+  assert.deepEqual(calls, ['git', 'git', 'python3']);
+  for (const nextRelease of [
+    { ...valid.nextRelease, gitHead: 'b'.repeat(40) },
+    { ...valid.nextRelease, gitTag: 'venaryo-v1.0.0-rc.1' },
+    { ...valid.nextRelease, gitTag: 'desktop-nightly' },
+  ]) {
+    assert.throws(
+      () =>
+        requireFinalEvidence({ ...valid, nextRelease }, () =>
+          assert.fail('candidate was not validated before subprocesses')
+        ),
+      /does not match the checked Venaryo/
+    );
+  }
+  assert.throws(
+    () => requireFinalEvidence(valid, () => 'b'.repeat(40)),
+    /checkout changed/
+  );
+  assert.throws(
+    () =>
+      requireFinalEvidence(valid, (tool, args, options) => {
+        if (tool === 'python3')
+          throw new Error('branch head advanced or a CI run failed');
+        return run(tool, args, options);
+      }),
+    /branch head advanced or a CI run failed/
+  );
+  console.log(
+    'PASS final prepare hook rechecks Git, immutable SHA, and current remote CI evidence'
+  );
+}
+
 try {
+  testFinalGate();
   mkdirSync(dir, { recursive: true });
   await simulate('Venaryo', 'feat: current Venaryo feature', '1.0.0');
   await simulate('Venaryo', 'fix: current Venaryo fix', '1.0.1', '1.0.0');

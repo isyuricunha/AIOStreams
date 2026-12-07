@@ -95,16 +95,24 @@ def candidate(event, get=api):
     return sha
 
 
+def assert_candidate(event, expected, get=api):
+    if not re.fullmatch('[0-9a-f]{40}', expected) or candidate(event, get) != expected:
+        raise ValueError('The exact Semantic Release candidate is no longer eligible.')
+    return expected
+
+
 if __name__ == '__main__':
     if (os.environ.get('GITHUB_REPOSITORY', '').lower() != REPOSITORY.lower()
             or os.environ.get('GITHUB_REPOSITORY_ID') != str(REPOSITORY_ID)):
         sys.exit(f'This gate is restricted to {REPOSITORY}.')
     try:
-        if sys.argv[1:] == ['--from-workflow-run']:
+        if sys.argv[1] in {'--from-workflow-run', '--require-workflow-run-sha'}:
             if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run' or os.environ.get('GITHUB_REF') != f'refs/heads/{BRANCH}':
                 raise ValueError('Untrusted release environment.')
-            sha = candidate(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()))
-            if sha:
+            event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+            if sys.argv[1] == '--require-workflow-run-sha':
+                assert_candidate(event, sys.argv[2])
+            elif sha := candidate(event):
                 with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
                     print(f'sha={sha}', file=output)
         else:
