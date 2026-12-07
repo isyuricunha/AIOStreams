@@ -9,7 +9,7 @@ const nullableString = z.string().nullable();
 export const brandingSchema = {
   addonName: {
     schema: z.string(),
-    default: 'AIOStreams',
+    default: 'Venaryo',
     label: 'Addon name',
     description: 'Display name shown in the manifest and UI.',
     env: 'ADDON_NAME',
@@ -40,7 +40,7 @@ export const brandingSchema = {
     default: null,
     label: 'App custom CSS',
     description:
-      "CSS the AIOStreams apps apply for everyone signed in to this server. Each person's own custom CSS applies on top of it, and anyone can turn it off in the app's theme settings.",
+      "CSS the compatible apps apply for everyone signed in to this server. Each person's own custom CSS applies on top of it, and anyone can turn it off in the app's theme settings.",
     env: 'APP_CUSTOM_CSS',
     requiresRestart: false,
     secret: false,

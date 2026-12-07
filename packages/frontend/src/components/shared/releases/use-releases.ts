@@ -10,14 +10,9 @@ import {
 
 /** Stop paging once we have this many of the caller's channel. */
 const TARGET_PER_LOAD = 20;
-/** Nightlies dominate the feed, so cap how far we chase stable tags. */
+/** Keep GitHub requests bounded even if older pages have unrelated tags. */
 const MAX_PAGES_PER_LOAD = 4;
-/**
- * The first load only has to answer "is anything newer than me?", and GitHub
- * returns newest first, so one request always settles it. Chasing more pages
- * happens when the archive is actually opened, which keeps the default path
- * at a single request against a 60/hour unauthenticated limit.
- */
+/** Additional history loads only when requested; an incomplete search is not proof of no update. */
 const MAX_PAGES_INITIAL = 1;
 
 export interface UseReleases {
@@ -51,10 +46,7 @@ async function collect(
     if (!more || collected.length >= TARGET_PER_LOAD) break;
   }
 
-  collected.sort(
-    (a, b) =>
-      new Date(b.published_at).getTime() - new Date(a.published_at).getTime()
-  );
+  collected.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
   return { collected, page, more };
 }
 
@@ -69,7 +61,7 @@ export function useReleases(
   enabled: boolean
 ): UseReleases {
   const query = useInfiniteQuery({
-    queryKey: ['github-releases', channel],
+    queryKey: ['venaryo-github-releases', channel],
     queryFn: ({ pageParam }) =>
       collect(
         channel,
@@ -95,7 +87,7 @@ export function useReleases(
         all.push(release);
       }
     }
-    return all;
+    return all.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
   }, [data]);
 
   const loadMore = React.useCallback(() => {
@@ -107,7 +99,7 @@ export function useReleases(
     () =>
       version && version.toLowerCase() !== 'unknown'
         ? releases.filter(
-            (release) => compareVersions(release.tag_name, version, channel) > 0
+            (release) => compareVersions(release.tag_name, version) > 0
           )
         : [],
     [releases, version, channel]

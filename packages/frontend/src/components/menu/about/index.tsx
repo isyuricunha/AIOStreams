@@ -14,9 +14,7 @@ import {
   useTemplateLoader,
   type AppliedTemplateUpdate,
 } from '@/hooks/templates/loader';
-import { useQuery } from '@tanstack/react-query';
-import { ReleaseChannel } from '@/lib/changelog';
-import { docsChangelogQuery } from '@/lib/queries';
+import { releaseChannel, releaseNotes } from '@/lib/changelog';
 import { useReleases } from '@/components/shared/releases/use-releases';
 
 import { AboutHero } from './_components/hero';
@@ -50,25 +48,24 @@ export function AboutContent() {
   const [deepLinkTemplateId, setDeepLinkTemplateId] = React.useState<
     string | undefined
   >();
-  const docs = useQuery(docsChangelogQuery);
-  const docsEntries = docs.data ?? [];
 
   const hasOpenedUpdateModalRef = React.useRef(false);
 
   const { isSignedIn, openSignIn, toggleSession } = useConfigAuth();
   const addonName =
-    userData.addonName || status?.settings?.addonName || 'AIOStreams';
+    userData.addonName || status?.settings?.addonName || 'Venaryo';
   const addonDescription =
     userData.addonDescription ||
-    'AIOStreams brings your Stremio addons, debrid services and Usenet together into one list, filtered, sorted and formatted your way, and plays it in Stremio or in its own apps for every screen.';
+    'Your self-hosted media server and web player. Connect catalogs and sources, then choose how their results are filtered and sorted.';
   const version = status?.tag || 'Unknown';
-  const channel: ReleaseChannel =
-    status?.channel ?? (version.startsWith('v') ? 'stable' : 'nightly');
-  const githubUrl = 'https://github.com/Viren070/AIOStreams';
+  const channel = releaseChannel(version);
+  const githubUrl = 'https://github.com/isyuricunha/AIOStreams';
   const discordUrl = 'https://discord.viren070.me';
   const customHtml = status?.settings?.customHtml;
 
   const releases = useReleases(version, channel, true);
+
+  const docsEntries = releaseNotes(releases.releases);
 
   const hasConfig =
     (userData.presets ?? []).length > 0 ||
@@ -223,11 +220,10 @@ export function AboutContent() {
 
         <WhatsNew
           version={version}
-          baseVersion={status?.version}
           channel={channel}
           releases={releases}
           docsEntries={docsEntries}
-          docsLoading={docs.isLoading}
+          docsLoading={releases.loading}
         />
 
         <Resources
@@ -238,7 +234,7 @@ export function AboutContent() {
 
         <div className="flex flex-col items-center gap-0.5 text-xs text-gray-500 pt-2">
           <span>
-            © {new Date().getFullYear()} AIOStreams. Developed by Viren070.
+            Venaryo is based on AIOStreams by Viren070 and its contributors.
           </span>
           <span>
             This beautiful UI would not be possible without{' '}
@@ -301,7 +297,6 @@ export function AboutContent() {
 
       <InstanceUpdatedModal
         tag={version}
-        baseVersion={status?.version}
         channel={channel}
         docsEntries={docsEntries}
       />

@@ -135,9 +135,9 @@ export function ReleasesDrawer({
       size={isDesktop ? 'lg' : 'full'}
       title="All releases"
       description={
-        channel === 'nightly'
-          ? 'Every nightly build, newest first.'
-          : 'Every release, newest first.'
+        channel === 'rc'
+          ? 'Venaryo releases and release candidates.'
+          : 'Published stable Venaryo releases.'
       }
       contentClass="flex flex-col"
     >
@@ -151,6 +151,11 @@ export function ReleasesDrawer({
           />
         )}
 
+        {!error && !loading && !hasMore && releases.releases.length === 0 && (
+          <p className="text-sm text-gray-500">
+            No published Venaryo releases for this channel.
+          </p>
+        )}
         {loading ? (
           <div className="space-y-2">
             {[0, 1, 2, 3, 4].map((i) => (

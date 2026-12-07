@@ -182,7 +182,7 @@ function ConfigureBrand() {
   return (
     <Brand
       logo={userData.addonLogo || '/logo.png'}
-      title={userData.addonName || status?.settings?.addonName || 'AIOStreams'}
+      title={userData.addonName || status?.settings?.addonName || 'Venaryo'}
       subtitle={
         !uuid
           ? 'Not created yet'

@@ -18,7 +18,7 @@ export function AboutHero({
   addonDescription: string;
   logo: string;
   version: string;
-  channel: 'stable' | 'nightly' | 'dev';
+  channel: 'stable' | 'rc' | 'dev';
   commit?: string;
   onCustomize: () => void;
   onDonate: () => void;
@@ -42,11 +42,11 @@ export function AboutHero({
           </h1>
           <span className="text-lg sm:text-xl font-semibold text-gray-400 pb-0.5">
             {version}
-            {(channel === 'nightly' || channel === 'dev') && commit && (
+            {channel !== 'stable' && commit && (
               <>
                 {' '}
                 <a
-                  href={`https://github.com/Viren070/AIOStreams/commit/${commit}`}
+                  href={`https://github.com/isyuricunha/AIOStreams/commit/${commit}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-[--brand] hover:underline"
@@ -78,7 +78,7 @@ export function AboutHero({
           onClick={onDonate}
           className="shrink-0 border-red-300/30 text-red-200 hover:bg-red-500/10 hover:border-red-300/50 hover:text-red-100"
         >
-          Donate
+          Support upstream
         </Button>
         <Button
           intent="gray-outline"

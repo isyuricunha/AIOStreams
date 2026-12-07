@@ -109,7 +109,7 @@ export function DashboardBrand() {
   return (
     <Brand
       logo="/logo.png"
-      title={status?.settings?.addonName || 'AIOStreams'}
+      title={status?.settings?.addonName || 'Venaryo'}
       subtitle="Dashboard"
     />
   );

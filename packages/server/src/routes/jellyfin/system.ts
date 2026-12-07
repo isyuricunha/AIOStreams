@@ -27,7 +27,7 @@ const router: Router = Router({ mergeParams: true });
 export const JELLYFIN_PRODUCT_NAME = 'Jellyfin Server';
 
 export function serverName(): string {
-  return appConfig.branding.addonName || 'AIOStreams';
+  return appConfig.branding.addonName || 'Venaryo';
 }
 
 /**

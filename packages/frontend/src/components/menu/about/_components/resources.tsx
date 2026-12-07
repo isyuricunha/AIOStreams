@@ -85,13 +85,13 @@ export function Resources({
       </h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
         <ResourceRow
-          href={DOCS_BASE_URL}
+          href={`${githubUrl}/blob/Venaryo/README.md`}
           icon={<BookOpenIcon className="w-4 h-4" />}
           label="Documentation"
           hint="Every option, explained"
         />
         <ResourceRow
-          href={`${DOCS_BASE_URL}/configuration/setup`}
+          href={`${DOCS_BASE_URL}/configuration/setup.mdx`}
           icon={<RocketIcon className="w-4 h-4" />}
           label="Setup guide"
           hint="Walkthrough for a first install"
@@ -105,8 +105,8 @@ export function Resources({
         <ResourceRow
           href={discordUrl}
           icon={<AiOutlineDiscord className="w-4 h-4" />}
-          label="Discord"
-          hint="Ask for help"
+          label="Upstream Discord"
+          hint="AIOStreams community"
         />
         <ResourceRow
           href={githubUrl}
@@ -117,8 +117,8 @@ export function Resources({
         <ResourceRow
           onClick={onDonate}
           icon={<HeartIcon className="w-4 h-4" />}
-          label="Donate"
-          hint="Support development"
+          label="Support upstream"
+          hint="AIOStreams development"
           emphasis
         />
       </div>

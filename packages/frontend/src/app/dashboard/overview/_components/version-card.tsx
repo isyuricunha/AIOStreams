@@ -1,6 +1,5 @@
 import React from 'react';
 import { BiPackage } from 'react-icons/bi';
-import { useQuery } from '@tanstack/react-query';
 import { Badge } from '@aiostreams/ui/badge';
 import { cn } from '@aiostreams/ui/core/styling';
 import { formatDateTime, relativeTime } from '@aiostreams/ui/core/format';
@@ -8,10 +7,12 @@ import type { StatusResponse } from '@/context/status';
 import {
   DOCS_CHANGELOG_URL,
   ReleaseChannel,
+  PROJECT_URL,
+  releaseChannel,
+  releaseNotes,
   docsEntryUrl,
   findDocsEntry,
 } from '@/lib/changelog';
-import { docsChangelogQuery } from '@/lib/queries';
 import {
   useReleases,
   type UseReleases,
@@ -19,11 +20,11 @@ import {
 import { ReleasesDrawer } from '@/components/shared/releases/releases-drawer';
 import { OverviewCard, Reading } from './overview-card';
 
-const REPO_URL = 'https://github.com/Viren070/AIOStreams';
+const REPO_URL = PROJECT_URL;
 
 const CHANNELS = {
   stable: { label: 'Stable', intent: 'success' },
-  nightly: { label: 'Nightly', intent: 'blue' },
+  rc: { label: 'Release candidate', intent: 'blue' },
   dev: { label: 'Dev', intent: 'gray' },
 } as const;
 
@@ -65,10 +66,12 @@ function dotted(items: React.ReactNode[]): React.ReactNode {
 }
 
 function LatestReading({
+  tag,
   channel,
   releases,
 }: {
   channel: ReleaseChannel;
+  tag: string;
   releases: UseReleases;
 }) {
   if (channel === 'dev') {
@@ -92,17 +95,24 @@ function LatestReading({
 
   const latest = releases.newer[0];
   if (!latest) {
+    const matched = releases.releases.some((r) => r.tag_name === tag);
     return (
       <Reading
         label="Latest"
-        value={<span className="text-emerald-500">Up to date</span>}
-        hint={`No newer ${channel === 'nightly' ? 'nightly' : 'release'}`}
+        value={matched && !releases.hasMore ? 'Up to date' : 'Unconfirmed'}
+        hint={
+          releases.hasMore
+            ? 'More release history is available'
+            : matched
+              ? 'No newer published release'
+              : 'No matching Venaryo release found'
+        }
       />
     );
   }
 
   const behind = releases.newer.length;
-  const noun = channel === 'nightly' ? 'build' : 'release';
+  const noun = 'release';
   return (
     <Reading
       label="Latest"
@@ -122,19 +132,18 @@ function LatestReading({
 }
 
 export function VersionCard({ status }: { status: StatusResponse }) {
-  const { tag, channel, commit } = status;
+  const { tag, commit } = status;
+  const channel = releaseChannel(tag);
   const releases = useReleases(tag, channel, true);
-  const docs = useQuery(docsChangelogQuery);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
 
   const builtAt = Date.parse(status.buildTime);
   const hasRelease = channel !== 'dev' && tag.toLowerCase() !== 'unknown';
   const showCommit = channel !== 'stable' && commit && commit !== 'unknown';
 
-  // Nightly and dev tags name no release, so use the version they build on.
   const entry = findDocsEntry(
-    docs.data ?? [],
-    channel === 'stable' ? (releases.newer[0]?.tag_name ?? tag) : status.version
+    releaseNotes(releases.releases),
+    releases.newer[0]?.tag_name ?? tag
   );
 
   return (
@@ -176,7 +185,7 @@ export function VersionCard({ status }: { status: StatusResponse }) {
               ),
             ])}
           />
-          <LatestReading channel={channel} releases={releases} />
+          <LatestReading tag={tag} channel={channel} releases={releases} />
           <Reading
             label={
               entry
@@ -184,7 +193,7 @@ export function VersionCard({ status }: { status: StatusResponse }) {
                 : "What's new"
             }
             value={
-              docs.isLoading ? (
+              releases.loading ? (
                 '—'
               ) : entry ? (
                 <ExternalLink

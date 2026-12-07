@@ -390,7 +390,7 @@ function ConfigurationPage() {
   });
   const customize = useDisclosure(false);
   const addonName =
-    userData.addonName || status?.settings?.addonName || 'AIOStreams';
+    userData.addonName || status?.settings?.addonName || 'Venaryo';
   return (
     <>
       <Group title="This configuration">

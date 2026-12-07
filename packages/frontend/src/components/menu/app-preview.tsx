@@ -8,8 +8,14 @@ const SHOTS = [
 ];
 
 const LINKS = [
-  { href: 'https://aiostreams.org', label: 'More about the app' },
-  { href: 'https://aiostreams.org/download', label: 'Download' },
+  {
+    href: 'https://github.com/isyuricunha/AIOStreams/blob/Venaryo/README.md',
+    label: 'About Venaryo',
+  },
+  {
+    href: 'https://aiostreams.org/download',
+    label: 'Upstream client downloads',
+  },
 ];
 
 export function AppPreview() {

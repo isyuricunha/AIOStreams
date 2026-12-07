@@ -36,9 +36,7 @@ export function DraftRestoreBanner() {
   // Only worth naming when renamed away from what this instance serves.
   const name = pendingDraft.addonName?.trim();
   const customName =
-    name && name !== (status?.settings?.addonName || 'AIOStreams')
-      ? name
-      : null;
+    name && name !== (status?.settings?.addonName || 'Venaryo') ? name : null;
 
   const details = [
     `Last edited ${relativeTime(pendingDraft.savedAt)}`,

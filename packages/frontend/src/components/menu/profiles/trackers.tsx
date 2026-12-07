@@ -12,7 +12,7 @@ import type { TrackerExchange, WatchStateTracker } from '@/lib/api';
 import { profileLabel } from '@/lib/audiences';
 import { profilesOf } from '../../../../../core/src/utils/profiles';
 
-const RESOURCE_DOCS_URL = `${DOCS_BASE_URL}/reference/addon-protocol/watch-state`;
+const RESOURCE_DOCS_URL = `${DOCS_BASE_URL}/reference/addon-protocol/watch-state.mdx`;
 
 const NAME_LIST = new Intl.ListFormat('en', { type: 'conjunction' });
 

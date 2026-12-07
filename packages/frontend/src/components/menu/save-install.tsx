@@ -596,8 +596,8 @@ function JellyfinPrimer({
         </p>
         <p className="text-xs text-gray-500">
           In your sort order: up to {limitNumber(maxVersions)} per title in
-          Jellyfin apps, and up to {limitNumber(maxAppVersions)} in the
-          AIOStreams app. Played directly; nothing is transcoded.
+          Jellyfin apps, and up to {limitNumber(maxAppVersions)} in the Venaryo
+          web player. Most sources play directly.
         </p>
       </JellyfinPrimerFact>
     </div>
@@ -678,7 +678,7 @@ export function AppBlock({
             </div>
             <div>
               <h3 className="text-lg font-semibold text-white">
-                AIOStreams app
+                Venaryo web player and compatible AIOStreams apps
               </h3>
               <p className="text-sm text-gray-400">
                 Browse your catalogs and play them in your browser, or in the
@@ -723,7 +723,9 @@ export function AppBlock({
                 className={cn('w-full', disabled && 'sm:col-span-2')}
                 leftIcon={<DownloadIcon className="h-4 w-4" />}
               >
-                {own === 'desktop' ? download.label : 'Download for Android'}
+                {own === 'desktop'
+                  ? download.label + ' (upstream)'
+                  : 'Download for Android (upstream)'}
               </Button>
             )}
           </div>
@@ -2358,7 +2360,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
       );
 
       toast.success(
-        'Password changed successfully. Please reinstall AIOStreams.'
+        'Password changed successfully. Please reinstall the Venaryo addon.'
       );
       setPassword(changePasswordData.newPassword);
       setEncryptedPassword(result.encryptedPassword);
@@ -2940,7 +2942,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
           description={
             <Alert
               intent="warning"
-              description="Changing your password will invalidate ALL existing installations. You will need to re-install AIOStreams after this change."
+              description="Changing your password will invalidate ALL existing installations. You will need to reinstall the Venaryo addon after this change."
             />
           }
         >
@@ -3083,7 +3085,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
           open={chillLinkModal.isOpen}
           onOpenChange={chillLinkModal.toggle}
           title="Install in Chillio"
-          description="Add your AIOStreams addon via the ChillLink protocol"
+          description="Add your Venaryo addon via the ChillLink protocol"
         >
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-2">
@@ -3111,7 +3113,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
           open={seanimeModal.isOpen}
           onOpenChange={seanimeModal.toggle}
           title="Install in Seanime"
-          description="Stream AIOStreams content directly within Seanime"
+          description="Stream your configured sources directly in Seanime"
         >
           <div className="flex flex-col gap-5">
             <div className="flex items-center justify-end gap-2 text-xs">
@@ -3247,7 +3249,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
           open={nabIndexerModal.isOpen}
           onOpenChange={nabIndexerModal.toggle}
           title="Newznab / Torznab Indexer"
-          description="Use AIOStreams as a newznab/torznab indexer in Prowlarr, Sonarr or Radarr"
+          description="Use Venaryo as a newznab/torznab indexer in Prowlarr, Sonarr or Radarr"
         >
           <div className="flex flex-col gap-5">
             <p className="text-xs text-gray-400">
