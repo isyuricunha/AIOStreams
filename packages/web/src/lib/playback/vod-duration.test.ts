@@ -1,3 +1,4 @@
+/* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { declaredVodDurationMs, vodDurationMs } from './vod-duration.js';
@@ -15,6 +16,7 @@ test('finite titles keep declared runtime while progressive HLS reports an open 
 test('missing or invalid durations remain unknown until a genuine finite measurement', () => {
   for (const declared of [
     undefined,
+    null,
     Infinity,
     NaN,
     0,

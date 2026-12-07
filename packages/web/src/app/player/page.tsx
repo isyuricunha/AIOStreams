@@ -174,6 +174,7 @@ interface PlayerProps {
   /** A scoped ready worker, never a native watch-reporting session ID. */
   venaryoPrepared?: AutomaticVenaryoHlsPlayback;
   onVenaryoDeclined?: () => void;
+  attemptedMediatedSourceId?: string;
   onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
   /** A YouTube version's stream. */
   youTube?: string;
@@ -256,6 +257,7 @@ export function PlayerPage({
     | 'mini'
     | 'onQuality'
     | 'onAutomaticTerminalUnplayable'
+    | 'attemptedMediatedSourceId'
   > | null>(null);
   const [restart, setRestart] = React.useState<{ at: number; n: number }>();
   const [instead, setInstead] = React.useState<string>();
@@ -277,13 +279,17 @@ export function PlayerPage({
       (!!playing?.venaryoPrepared && venaryoAutomatic?.viewer === client)
   );
   const prepared = automatic.lease;
-  const ownsAutomatic = React.useRef<VenaryoAutomaticIntent | undefined>(
-    undefined
-  );
+  const ownsAutomatic = React.useRef<
+    { intent: VenaryoAutomaticIntent; sourceId: string } | undefined
+  >(undefined);
   // A confirmed preparation, not a 404/default-off/inconclusive negotiation,
   // establishes that this is the same explicit automatic user action.
   React.useEffect(() => {
-    if (prepared && selectedByUser) ownsAutomatic.current = venaryoAutomatic;
+    if (prepared && selectedByUser && venaryoAutomatic)
+      ownsAutomatic.current = {
+        intent: venaryoAutomatic,
+        sourceId: prepared.sourceId,
+      };
   }, [prepared, selectedByUser, venaryoAutomatic]);
   const queryClient = useQueryClient();
   const infoOptions = usePlaybackInfoOptions();
@@ -311,7 +317,7 @@ export function PlayerPage({
           !here.playing.youTube &&
           !here.playing.source.IsInfiniteStream &&
           here.venaryoAutomatic &&
-          ownsAutomatic.current === here.venaryoAutomatic &&
+          ownsAutomatic.current?.intent === here.venaryoAutomatic &&
           current?.venaryoAutomatic === here.venaryoAutomatic &&
           settings.playback.venaryoAutomatic.read() &&
           settings.player.quality.read() === 0
@@ -511,8 +517,15 @@ export function PlayerPage({
             onCovered={setCovered}
             mini={mini}
             onQuality={changeQuality}
+            attemptedMediatedSourceId={
+              selectedByUser &&
+              ownsAutomatic.current?.intent === venaryoAutomatic
+                ? ownsAutomatic.current?.sourceId
+                : undefined
+            }
             onAutomaticTerminalUnplayable={
-              selectedByUser && ownsAutomatic.current === venaryoAutomatic
+              selectedByUser &&
+              ownsAutomatic.current?.intent === venaryoAutomatic
                 ? onAutomaticTerminalUnplayable
                 : undefined
             }
@@ -992,6 +1005,7 @@ function Player({
   engine,
   venaryoPrepared,
   onVenaryoDeclined,
+  attemptedMediatedSourceId,
   onAutomaticTerminalUnplayable,
   onCovered,
   playlist,
@@ -1042,7 +1056,8 @@ function Player({
       browser[own] = venaryoBrowserPlayback(
         browser[own],
         client,
-        () => video.current
+        () => video.current,
+        attemptedMediatedSourceId
       );
     }
     return [

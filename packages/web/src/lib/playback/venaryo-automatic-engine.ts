@@ -60,6 +60,7 @@ export function playPreparedVenaryo(
               ...file,
               url: lease.url,
               headers: undefined,
+              progressiveVodHls: true,
               source: { ...file.source, Container: 'ts' },
             });
           } else if (started) onNativeRetry(file.startMs);

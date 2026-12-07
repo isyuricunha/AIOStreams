@@ -3,7 +3,7 @@ function observedDurationMs(ms: number | undefined): number | undefined {
 }
 
 /** Jellyfin uses 10,000 100 ns ticks per millisecond. */
-export function declaredVodDurationMs(ticks: number | undefined): number {
+export function declaredVodDurationMs(ticks: number | null | undefined): number {
   return typeof ticks === 'number' && Number.isSafeInteger(ticks) && ticks > 0
     ? ticks / 10_000
     : 0;
@@ -13,7 +13,7 @@ export function declaredVodDurationMs(ticks: number | undefined): number {
 export function vodDurationMs(
   browserDuration: number | undefined,
   lastKnownDuration: number,
-  declaredTicks: number | undefined
+  declaredTicks: number | null | undefined
 ): number {
   return (
     observedDurationMs(browserDuration) ??

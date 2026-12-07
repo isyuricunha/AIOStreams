@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => ({
           },
         ],
       },
+      venaryoAutoMediatedSelectionEnabled: false,
       venaryoSoftwareTranscode: { modes: [] as string[], maxConcurrent: 1 },
     },
     mediaInfo: { ffprobePath: 'ffprobe' },
@@ -29,6 +30,8 @@ const harness = vi.hoisted(() => ({
   authenticate: vi.fn(),
   decode: vi.fn(),
   resolve: vi.fn(),
+  resolveLeading: vi.fn(),
+  prepareRanked: vi.fn(),
   sourceUrl: vi.fn(),
   baselinePlan: vi.fn(),
   audioEligibility: vi.fn(),
@@ -39,6 +42,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
   UserRepository: {},
+  preparePlaybackAttempts: harness.prepareRanked,
   allSourcesOf: vi.fn(),
 }));
 vi.mock('./venaryo-runtime.js', () => ({
@@ -52,11 +56,15 @@ vi.mock('./context.js', () => ({
   venaryoRequestBearer: vi.fn(),
 }));
 vi.mock('./items.js', () => ({ decodeForRequest: harness.decode }));
-vi.mock('./resolve.js', () => ({ resolveVenaryoSource: harness.resolve }));
+vi.mock('./resolve.js', () => ({
+  resolveVenaryoLeadingSource: harness.resolveLeading,
+  resolveVenaryoSource: harness.resolve,
+}));
 vi.mock('./venaryo-native-policy.js', () => ({
   VENARYO_PUBLIC_CREDENTIAL_SCOPE: 'public-direct',
   publicVenaryoSource: harness.sourceUrl,
   venaryoInitialPlan: harness.baselinePlan,
+  venaryoAutomaticRemuxClient: () => true,
   venaryoAudioOnlyRequest: harness.audioEligibility,
   venaryoAudioOnlyPlan: harness.audioPlan,
   venaryoVideoEncodeRequest: harness.videoEligibility,
@@ -64,6 +72,7 @@ vi.mock('./venaryo-native-policy.js', () => ({
 }));
 
 import {
+  advertisesVenaryoAutomaticMediated,
   advertisesVenaryoPlayback,
   closeVenaryoPlayback,
   initializeVenaryoPlayback,
@@ -91,6 +100,7 @@ afterEach(async () => {
   await closeVenaryoPlayback();
   harness.config.bootstrap.venaryoPlayback.enabled = false;
   harness.config.bootstrap.baseUrl = 'https://player.example.test';
+  harness.config.bootstrap.venaryoAutoMediatedSelectionEnabled = false;
   harness.createRuntime.mockReset();
   harness.createHls.mockReset();
   harness.router.mockReset();
@@ -100,6 +110,8 @@ afterEach(async () => {
   harness.authenticate.mockReset();
   harness.decode.mockReset();
   harness.resolve.mockReset();
+  harness.resolveLeading.mockReset();
+  harness.prepareRanked.mockReset();
   harness.sourceUrl.mockReset();
   harness.baselinePlan.mockReset();
   harness.audioEligibility.mockReset();
@@ -377,4 +389,66 @@ describe('video conversion honors exact resulting mode', () => {
     await running.promise;
     expect(() => video.start(signal, 121)).not.toThrow();
   });
+});
+
+it('declines an unnamed episode without resolving or opening it, but still prepares a named episode', async () => {
+  harness.config.bootstrap.venaryoPlayback.enabled = true;
+  harness.config.bootstrap.venaryoAutoMediatedSelectionEnabled = true;
+  const lease = { observe: vi.fn(async () => ({})), start: vi.fn() };
+  const inspectSource = vi.fn();
+  const openSource = vi.fn(async () => lease);
+  harness.createRuntime.mockReturnValue({
+    close: harness.closeRuntime,
+    inspectSource,
+    openSource,
+  });
+  harness.createHls.mockReturnValue({
+    router: harness.router,
+    close: harness.close,
+  });
+  const descriptor = {
+    k: 'episode',
+    t: 'series',
+    i: 'tt0000001',
+    v: 'tt0000001:1:1',
+    s: 1,
+    e: 1,
+  };
+  harness.decode.mockResolvedValue({ kind: 'descriptor', descriptor });
+  harness.resolve.mockResolvedValue({ msid: target.sourceId });
+  harness.sourceUrl.mockReturnValue('https://media.example.test/fixture.mkv');
+  harness.baselinePlan.mockReturnValue({ ...snd, mode: 'remux' });
+  initializeVenaryoPlayback();
+  expect(advertisesVenaryoAutomaticMediated(request())).toBe(true);
+  const armed = harness.createHls.mock.calls[0][0];
+  const signal = new AbortController().signal;
+  const proof = {
+    owner: { uuid: 'fixture-config', profile: { id: 'viewer' } },
+    snapshot: { userId: 'fixture-profile' },
+    revision: 'fixture-revision',
+  };
+  await expect(
+    armed.prepareAutomatic(
+      proof,
+      { itemId: target.itemId, deviceProfile: {} },
+      signal
+    )
+  ).resolves.toBeUndefined();
+  expect(harness.resolveLeading).not.toHaveBeenCalled();
+  expect(harness.prepareRanked).not.toHaveBeenCalled();
+  expect(inspectSource).not.toHaveBeenCalled();
+  expect(openSource).not.toHaveBeenCalled();
+  await expect(
+    armed.prepareExactSource(proof, { target, deviceProfile: {} }, signal)
+  ).resolves.toMatchObject({ target, container: 'mpegts' });
+  expect(harness.resolve).toHaveBeenCalledExactlyOnceWith(
+    proof.snapshot,
+    descriptor,
+    target.itemId,
+    target.sourceId,
+    signal
+  );
+  expect(inspectSource).not.toHaveBeenCalled();
+  expect(openSource).toHaveBeenCalledOnce();
+  expect(lease.start).not.toHaveBeenCalled();
 });

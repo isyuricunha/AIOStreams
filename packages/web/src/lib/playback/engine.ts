@@ -37,6 +37,8 @@ export interface EngineTrack extends Track {
 export interface EngineFile {
   url: string;
   headers?: Record<string, string>;
+  /** An authorized, first-party, append-only HLS package for a finite title. */
+  progressiveVodHls?: true;
   startMs: number;
   /** Opens without playing. */
   paused?: boolean;

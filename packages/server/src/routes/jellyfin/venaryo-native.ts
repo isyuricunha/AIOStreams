@@ -236,8 +236,7 @@ export function initializeVenaryoPlayback(): void {
               );
               if (
                 decoded?.kind !== 'descriptor' ||
-                (decoded.descriptor.k !== 'movie' &&
-                  decoded.descriptor.k !== 'episode')
+                decoded.descriptor.k !== 'movie'
               )
                 return [];
               resolveSignal.throwIfAborted();

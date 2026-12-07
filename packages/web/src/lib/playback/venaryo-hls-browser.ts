@@ -6,7 +6,6 @@ import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
 
 /* eslint-disable lingui/no-unlocalized-strings -- codec and stream type identifiers */
-const HLS = 'application/vnd.apple.mpegurl';
 const H264_AAC = 'video/mp4; codecs="avc1.640029,mp4a.40.2"';
 
 function eligible(file: EngineFile): boolean {
@@ -20,8 +19,7 @@ function eligible(file: EngineFile): boolean {
   );
 }
 
-async function canLoadHls(video: HTMLVideoElement): Promise<boolean> {
-  if (video.canPlayType(HLS) && video.canPlayType(H264_AAC)) return true;
+async function canLoadGrowingVod(): Promise<boolean> {
   if (
     typeof MediaSource === 'undefined' ||
     !MediaSource.isTypeSupported(H264_AAC)
@@ -36,16 +34,18 @@ async function canLoadHls(video: HTMLVideoElement): Promise<boolean> {
 export function venaryoBrowserPlayback(
   browser: EngineFactory,
   client: JellyfinClient,
-  video: () => HTMLVideoElement | null
+  video: () => HTMLVideoElement | null,
+  attemptedMediatedSourceId?: string
 ): EngineFactory {
   return venaryoHlsFallback(browser, async (file, signal, onLeaseFailure) => {
     const el = video();
     if (
       !el ||
       !eligible(file) ||
+      file.source.Id === attemptedMediatedSourceId ||
       file.source.IsInfiniteStream ||
       file.source.RequiresOpening ||
-      !(await canLoadHls(el)) ||
+      !(await canLoadGrowingVod()) ||
       signal.aborted
     ) {
       return undefined;
@@ -75,7 +75,7 @@ export async function prepareVenaryoBrowserAutomatically(
   if (
     signal.aborted ||
     playsWithWebGpu() ||
-    !(await canLoadHls(document.createElement('video'))) ||
+    !(await canLoadGrowingVod()) ||
     signal.aborted
   )
     return undefined;

@@ -28,6 +28,11 @@ import type {
 } from './engine';
 import { ownTrackLabel } from './controller';
 import {
+  browserMediaRoute,
+  browserVideoTimeline,
+  type HlsRenderConfig,
+} from './video-hls-policy';
+import {
   canFullscreen,
   isFullscreen,
   onFullscreenChange,
@@ -43,34 +48,42 @@ import {
 /** A cue would show `{\an8}`-style tags as text. */
 const cueText = (text: string) => text.replace(/\{\\[^}]*\}/g, '');
 
-/** HLS through a script, for a browser with no player for it, until the next file. */
+/** HLS through the browser’s Media Source renderer, until the next file. */
 async function openHls(
   el: HTMLVideoElement,
   file: EngineFile,
+  config: HlsRenderConfig,
   current: () => boolean,
-  failed: (error: string) => void
+  failed: (error: string) => void,
+  observePlaylist: (live: boolean, durationSeconds: number) => void
 ): Promise<{ destroy(): void } | null> {
-  const { default: Hls } = await import('hls.js/light');
+  const Hls = await import('hls.js/light').then(
+    ({ default: renderer }) => renderer,
+    () => undefined
+  );
   if (!current()) return null;
-  if (!Hls.isSupported()) {
+  if (!Hls?.isSupported()) {
     failed(browserCannot());
     return null;
   }
-  const hls = new Hls({
-    startPosition: file.source.IsInfiniteStream ? -1 : file.startMs / 1000,
-  });
+  const hls = new Hls(config);
   hls.on(Hls.Events.ERROR, (_, data) => {
-    if (data.fatal)
-      failed(
-        t({
-          comment: 'Follows "Playback failed:"',
-          message: 'the stream stopped loading',
-        })
-      );
+    if (current() && data.fatal) failed(streamStopped());
   });
-  hls.loadSource(file.url);
-  hls.attachMedia(el);
-  return hls;
+  if (config.liveDurationInfinity) {
+    hls.on(Hls.Events.LEVEL_LOADED, (_, { details }) => {
+      if (current()) observePlaylist(details.live, details.totalduration);
+    });
+  }
+  try {
+    hls.loadSource(file.url);
+    hls.attachMedia(el);
+    return hls;
+  } catch {
+    hls.destroy();
+    if (current()) failed(browserCannot());
+    return null;
+  }
 }
 
 /** Null before the video says. */
@@ -87,6 +100,12 @@ const browserCannot = () =>
     comment: 'Follows "Playback failed:"',
     message:
       'this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app.',
+  });
+
+const streamStopped = () =>
+  t({
+    comment: 'Follows "Playback failed:"',
+    message: 'the stream stopped loading',
   });
 
 const HLS = 'application/vnd.apple.mpegurl';
@@ -373,14 +392,19 @@ export function videoEngine(
             endMs: ranges.end(i) * 1000,
           }));
         };
+        const timeline = browserVideoTimeline(next);
+        const reportDuration = () =>
+          set({ durationMs: timeline.durationMs(el.duration) });
         const handlers: Record<string, () => void> = {
           loadedmetadata: () => {
-            if (next.startMs) el.currentTime = next.startMs / 1000;
-            set({ durationMs: el.duration * 1000 || 0 });
+            // Growing HLS delegates the initial position to hls.js before it loads a segment.
+            if (!next.progressiveVodHls && next.startMs)
+              el.currentTime = next.startMs / 1000;
+            reportDuration();
             listTracks();
             loaded();
           },
-          durationchange: () => set({ durationMs: el.duration * 1000 || 0 }),
+          durationchange: reportDuration,
           playing: () => {
             embedded?.setPlaying(true);
             set({ started: true, paused: false, waiting: false });
@@ -400,7 +424,12 @@ export function videoEngine(
           progress: () => emit({ type: 'position', buffered: buffered() }),
           volumechange: () => set({ volume: el.volume, muted: el.muted }),
           ratechange: () => set({ rate: el.playbackRate }),
-          ended: () => emit({ type: 'ended' }),
+          ended: () =>
+            emit(
+              timeline.acceptsEnd()
+                ? { type: 'ended' }
+                : { type: 'failed', error: streamStopped() }
+            ),
           error: () => {
             // A file the browser can't read may still play as the server converts it.
             if (
@@ -439,19 +468,30 @@ export function videoEngine(
         onFullscreen();
         el.autoplay = !next.paused;
         if (next.paused) set({ paused: true });
-        if (linkType(next.url) === HLS && !el.canPlayType(HLS))
+        const playlist = linkType(next.url) === HLS;
+        const route = browserMediaRoute(next, {
+          playlist,
+          nativeHls: playlist && !!el.canPlayType(HLS),
+        });
+        if (route.kind === 'unavailable') {
+          emit({ type: 'failed', error: browserCannot(), unsupported: true });
+        } else if (route.kind === 'hls.js') {
           void openHls(
             el,
             next,
+            route.config,
             () => file === next,
-            // One that never loaded, as from a site without CORS, is the link's fault.
             (error) =>
-              emit({ type: 'failed', error, unsupported: !el.readyState })
+              emit({ type: 'failed', error, unsupported: !el.readyState }),
+            (live, durationSeconds) => {
+              timeline.observePlaylist(live, durationSeconds);
+              reportDuration();
+            }
           ).then((opened) => {
             if (file === next) hls = opened;
             else opened?.destroy();
           });
-        else el.src = next.url;
+        } else el.src = next.url;
       },
       // Browsers keep a closed player in their media controls until its video drops the stream.
       close() {

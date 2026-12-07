@@ -262,7 +262,7 @@ export async function resolveVenaryoSource(
  */
 export async function resolveVenaryoLeadingSource(
   ctx: JellyfinRequestContext,
-  descriptor: ContentDescriptor,
+  descriptor: Extract<ContentDescriptor, { k: 'movie' }>,
   itemId: string,
   signal: AbortSignal
 ): Promise<MediaSourceRecord | undefined> {

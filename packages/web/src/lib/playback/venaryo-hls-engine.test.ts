@@ -120,6 +120,7 @@ test('uses exactly the same item and saved position, and does not forward provid
       source: { ...file.source, Container: 'ts' },
       url: h.converted.url,
       headers: undefined,
+      progressiveVodHls: true,
       paused: true,
       startMs: 7_000,
       subtitleDelayMs: 500,

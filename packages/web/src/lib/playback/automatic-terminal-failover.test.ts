@@ -1,3 +1,4 @@
+/* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';

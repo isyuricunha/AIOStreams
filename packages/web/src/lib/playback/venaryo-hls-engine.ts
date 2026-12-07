@@ -80,6 +80,7 @@ export function venaryoHlsFallback(
         ...attempt.file,
         url: playback.url,
         headers: undefined,
+        progressiveVodHls: true,
         source: { ...attempt.file.source, Container: 'ts' },
       });
     }

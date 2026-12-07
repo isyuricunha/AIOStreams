@@ -120,6 +120,7 @@ test('skips StrictMode style cancelled mount; actual playback adopts one credent
       url: h.lease.url,
       source: { ...file.source, Container: 'ts' },
       headers: undefined,
+      progressiveVodHls: true,
     },
   ]);
   h.player.close();
