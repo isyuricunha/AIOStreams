@@ -18,11 +18,23 @@ interface PlaybackProof<Snapshot> {
   readonly snapshot: Snapshot;
 }
 
-interface PlayRequest {
+export interface VenaryoNamedPlayRequest {
   readonly target: Target;
   readonly deviceProfile: object;
   readonly audioStreamIndex?: number;
 }
+
+export interface VenaryoAutomaticPlayRequest {
+  readonly itemId: string;
+  readonly deviceProfile: object;
+}
+
+type PlayRequest =
+  | { readonly kind: 'named'; readonly request: VenaryoNamedPlayRequest }
+  | {
+      readonly kind: 'automatic';
+      readonly request: VenaryoAutomaticPlayRequest;
+    };
 
 interface Artifact {
   open(name: string): Promise<{ stream: Readable; size: number } | undefined>;
@@ -38,10 +50,38 @@ interface HlsJob {
   release(): Promise<void>;
 }
 
-interface PreparedSource {
+export interface VenaryoAutomaticMediaSource {
+  readonly Id: string;
+  readonly Type: 'Default';
+  readonly Container: 'ts';
+  readonly RunTimeTicks: number;
+  readonly MediaStreams: readonly (
+    | {
+        readonly Type: 'Video';
+        readonly Index: number;
+        readonly Codec: 'h264';
+        readonly Width: number;
+        readonly Height: number;
+      }
+    | {
+        readonly Type: 'Audio';
+        readonly Index: number;
+        readonly Codec: 'aac';
+        readonly Channels: number;
+      }
+  )[];
+  readonly DefaultAudioStreamIndex?: number;
+  readonly DefaultSubtitleStreamIndex: -1;
+  readonly aiostreams: { readonly id: string };
+}
+
+export interface VenaryoPreparedSource {
   readonly target: Target;
   readonly container: 'mpegts';
+  readonly automaticMediaSource?: VenaryoAutomaticMediaSource;
   start(signal: AbortSignal, expiresAt: number): Promise<HlsJob> | HlsJob;
+  /** Only needed when preparation opened scoped resources beyond the job itself. */
+  release?(): Promise<void>;
 }
 
 interface Options<Snapshot> {
@@ -56,16 +96,21 @@ interface Options<Snapshot> {
   /** Resolves only this exact selected source under proof.snapshot. Must not launch a job. */
   prepareExactSource(
     proof: PlaybackProof<Snapshot>,
-    play: PlayRequest,
+    play: VenaryoNamedPlayRequest,
     signal: AbortSignal
-  ): Promise<PreparedSource | undefined>;
+  ): Promise<VenaryoPreparedSource | undefined>;
+  prepareAutomatic?(
+    proof: PlaybackProof<Snapshot>,
+    play: VenaryoAutomaticPlayRequest,
+    signal: AbortSignal
+  ): Promise<VenaryoPreparedSource | undefined>;
   isCurrent(entitlement: VenaryoWebEntitlement): Promise<boolean>;
 }
 
 interface Entry {
   readonly resource: Resource;
   readonly retireGrant: () => boolean;
-  readonly prepared: PreparedSource;
+  readonly prepared: VenaryoPreparedSource;
   readonly mountPath: string;
   readonly revision: string;
   readonly controller: AbortController;
@@ -90,6 +135,7 @@ const FIRST_PARTY_MOUNT =
 const PREPARE_FIELDS = new Set([
   'IsPlayback',
   'VenaryoWebHls',
+  'VenaryoAutomaticMediated',
   'MediaSourceId',
   'DeviceProfile',
   'AudioStreamIndex',
@@ -116,22 +162,40 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
     Object.keys(body).some((field) => !PREPARE_FIELDS.has(field)) ||
     body.IsPlayback !== true ||
     body.VenaryoWebHls !== true ||
-    typeof body.MediaSourceId !== 'string' ||
-    !ID.test(body.MediaSourceId) ||
-    body.MediaSourceId === itemId ||
     !body.DeviceProfile ||
     typeof body.DeviceProfile !== 'object' ||
     Array.isArray(body.DeviceProfile) ||
-    body.SubtitleStreamIndex !== -1 ||
+    body.SubtitleStreamIndex !== -1
+  )
+    return undefined;
+  if (Object.hasOwn(body, 'VenaryoAutomaticMediated')) {
+    if (
+      body.VenaryoAutomaticMediated !== true ||
+      Object.hasOwn(body, 'MediaSourceId') ||
+      Object.hasOwn(body, 'AudioStreamIndex')
+    )
+      return undefined;
+    return {
+      kind: 'automatic',
+      request: { itemId, deviceProfile: body.DeviceProfile },
+    };
+  }
+  if (
+    typeof body.MediaSourceId !== 'string' ||
+    !ID.test(body.MediaSourceId) ||
+    body.MediaSourceId === itemId ||
     (body.AudioStreamIndex !== undefined &&
       (!Number.isSafeInteger(body.AudioStreamIndex) ||
         body.AudioStreamIndex < 0))
   )
     return undefined;
   return {
-    target: { itemId, sourceId: body.MediaSourceId },
-    deviceProfile: body.DeviceProfile,
-    audioStreamIndex: body.AudioStreamIndex,
+    kind: 'named',
+    request: {
+      target: { itemId, sourceId: body.MediaSourceId },
+      deviceProfile: body.DeviceProfile,
+      audioStreamIndex: body.AudioStreamIndex,
+    },
   };
 }
 
@@ -251,6 +315,14 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     }
   }
 
+  async function releasePrepared(prepared?: VenaryoPreparedSource) {
+    try {
+      await prepared?.release?.();
+    } catch {
+      incompleteCleanup = true;
+    }
+  }
+
   async function remove(entry: Entry): Promise<void> {
     if (entries.get(entry.resource.playSessionId) !== entry) return;
     entries.delete(entry.resource.playSessionId);
@@ -260,11 +332,15 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     retirements.add(settled.promise);
     try {
       entry.controller.abort();
-      if (entry.job)
-        await entry.job.then(
+      const released = await Promise.allSettled([
+        releasePrepared(entry.prepared),
+        entry.job?.then(
           (job) => job.release(),
           () => undefined
-        );
+        ),
+      ]);
+      if (released.some(({ status }) => status === 'rejected'))
+        incompleteCleanup = true;
     } catch {
       incompleteCleanup = true;
     } finally {
@@ -278,7 +354,11 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
   router.post(preparePath, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const play = firstParty(req, true) && readPlayRequest(req);
-    if (!play || !sentAuthorization(req)) {
+    if (
+      !play ||
+      (play.kind === 'automatic' && !options.prepareAutomatic) ||
+      !sentAuthorization(req)
+    ) {
       res.status(404).end();
       return;
     }
@@ -298,6 +378,7 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     const settled = Promise.withResolvers<void>();
     prepares.set(controller, { viewer, settled: settled.promise });
     let retained: Entry | undefined;
+    let prepared: VenaryoPreparedSource | undefined;
     try {
       const verified = await proof(req);
       if (
@@ -309,16 +390,30 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         res.status(404).end();
         return;
       }
-      const prepared = await options.prepareExactSource(
-        verified,
-        play,
-        controller.signal
-      );
+      prepared =
+        play.kind === 'named'
+          ? await options.prepareExactSource(
+              verified,
+              play.request,
+              controller.signal
+            )
+          : await options.prepareAutomatic?.(
+              verified,
+              play.request,
+              controller.signal
+            );
       if (
         !prepared ||
         prepared.container !== 'mpegts' ||
-        prepared.target.itemId !== play.target.itemId ||
-        prepared.target.sourceId !== play.target.sourceId ||
+        (play.kind === 'named'
+          ? prepared.target.itemId !== play.request.target.itemId ||
+            prepared.target.sourceId !== play.request.target.sourceId
+          : prepared.target.itemId !== play.request.itemId ||
+            !ID.test(prepared.target.sourceId) ||
+            prepared.target.sourceId === play.request.itemId ||
+            prepared.automaticMediaSource?.Id !== prepared.target.sourceId ||
+            prepared.automaticMediaSource.aiostreams.id !==
+              prepared.target.sourceId) ||
         closed ||
         controller.signal.aborted
       ) {
@@ -339,7 +434,7 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       }
       const resource = sessions.issue(
         verified.owner,
-        play.target,
+        prepared.target,
         verified.revision
       );
       if (!resource) {
@@ -381,13 +476,20 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.append('Set-Cookie', web.setCookie).json({
         TranscodingUrl: resource.manifestPath,
         PlaySessionId: resource.playSessionId,
+        ...(play.kind === 'automatic' && {
+          MediaSourceId: resource.sourceId,
+          MediaSource: prepared.automaticMediaSource,
+        }),
       });
     } catch {
       if (retained) await remove(retained);
       if (!res.headersSent) res.status(503).end();
       else res.destroy();
     } finally {
-      if (!retained) controller.abort();
+      if (!retained) {
+        controller.abort();
+        await releasePrepared(prepared);
+      }
       prepares.delete(controller);
       settled.resolve();
     }

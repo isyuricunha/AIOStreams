@@ -30,6 +30,7 @@ vi.mock('@aiostreams/core', async () => {
 import {
   publicVenaryoSource,
   venaryoAudioOnlyPlan,
+  venaryoAutomaticRemuxClient,
   venaryoAudioOnlyRequest,
   venaryoVideoEncodePlan,
   venaryoVideoEncodeRequest,
@@ -500,5 +501,18 @@ describe('exact MPEG-2 native software video eligibility', () => {
       expect(
         venaryoVideoEncodePlan('video-only', request, { ...converted, plan })
       ).toBeUndefined();
+  });
+});
+
+describe('automatic remux profile eligibility before touching the add-on', () => {
+  it('does not acquire source data for universal Direct Play, missing HLS or unresolved limits', () => {
+    expect(venaryoAutomaticRemuxClient(device)).toBe(true);
+    for (const profile of [
+      { ...device, DirectPlayProfiles: [{ Type: 'Video' }] },
+      { ...device, DirectPlayProfiles: undefined },
+      { ...device, TranscodingProfiles: [] },
+      { ...device, MaxStreamingBitrate: 6_000_000 },
+    ])
+      expect(venaryoAutomaticRemuxClient(profile)).toBe(false);
   });
 });

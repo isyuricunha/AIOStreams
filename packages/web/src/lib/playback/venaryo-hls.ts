@@ -1,3 +1,5 @@
+import type { SourceInfo, MediaStream } from '@/lib/jellyfin/types';
+
 interface Connection {
   readonly base: string;
   readonly token: string | null;
@@ -17,21 +19,29 @@ interface ChosenSource {
   };
 }
 
-export interface VenaryoHlsRequest {
+interface PreparationOptions {
   readonly client: Connection;
   readonly pageUrl: string;
   /** True only for opted-in playback through the first-party browser engine. */
   readonly enabled: boolean;
+  readonly itemId: string;
+  readonly deviceProfile: object;
+  readonly signal?: AbortSignal;
+}
+export interface VenaryoHlsRequest extends PreparationOptions {
   /** VenaryoWebHls from authenticated System/Info, not the public server info. */
   readonly capability?: unknown;
-  readonly itemId: string;
   readonly source: ChosenSource;
-  readonly deviceProfile: object;
   readonly audioStreamIndex?: number;
-  /** Abort on source changes, player teardown or identity changes. */
-  readonly signal?: AbortSignal;
   /** Let the existing player handle fallback; no new source is chosen here. */
   readonly onLeaseFailure: () => void;
+}
+export interface AutomaticVenaryoHlsPlayback extends VenaryoHlsPlayback {
+  readonly sourceId: string;
+  readonly source: SourceInfo;
+  readonly lost: AbortSignal;
+  /** A short-lived grant is used by exactly one engine load. */
+  claim(): boolean;
 }
 
 export interface VenaryoHlsPlayback {
@@ -175,16 +185,11 @@ export async function openVenaryoHls(
   options: VenaryoHlsRequest,
   transport: BrowserTransport = defaultTransport()
 ): Promise<VenaryoHlsPlayback | undefined> {
-  const { client, source, itemId, deviceProfile, audioStreamIndex, signal } =
-    options;
+  const { source, itemId, audioStreamIndex } = options;
+  if ('capability' in options && options.capability !== true) return undefined;
   const sourceId = source.Id;
   const extension = source.aiostreams;
   if (
-    options.enabled !== true ||
-    ('capability' in options && options.capability !== true) ||
-    signal?.aborted ||
-    !client.token ||
-    !ID.test(itemId) ||
     typeof sourceId !== 'string' ||
     !ID.test(sourceId) ||
     sourceId === itemId ||
@@ -195,14 +200,175 @@ export async function openVenaryoHls(
     extension.ytId ||
     extension.torrent ||
     extension.usenet ||
-    !deviceProfile ||
-    typeof deviceProfile !== 'object' ||
-    Array.isArray(deviceProfile) ||
     (audioStreamIndex !== undefined &&
       (!Number.isSafeInteger(audioStreamIndex) || audioStreamIndex < 0))
-  ) {
+  )
+    return undefined;
+  const opened = await prepareVenaryoHls(
+    options,
+    { sourceId, audioStreamIndex, capability: options.capability },
+    transport,
+    options.onLeaseFailure
+  );
+  return opened && { url: opened.url, close: opened.close };
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+function index(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+function preparedSource(
+  value: unknown,
+  sourceId: string
+): SourceInfo | undefined {
+  const source = object(value);
+  if (
+    !source ||
+    source.Id !== sourceId ||
+    object(source.aiostreams)?.id !== sourceId ||
+    source.Type !== 'Default' ||
+    source.Container !== 'ts' ||
+    !index(source.RunTimeTicks) ||
+    source.RunTimeTicks === 0 ||
+    source.DefaultSubtitleStreamIndex !== -1 ||
+    !Array.isArray(source.MediaStreams) ||
+    source.MediaStreams.length < 1 ||
+    source.MediaStreams.length > 2
+  )
+    return undefined;
+
+  const streams: MediaStream[] = [];
+  for (const entry of source.MediaStreams) {
+    const track = object(entry);
+    if (
+      !track ||
+      !index(track.Index) ||
+      streams.some((seen) => seen.Index === track.Index)
+    )
+      return undefined;
+    if (
+      track.Type === 'Video' &&
+      track.Codec === 'h264' &&
+      index(track.Width) &&
+      track.Width > 0 &&
+      track.Width <= 1920 &&
+      index(track.Height) &&
+      track.Height > 0 &&
+      track.Height <= 1080
+    ) {
+      streams.push({
+        Type: 'Video',
+        Codec: 'h264',
+        Index: track.Index,
+        Width: track.Width,
+        Height: track.Height,
+      });
+    } else if (
+      track.Type === 'Audio' &&
+      track.Codec === 'aac' &&
+      (track.Channels === 1 || track.Channels === 2) &&
+      track.Index === source.DefaultAudioStreamIndex
+    ) {
+      streams.push({
+        Type: 'Audio',
+        Codec: 'aac',
+        Index: track.Index,
+        Channels: track.Channels,
+      });
+    } else return undefined;
+  }
+  if (
+    streams.filter((track) => track.Type === 'Video').length !== 1 ||
+    (!streams.some((track) => track.Type === 'Audio') &&
+      source.DefaultAudioStreamIndex !== undefined)
+  )
+    return undefined;
+
+  // Do not spread wire DTOs: control paths and bare media credentials are never
+  // allowed to become player URLs, stream headers, or subtitle destinations.
+  return {
+    Id: sourceId,
+    Type: 'Default',
+    Container: 'ts',
+    RunTimeTicks: source.RunTimeTicks,
+    DefaultAudioStreamIndex: streams.find((track) => track.Type === 'Audio')
+      ?.Index,
+    DefaultSubtitleStreamIndex: -1,
+    MediaStreams: streams,
+    aiostreams: {
+      id: sourceId,
+      type: 'http',
+      name: '',
+      description: '',
+      addon: '',
+      visualTags: [],
+      audioTags: [],
+      audioChannels: [],
+      languages: [],
+    },
+  };
+}
+
+/** One authenticated Prepare, not an availability API or an independent media request. */
+export async function openAutomaticVenaryoHls(
+  options: PreparationOptions,
+  transport: BrowserTransport = defaultTransport()
+): Promise<AutomaticVenaryoHlsPlayback | undefined> {
+  const lost = new AbortController();
+  const opened = await prepareVenaryoHls(options, undefined, transport, () =>
+    lost.abort()
+  );
+  if (!opened) return undefined;
+  const source = preparedSource(opened.descriptor, opened.sourceId);
+  if (!source) {
+    void opened.close();
     return undefined;
   }
+  let claimed = false;
+  return {
+    url: opened.url,
+    sourceId: opened.sourceId,
+    source,
+    lost: lost.signal,
+    claim() {
+      if (claimed || lost.signal.aborted || options.signal?.aborted)
+        return false;
+      claimed = true;
+      return true;
+    },
+    close() {
+      claimed = true;
+      return opened.close();
+    },
+  };
+}
+
+async function prepareVenaryoHls(
+  options: PreparationOptions,
+  named:
+    | { sourceId: string; audioStreamIndex?: number; capability?: unknown }
+    | undefined,
+  transport: BrowserTransport,
+  onLeaseFailure: () => void
+): Promise<
+  (VenaryoHlsPlayback & { sourceId: string; descriptor?: unknown }) | undefined
+> {
+  const { client, itemId, deviceProfile, signal } = options;
+  if (
+    options.enabled !== true ||
+    (named?.capability !== undefined && named.capability !== true) ||
+    signal?.aborted ||
+    !client.token ||
+    !ID.test(itemId) ||
+    !deviceProfile ||
+    typeof deviceProfile !== 'object' ||
+    Array.isArray(deviceProfile)
+  )
+    return undefined;
   const base = firstPartyBase(client.base, options.pageUrl);
   if (!base) return undefined;
 
@@ -215,7 +381,8 @@ export async function openVenaryoHls(
     signal?.removeEventListener('abort', abort);
     transport.page?.removeEventListener('pagehide', abort);
   }
-  if (!('capability' in options)) {
+  if (named?.capability !== true) {
+    const capability = named ? 'VenaryoWebHls' : 'VenaryoAutomaticMediated';
     const supported = await request(
       'GET',
       `${base}/System/Info`,
@@ -226,8 +393,7 @@ export async function openVenaryoHls(
         return (
           !!body &&
           typeof body === 'object' &&
-          'VenaryoWebHls' in body &&
-          body.VenaryoWebHls === true
+          (body as Record<string, unknown>)[capability] === true
         );
       },
       lifetime.signal
@@ -246,16 +412,32 @@ export async function openVenaryoHls(
     {
       IsPlayback: true,
       VenaryoWebHls: true,
-      MediaSourceId: sourceId,
       DeviceProfile: deviceProfile,
       SubtitleStreamIndex: -1,
-      ...(audioStreamIndex !== undefined && {
-        AudioStreamIndex: audioStreamIndex,
-      }),
+      ...(named
+        ? {
+            MediaSourceId: named.sourceId,
+            ...(named.audioStreamIndex !== undefined && {
+              AudioStreamIndex: named.audioStreamIndex,
+            }),
+          }
+        : { VenaryoAutomaticMediated: true }),
     }
   );
-  const session = exactSessionPath(body, itemId, sourceId);
-  if (!session || (base + session).includes(client.token)) {
+  const receivedId =
+    body && typeof body === 'object' && 'MediaSourceId' in body
+      ? body.MediaSourceId
+      : undefined;
+  const sourceId = named ? named.sourceId : receivedId;
+  const session =
+    typeof sourceId === 'string' && ID.test(sourceId) && sourceId !== itemId
+      ? exactSessionPath(body, itemId, sourceId)
+      : undefined;
+  if (
+    !session ||
+    typeof sourceId !== 'string' ||
+    (base + session).includes(client.token)
+  ) {
     forgetLifetime();
     return undefined;
   }
@@ -295,10 +477,15 @@ export async function openVenaryoHls(
     if (success) schedule();
     else {
       void close();
-      options.onLeaseFailure();
+      onLeaseFailure();
     }
   }
   lifetime.signal.addEventListener('abort', close, { once: true });
   schedule();
-  return { url: sessionUrl + '/index.m3u8', close };
+  return {
+    url: sessionUrl + '/index.m3u8',
+    sourceId,
+    close,
+    ...(!named && { descriptor: object(body)?.MediaSource }),
+  };
 }

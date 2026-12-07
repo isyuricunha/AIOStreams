@@ -1,7 +1,8 @@
 import type { JellyfinClient } from '@/lib/jellyfin/client';
 import type { EngineFactory, EngineFile } from './engine';
 import { deviceProfile } from './device-profile';
-import { openVenaryoHls } from './venaryo-hls';
+import { openAutomaticVenaryoHls, openVenaryoHls } from './venaryo-hls';
+import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
 
 /* eslint-disable lingui/no-unlocalized-strings -- codec and stream type identifiers */
@@ -63,5 +64,28 @@ export function venaryoBrowserPlayback(
       signal,
       onLeaseFailure,
     });
+  });
+}
+
+export async function prepareVenaryoBrowserAutomatically(
+  client: JellyfinClient,
+  itemId: string,
+  signal: AbortSignal
+) {
+  if (
+    signal.aborted ||
+    playsWithWebGpu() ||
+    !(await canLoadHls(document.createElement('video'))) ||
+    signal.aborted
+  )
+    return undefined;
+  return openAutomaticVenaryoHls({
+    client,
+    pageUrl: window.location.href,
+    enabled: true,
+    itemId,
+    // Report real direct support; opting in doesn't assert a direct failure.
+    deviceProfile: deviceProfile(),
+    signal,
   });
 }

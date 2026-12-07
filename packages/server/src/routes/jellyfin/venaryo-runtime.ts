@@ -44,6 +44,11 @@ export interface VenaryoRuntime {
     source: HealthSource,
     signal?: AbortSignal
   ): Promise<VenaryoOpenSource>;
+  /** Managed opt-in only: reuse the single inspected opening, never re-open it. */
+  inspectSource(
+    source: HealthSource,
+    signal?: AbortSignal
+  ): Promise<VenaryoOpenSource | undefined>;
   close(): Promise<void>;
 }
 
@@ -170,6 +175,104 @@ export function createVenaryoRuntime(
       : lifetime.signal;
   }
 
+  function sourceLease(
+    input: ProgressiveHttpReader,
+    sourceSignal: AbortSignal
+  ): VenaryoOpenSource {
+    if (
+      !Number.isSafeInteger(input.size) ||
+      input.size < 1 ||
+      input.size > maxSourceBytes
+    )
+      throw new VenaryoRuntimeError('unsupported-source');
+    function assertLeaseOpen(next?: AbortSignal) {
+      assertOpen(next);
+      if (sourceSignal.aborted) throw new VenaryoRuntimeError('cancelled');
+    }
+    function leaseSignal(next?: AbortSignal) {
+      return next ? AbortSignal.any([sourceSignal, next]) : sourceSignal;
+    }
+    // The transport keeps its final URL and representation validator private.
+    // The worker gets only the bounded range abstraction, never source metadata.
+    const reader: ProgressiveHttpReader = Object.freeze({
+      size: input.size,
+      async open(start: number, end: number, rangeSignal: AbortSignal) {
+        assertLeaseOpen(rangeSignal);
+        return input.open(start, end, leaseSignal(rangeSignal));
+      },
+    });
+    let started = false;
+    let observation: ExactSourceObservation | undefined;
+    let observing = false;
+    return {
+      async softwareCandidate(request, plannerSignal) {
+        assertLeaseOpen(plannerSignal);
+        if (started) throw new VenaryoRuntimeError('source-in-use');
+        if (!observation) throw new VenaryoRuntimeError('unobserved-source');
+        const candidate = await software.candidate(
+          observation,
+          request,
+          leaseSignal(plannerSignal)
+        );
+        assertLeaseOpen(plannerSignal);
+        if (started) return undefined;
+        return candidate;
+      },
+      async observe(probeSignal) {
+        assertLeaseOpen(probeSignal);
+        if (started || observing)
+          throw new VenaryoRuntimeError('source-in-use');
+        if (observation) return observation;
+        const task = exactProber().probe(reader, leaseSignal(probeSignal));
+        observing = true;
+        probes.add(task);
+        try {
+          const observed = await task;
+          assertLeaseOpen(probeSignal);
+          observation = observed;
+          return observed;
+        } finally {
+          observing = false;
+          probes.delete(task);
+        }
+      },
+      start(plan, jobSignal, lease) {
+        assertLeaseOpen(jobSignal);
+        if (started) throw new VenaryoRuntimeError('source-in-use');
+        if (!observation) throw new VenaryoRuntimeError('unobserved-source');
+        const { format, durationSeconds, tracks } = observation;
+        let videoEncodeSource:
+          ExactSourceObservation['tracks'][number] | undefined;
+        if (plan.video.action === 'encode') {
+          // Only the selected video on this same exact reader is evidence.
+          // Never use the target codec, client metadata, or another stream's facts.
+          videoEncodeSource = tracks.find(
+            (track) =>
+              track.index === plan.video.index && track.type === 'video'
+          );
+          if (
+            !videoEncodeSource ||
+            !isHlsVideoEncodeSource(videoEncodeSource, format, plan.video.index)
+          )
+            throw new VenaryoRuntimeError('unsupported-source');
+        }
+        const job = worker.start(
+          {
+            reader,
+            format,
+            durationSeconds,
+            ...(videoEncodeSource && { videoEncodeSource }),
+          },
+          plan,
+          leaseSignal(jobSignal),
+          lease
+        );
+        started = true;
+        return job;
+      },
+    };
+  }
+
   return {
     async probe(source, signal) {
       assertOpen(signal);
@@ -183,102 +286,19 @@ export function createVenaryoRuntime(
         sourceSignal
       );
       assertOpen(signal);
-      if (
-        !Number.isSafeInteger(input.size) ||
-        input.size < 1 ||
-        input.size > maxSourceBytes
-      )
-        throw new VenaryoRuntimeError('unsupported-source');
-      function assertLeaseOpen(next?: AbortSignal) {
-        assertOpen(next);
-        if (sourceSignal.aborted) throw new VenaryoRuntimeError('cancelled');
-      }
-      function leaseSignal(next?: AbortSignal) {
-        return next ? AbortSignal.any([sourceSignal, next]) : sourceSignal;
-      }
-      // The transport keeps its final URL and representation validator private.
-      // The worker gets only the bounded range abstraction, never source metadata.
-      const reader: ProgressiveHttpReader = Object.freeze({
-        size: input.size,
-        async open(start: number, end: number, rangeSignal: AbortSignal) {
-          assertLeaseOpen(rangeSignal);
-          return input.open(start, end, leaseSignal(rangeSignal));
-        },
-      });
-      let started = false;
-      let observation: ExactSourceObservation | undefined;
-      let observing = false;
-      return {
-        async softwareCandidate(request, plannerSignal) {
-          assertLeaseOpen(plannerSignal);
-          if (started) throw new VenaryoRuntimeError('source-in-use');
-          if (!observation) throw new VenaryoRuntimeError('unobserved-source');
-          const candidate = await software.candidate(
-            observation,
-            request,
-            leaseSignal(plannerSignal)
-          );
-          assertLeaseOpen(plannerSignal);
-          if (started) return undefined;
-          return candidate;
-        },
-        async observe(probeSignal) {
-          assertLeaseOpen(probeSignal);
-          if (started || observing)
-            throw new VenaryoRuntimeError('source-in-use');
-          if (observation) return observation;
-          const task = exactProber().probe(reader, leaseSignal(probeSignal));
-          observing = true;
-          probes.add(task);
-          try {
-            const observed = await task;
-            assertLeaseOpen(probeSignal);
-            observation = observed;
-            return observed;
-          } finally {
-            observing = false;
-            probes.delete(task);
-          }
-        },
-        start(plan, jobSignal, lease) {
-          assertLeaseOpen(jobSignal);
-          if (started) throw new VenaryoRuntimeError('source-in-use');
-          if (!observation) throw new VenaryoRuntimeError('unobserved-source');
-          const { format, durationSeconds, tracks } = observation;
-          let videoEncodeSource:
-            ExactSourceObservation['tracks'][number] | undefined;
-          if (plan.video.action === 'encode') {
-            // Only the selected video on this same exact reader is evidence.
-            // Never use the target codec, client metadata, or another stream's facts.
-            videoEncodeSource = tracks.find(
-              (track) =>
-                track.index === plan.video.index && track.type === 'video'
-            );
-            if (
-              !videoEncodeSource ||
-              !isHlsVideoEncodeSource(
-                videoEncodeSource,
-                format,
-                plan.video.index
-              )
-            )
-              throw new VenaryoRuntimeError('unsupported-source');
-          }
-          const job = worker.start(
-            {
-              reader,
-              format,
-              durationSeconds,
-              ...(videoEncodeSource && { videoEncodeSource }),
-            },
-            plan,
-            leaseSignal(jobSignal),
-            lease
-          );
-          started = true;
-          return job;
-        },
-      };
+      return sourceLease(input, sourceSignal);
+    },
+    async inspectSource(source, signal) {
+      assertOpen(signal);
+      const sourceSignal = scopedSignal(signal);
+      const admission = await transport.inspectProgressiveOpening(
+        headerlessSource(source),
+        { signal: sourceSignal, leaseSignal: sourceSignal }
+      );
+      assertOpen(signal);
+      return admission.kind === 'opened'
+        ? sourceLease(admission.reader, sourceSignal)
+        : undefined;
     },
     close() {
       if (closing) return closing;

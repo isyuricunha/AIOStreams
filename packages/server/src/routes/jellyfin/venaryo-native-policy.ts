@@ -110,6 +110,25 @@ function tsPlaybackCapabilities(deviceProfile: unknown, channels?: number) {
   return { direct: profile.capabilities.direct, hls };
 }
 
+/** Screen a genuine client profile before any optional private resolution. */
+export function venaryoAutomaticRemuxClient(deviceProfile: unknown): boolean {
+  const client = tsPlaybackCapabilities(deviceProfile);
+  if (!client?.direct || !client.hls) return false;
+  return (
+    client.direct.every(
+      ({ container, video, audio }) =>
+        !!container &&
+        !!video &&
+        !!audio &&
+        !(container === '*' && video === '*' && audio === '*')
+    ) &&
+    client.hls.some(
+      ({ video, audio }) =>
+        !!video?.includes('h264') && !!audio?.includes('aac')
+    )
+  );
+}
+
 function copiedAac(audio: ExactSourceTrack): boolean {
   return (
     audio.codec === 'aac' &&

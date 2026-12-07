@@ -28,12 +28,35 @@ export interface ProgressiveHttpReader {
   open(start: number, end: number, signal: AbortSignal): Promise<Readable>;
 }
 
+export interface HttpProgressiveOpeningOptions {
+  /** Cancels inspection before it returns an admitted representation. */
+  readonly signal: AbortSignal;
+  /** Owns future range reads; defaults to the opening signal. */
+  readonly leaseSignal?: AbortSignal;
+}
+
+export type HttpProgressiveOpening =
+  | { readonly kind: 'opened'; readonly reader: ProgressiveHttpReader }
+  | {
+      readonly kind: 'inconclusive';
+      readonly reason: HttpSourceError['reason'];
+    };
+
 export interface HttpSourceReader {
   probeTransport: AuthorizedProbeTransport;
   openProgressiveReader(
     source: HealthSource,
     signal: AbortSignal
   ): Promise<ProgressiveHttpReader>;
+  /**
+   * Inspects the actual opening once. An opened reader binds the representation,
+   * not decodability or downstream compatibility. An origin grant authorizes the
+   * destination, not a provider-specific proof of absence.
+   */
+  inspectProgressiveOpening(
+    source: HealthSource,
+    options: HttpProgressiveOpeningOptions
+  ): Promise<HttpProgressiveOpening>;
   close(): Promise<void>;
 }
 
@@ -518,6 +541,102 @@ export function createHttpSourceOperations(
     }
   }
 
+  async function openProgressive(
+    source: HealthSource,
+    openingSignal: AbortSignal,
+    leaseSignal: AbortSignal
+  ): Promise<ProgressiveHttpReader> {
+    const authorized = authorize(source);
+    const result = await collect(authorized, PROBE_LIMIT, openingSignal, true);
+    if (
+      !result.prefix ||
+      !isProgressive(result.prefix) ||
+      !result.range?.etag ||
+      !result.finalUrl
+    )
+      throw new HttpSourceError('unsupported-media');
+    const { size, etag } = result.range;
+    const expectedUrl = result.finalUrl;
+    return Object.freeze({
+      size,
+      async open(start: number, end: number, rangeSignal: AbortSignal) {
+        if (
+          !Number.isSafeInteger(start) ||
+          !Number.isSafeInteger(end) ||
+          start < 0 ||
+          end <= start ||
+          end > size ||
+          end - start > maxRangeBytes
+        )
+          throw new HttpSourceError('invalid-range');
+        const lifetime = scope(AbortSignal.any([leaseSignal, rangeSignal]));
+        let body: WireBody | undefined;
+        try {
+          const connection = await connect(
+            authorized,
+            start,
+            end,
+            lifetime.signal,
+            etag
+          );
+          const response = connection.response;
+          body = response.body;
+          if (
+            response.statusCode === 412 ||
+            connection.finalUrl !== expectedUrl
+          )
+            throw new HttpSourceError('changed');
+          const observed = validRange(response, start, end);
+          if (observed.size !== size || observed.etag !== etag)
+            throw new HttpSourceError('changed');
+          const encoding = singleHeader(response, 'content-encoding');
+          if (
+            (encoding && encoding.toLowerCase() !== 'identity') ||
+            isManifest(mime(response))
+          )
+            throw new HttpSourceError('unsupported-media');
+          const bytes = body;
+          async function* bounded() {
+            let written = 0;
+            try {
+              for await (const chunk of bytes) {
+                lifetime.signal.throwIfAborted();
+                written += chunk.length;
+                if (written > end - start)
+                  throw new HttpSourceError('invalid-range');
+                yield chunk;
+              }
+              if (written !== end - start)
+                throw new HttpSourceError('invalid-range');
+            } catch (error) {
+              throw safeError(error, lifetime.signal, lifetime.deadline);
+            }
+          }
+          const stream = Readable.from(bounded(), { objectMode: false });
+          // Covers consumers that cancel (or never start pulling), not just a generator that completes.
+          const release = () => {
+            discard(bytes);
+            lifetime.release();
+            lifetime.signal.removeEventListener('abort', abort);
+          };
+          const abort = () =>
+            stream.destroy(
+              safeError(undefined, lifetime.signal, lifetime.deadline)
+            );
+          stream.once('close', release);
+          stream.on('error', () => {});
+          lifetime.signal.addEventListener('abort', abort, { once: true });
+          if (lifetime.signal.aborted) abort();
+          return stream;
+        } catch (error) {
+          if (body) discard(body);
+          lifetime.release();
+          throw safeError(error, lifetime.signal, lifetime.deadline);
+        }
+      },
+    });
+  }
+
   return {
     probeTransport: async (source, options) => {
       const byteLimit = limit(options.byteLimit, PROBE_LIMIT, 16, 16_384);
@@ -544,96 +663,34 @@ export function createHttpSourceOperations(
         }
       );
     },
-    openProgressiveReader: async (source, signal) => {
-      const authorized = authorize(source);
-      const result = await collect(authorized, PROBE_LIMIT, signal, true);
-      if (
-        !result.prefix ||
-        !isProgressive(result.prefix) ||
-        !result.range?.etag ||
-        !result.finalUrl
-      )
-        throw new HttpSourceError('unsupported-media');
-      const { size, etag } = result.range;
-      const expectedUrl = result.finalUrl;
-      return Object.freeze({
-        size,
-        async open(start: number, end: number, rangeSignal: AbortSignal) {
-          if (
-            !Number.isSafeInteger(start) ||
-            !Number.isSafeInteger(end) ||
-            start < 0 ||
-            end <= start ||
-            end > size ||
-            end - start > maxRangeBytes
-          )
-            throw new HttpSourceError('invalid-range');
-          const lifetime = scope(AbortSignal.any([signal, rangeSignal]));
-          let body: WireBody | undefined;
-          try {
-            const connection = await connect(
-              authorized,
-              start,
-              end,
-              lifetime.signal,
-              etag
-            );
-            const response = connection.response;
-            body = response.body;
-            if (
-              response.statusCode === 412 ||
-              connection.finalUrl !== expectedUrl
-            )
-              throw new HttpSourceError('changed');
-            const observed = validRange(response, start, end);
-            if (observed.size !== size || observed.etag !== etag)
-              throw new HttpSourceError('changed');
-            const encoding = singleHeader(response, 'content-encoding');
-            if (
-              (encoding && encoding.toLowerCase() !== 'identity') ||
-              isManifest(mime(response))
-            )
-              throw new HttpSourceError('unsupported-media');
-            const bytes = body;
-            async function* bounded() {
-              let written = 0;
-              try {
-                for await (const chunk of bytes) {
-                  lifetime.signal.throwIfAborted();
-                  written += chunk.length;
-                  if (written > end - start)
-                    throw new HttpSourceError('invalid-range');
-                  yield chunk;
-                }
-                if (written !== end - start)
-                  throw new HttpSourceError('invalid-range');
-              } catch (error) {
-                throw safeError(error, lifetime.signal, lifetime.deadline);
-              }
-            }
-            const stream = Readable.from(bounded(), { objectMode: false });
-            // Covers consumers that cancel (or never start pulling), not just a generator that completes.
-            const release = () => {
-              discard(bytes);
-              lifetime.release();
-              lifetime.signal.removeEventListener('abort', abort);
-            };
-            const abort = () =>
-              stream.destroy(
-                safeError(undefined, lifetime.signal, lifetime.deadline)
-              );
-            stream.once('close', release);
-            stream.on('error', () => {});
-            lifetime.signal.addEventListener('abort', abort, { once: true });
-            if (lifetime.signal.aborted) abort();
-            return stream;
-          } catch (error) {
-            if (body) discard(body);
-            lifetime.release();
-            throw safeError(error, lifetime.signal, lifetime.deadline);
-          }
-        },
-      });
+    openProgressiveReader: (source, signal) =>
+      openProgressive(source, signal, signal),
+    async inspectProgressiveOpening(source, { signal, leaseSignal = signal }) {
+      const openingSignal =
+        leaseSignal === signal
+          ? signal
+          : AbortSignal.any([signal, leaseSignal]);
+      if (openingSignal.aborted)
+        return { kind: 'inconclusive', reason: 'cancelled' };
+      try {
+        const reader = await openProgressive(
+          source,
+          openingSignal,
+          leaseSignal
+        );
+        if (openingSignal.aborted)
+          return { kind: 'inconclusive', reason: 'cancelled' };
+        return { kind: 'opened', reader };
+      } catch (error) {
+        if (openingSignal.aborted)
+          return { kind: 'inconclusive', reason: 'cancelled' };
+        // Neither an error status nor rejected metadata proves a media source
+        // absent. This transport has no exact native issuer/tombstone contract.
+        return {
+          kind: 'inconclusive',
+          reason: error instanceof HttpSourceError ? error.reason : 'transport',
+        };
+      }
     },
   };
 }

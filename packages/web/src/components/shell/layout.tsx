@@ -450,6 +450,7 @@ export function WebLayout() {
             itemId={playback.itemId}
             sourceId={playback.sourceId}
             startMs={playback.startMs}
+            venaryoAutomatic={playback.venaryoAutomatic}
             playlist={playback.playlist}
             mini={playback.mini}
           />

@@ -4,6 +4,10 @@ import { appBridge } from '@/lib/hosts/shell/bridge';
 import { goBack, goBackInApp, navigate, to } from '@/lib/paths';
 import { settings } from '@/lib/settings';
 import { chosenPlayer } from './player-choice';
+import {
+  takeVenaryoAutomaticIntent,
+  type VenaryoAutomaticIntent,
+} from './venaryo-automatic';
 
 /** The title the player plays, which plays on in the mini player while pages open over it. */
 export interface Playback {
@@ -27,6 +31,7 @@ export interface LinkPlayback {
 export type Playing = (Playback | LinkPlayback) & {
   mini: boolean;
   docked?: boolean;
+  venaryoAutomatic?: VenaryoAutomaticIntent;
 };
 
 let current: Playing | null = null;
@@ -78,10 +83,14 @@ export const canPreview = (): boolean =>
 /** The player's page opened: what already plays grows back, anything else starts afresh. */
 export function openPlayback(next: Playback | LinkPlayback): void {
   if (current && playbackKey(current) === playbackKey(next)) {
+    takeVenaryoAutomaticIntent({});
     if (current.mini) set({ ...current, mini: false });
     return;
   }
-  set({ ...next, mini: false, docked: zapping || undefined });
+  const venaryoAutomatic = takeVenaryoAutomaticIntent(
+    'itemId' in next ? next : {}
+  );
+  set({ ...next, mini: false, docked: zapping || undefined, venaryoAutomatic });
   zapping = false;
 }
 

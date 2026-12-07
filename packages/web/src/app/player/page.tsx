@@ -57,7 +57,16 @@ import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory, StatsRow } from '@/lib/playback/engine';
 import { videoEngine } from '@/lib/playback/video';
 import { venaryoBrowserPlayback } from '@/lib/playback/venaryo-hls-browser';
-import { allowsVenaryoBrowserFallback } from '@/lib/playback/venaryo-hls';
+import {
+  allowsVenaryoBrowserFallback,
+  type AutomaticVenaryoHlsPlayback,
+} from '@/lib/playback/venaryo-hls';
+import {
+  makeVenaryoStartupTransition,
+  type VenaryoAutomaticIntent,
+} from '@/lib/playback/venaryo-automatic';
+import { useAutomaticVenaryoPlayback } from '@/lib/playback/venaryo-automatic-browser';
+import { playPreparedVenaryo } from '@/lib/playback/venaryo-automatic-engine';
 import { playsWithWebGpu } from '@/lib/playback/player-choice';
 import { webGpuEngine } from '@/lib/playback/webgpu';
 import {
@@ -162,6 +171,10 @@ interface PlayerProps {
   prefs: PlaybackPrefs;
   launched?: PlayerOptions['launched'];
   local?: Download;
+  /** A scoped ready worker, never a native watch-reporting session ID. */
+  venaryoPrepared?: AutomaticVenaryoHlsPlayback;
+  onVenaryoDeclined?: () => void;
+  onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
   /** A YouTube version's stream. */
   youTube?: string;
   /** A version the app's engine streams, where it serves it. */
@@ -213,12 +226,14 @@ export function PlayerPage({
   startMs,
   playlist,
   mini,
+  venaryoAutomatic,
 }: {
   itemId: string;
   sourceId: string;
   startMs: number;
   playlist?: string;
   mini: boolean;
+  venaryoAutomatic?: VenaryoAutomaticIntent;
 }) {
   const download = useDownloadOf(itemId);
   // A finished download plays its own file, with or without the server.
@@ -232,25 +247,120 @@ export function PlayerPage({
   const { client } = useSession();
   const fetched = useItem(itemId);
   const item = { ...fetched, data: fetched.data ?? local?.item };
-  const listed = usePlaybackInfo(itemId, { enabled: !local && !sourceId });
+  // Pinned once found: a refreshed version list must not restart playback.
+  const [playing, setPlaying] = React.useState<Omit<
+    PlayerProps,
+    | 'startMs'
+    | 'onCovered'
+    | 'playlist'
+    | 'mini'
+    | 'onQuality'
+    | 'onAutomaticTerminalUnplayable'
+  > | null>(null);
+  const [restart, setRestart] = React.useState<{ at: number; n: number }>();
   const [instead, setInstead] = React.useState<string>();
   const [autoPlay] = useSetting(settings.playback.autoPlayFirst);
+  const selectedByUser =
+    venaryoAutomatic?.viewer === client &&
+    venaryoAutomatic?.itemId === itemId &&
+    !sourceId &&
+    !playlist &&
+    startMs === 0 &&
+    !instead &&
+    !restart &&
+    !local;
+  const negotiatingEntry = selectedByUser && !item.data && !item.error;
+  const automatic = useAutomaticVenaryoPlayback(
+    client,
+    itemId,
+    (selectedByUser && item.data?.Type === 'Movie') ||
+      (!!playing?.venaryoPrepared && venaryoAutomatic?.viewer === client)
+  );
+  const prepared = automatic.lease;
+  const ownsAutomatic = React.useRef<VenaryoAutomaticIntent | undefined>(
+    undefined
+  );
+  // A confirmed preparation, not a 404/default-off/inconclusive negotiation,
+  // establishes that this is the same explicit automatic user action.
+  React.useEffect(() => {
+    if (prepared && selectedByUser) ownsAutomatic.current = venaryoAutomatic;
+  }, [prepared, selectedByUser, venaryoAutomatic]);
+  const queryClient = useQueryClient();
+  const infoOptions = usePlaybackInfoOptions();
+  const latestAutomatic = useLatest({
+    client,
+    itemId,
+    mini,
+    playing,
+    selectedByUser,
+    venaryoAutomatic,
+    infoOptions,
+  });
+  const [onAutomaticTerminalUnplayable] = React.useState(() =>
+    makeVenaryoStartupTransition(
+      () => {
+        const here = latestAutomatic.current;
+        const current = playbackNow();
+        return !!(
+          here.selectedByUser &&
+          !here.mini &&
+          here.playing?.item.Type === 'Movie' &&
+          !here.playing.launched &&
+          !here.playing.local &&
+          !here.playing.engine &&
+          !here.playing.youTube &&
+          !here.playing.source.IsInfiniteStream &&
+          here.venaryoAutomatic &&
+          ownsAutomatic.current === here.venaryoAutomatic &&
+          current?.venaryoAutomatic === here.venaryoAutomatic &&
+          settings.playback.venaryoAutomatic.read() &&
+          settings.player.quality.read() === 0
+        );
+      },
+      async () => {
+        const { infoOptions, itemId, playing } = latestAutomatic.current;
+        if (!playing) return;
+        const info = await queryClient.fetchQuery(infoOptions(itemId));
+        const ordered = playableSources(info);
+        if (!ordered.some((entry) => entry.Id === playing.source.Id)) return;
+        return (
+          nextVersions(itemId, ordered, playing.source)[0]?.Id ?? undefined
+        );
+      },
+      (next, at) => {
+        const { itemId, playing } = latestAutomatic.current;
+        // The native named route consumes no automatic marker. No shared
+        // failure map writes: a browser failure wasn't a transport verdict.
+        if (!playing || next === playing.source.Id) return false;
+        playOn({ itemId, sourceId: next, startMs: at });
+        return true;
+      }
+    )
+  );
+  const native = !negotiatingEntry && !automatic.pending && !prepared;
+  const listed = usePlaybackInfo(itemId, {
+    enabled: native && !local && !sourceId,
+  });
   const named =
     instead || sourceId || playableSources(listed.data)[0]?.Id || undefined;
   const info = usePlaybackInfo(itemId, {
     sourceId: named,
-    enabled: !local && !!named,
+    enabled: native && !local && !!named,
   });
   const playback = usePlaybackPrefs();
   const picks = useShowPicks();
   useSessionPage(mini);
-
-  // Pinned once found: a refreshed version list must not restart playback.
-  const [playing, setPlaying] = React.useState<Omit<
-    PlayerProps,
-    'startMs' | 'onCovered' | 'playlist' | 'mini' | 'onQuality'
-  > | null>(null);
-  const [restart, setRestart] = React.useState<{ at: number; n: number }>();
+  const { discard } = automatic;
+  const decline = React.useCallback(() => {
+    discard();
+    setPlaying((current) => (current?.venaryoPrepared ? null : current));
+  }, [discard]);
+  React.useEffect(() => {
+    if (!prepared || playing) return;
+    if (prepared.lost.aborted) return decline();
+    prepared.lost.addEventListener('abort', decline, { once: true });
+    return () => prepared.lost.removeEventListener('abort', decline);
+  }, [prepared, playing, decline]);
   const changeQuality = React.useCallback((bitrate: number, at: number) => {
     settings.player.quality.write(bitrate);
     setRestart((r) => ({ at, n: (r?.n ?? 0) + 1 }));
@@ -262,9 +372,16 @@ export function PlayerPage({
   );
   const [covered, setCovered] = React.useState(true);
   const sources = local ? [local.source!] : playableSources(info.data);
-  const source = named ? sources.find((s) => s.Id === named) : sources[0];
+  const source =
+    prepared?.source ??
+    (native
+      ? named
+        ? sources.find((s) => s.Id === named)
+        : sources[0]
+      : undefined);
   const channel = item.data?.Type === 'TvChannel';
   const gone =
+    native &&
     !playing &&
     !!item.data &&
     (info.data ? !source : !sourceId && !!listed.error);
@@ -283,7 +400,7 @@ export function PlayerPage({
   const youTubeId = playing ? undefined : source?.aiostreams?.ytId;
   const youTube = useYouTubeStream(youTubeId);
   const fromEngine =
-    !playing && !local && !!source && streamsFromEngine(source);
+    !playing && !local && !prepared && !!source && streamsFromEngine(source);
   const engine = useEngineStart(client, itemId, source, fromEngine);
   const engineStream = playing?.engine?.stream;
   React.useEffect(() => () => engineStream?.close(), [engineStream]);
@@ -327,6 +444,7 @@ export function PlayerPage({
     !playing &&
     item.data &&
     source &&
+    (!prepared || !prepared.lost.aborted) &&
     (!youTubeId || youTube.data) &&
     (!fromEngine || (opened && !won)) &&
     !playback.isLoading &&
@@ -336,7 +454,9 @@ export function PlayerPage({
     setPlaying({
       item: item.data,
       source,
-      playSessionId: info.data?.PlaySessionId ?? null,
+      playSessionId: prepared ? null : (info.data?.PlaySessionId ?? null),
+      venaryoPrepared: prepared,
+      onVenaryoDeclined: prepared ? decline : undefined,
       prefs: withShowPick(playback.prefs, picks.data, item.data),
       launched: player.kind === 'launched' ? player : undefined,
       local,
@@ -346,6 +466,9 @@ export function PlayerPage({
   }
 
   const loading =
+    negotiatingEntry ||
+    automatic.pending ||
+    (prepared?.lost.aborted ?? false) ||
     (!item.data && item.isLoading) ||
     listed.isLoading ||
     info.isLoading ||
@@ -388,6 +511,11 @@ export function PlayerPage({
             onCovered={setCovered}
             mini={mini}
             onQuality={changeQuality}
+            onAutomaticTerminalUnplayable={
+              selectedByUser && ownsAutomatic.current === venaryoAutomatic
+                ? onAutomaticTerminalUnplayable
+                : undefined
+            }
             onReload={reload}
           />
         </VersionPickerProvider>
@@ -862,6 +990,9 @@ function Player({
   local,
   youTube,
   engine,
+  venaryoPrepared,
+  onVenaryoDeclined,
+  onAutomaticTerminalUnplayable,
   onCovered,
   playlist,
   mini,
@@ -877,6 +1008,22 @@ function Player({
   // engines can't read goes to it last.
   const [engines] = React.useState((): EngineFactory[] => {
     const page = () => videoEngine(video);
+    if (venaryoPrepared)
+      return [
+        playPreparedVenaryo(
+          page(),
+          venaryoPrepared,
+          () => onVenaryoDeclined?.(),
+          (at) =>
+            playOn({
+              itemId: item.Id!,
+              sourceId: source.Id!,
+              startMs: at,
+              playlist,
+            }),
+          t`The stream stopped loading.`
+        ),
+      ];
     if (local?.local || youTube || engine)
       return hostPlayer ? [hostPlayer] : pageEngines(video);
     const server = transcodeServer(client, user.Id!, item.Id!, maxBitrate);
@@ -973,17 +1120,27 @@ function Player({
     const chapters = serverChapters(item);
     return {
       chapters: chapters.length ? chapters : undefined,
-      pictures: trickplayFeed(client, item, source),
+      pictures: venaryoPrepared
+        ? undefined
+        : trickplayFeed(client, item, source),
     };
-  }, [local, youTube, client, item, source]);
-  const laterSubtitles = useLaterSubtitles(item.Id!, source, !local?.local);
+  }, [local, youTube, client, item, source, venaryoPrepared]);
+  const laterSubtitles = useLaterSubtitles(
+    item.Id!,
+    source,
+    !local?.local && !venaryoPrepared
+  );
   const own = usePlayer(engines, {
     client,
     item,
     url: local?.local
       ? local.local.video
-      : (youTube ?? engine?.url ?? directUrl(client, item.Id!, source)),
-    headers: local?.local ? undefined : requiredHeaders(source),
+      : (venaryoPrepared?.url ??
+        youTube ??
+        engine?.url ??
+        directUrl(client, item.Id!, source)),
+    headers:
+      local?.local || venaryoPrepared ? undefined : requiredHeaders(source),
     subtitleUrl: local ? localSubtitle : undefined,
     laterSubtitles,
     source,
@@ -1002,8 +1159,9 @@ function Player({
     // A party plays one version for everyone.
     onLiveFailed: playlistItemId ? undefined : nextLiveVersion,
     onFailover: playlistItemId ? undefined : nextVersion,
+    onAutomaticTerminalUnplayable,
     stream: engine?.stream,
-    thumbnails: engine ? false : undefined,
+    thumbnails: engine || venaryoPrepared ? false : undefined,
     prefs,
     subtitleStyle,
     launched,

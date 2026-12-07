@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   allowsVenaryoBrowserFallback,
   openVenaryoHls,
+  openAutomaticVenaryoHls,
   type VenaryoHlsRequest,
 } from './venaryo-hls.js';
 
@@ -425,5 +426,103 @@ test('native Jellyfin users can opt into private remux without generic transcodi
   assert.equal(
     allowsVenaryoBrowserFallback({ ...nativeBrowser, host: 'desktop' }),
     false
+  );
+});
+
+const autoMetadata = {
+  Id: sourceId,
+  Type: 'Default',
+  Container: 'ts',
+  RunTimeTicks: 60_000_000,
+  DefaultAudioStreamIndex: 1,
+  DefaultSubtitleStreamIndex: -1,
+  aiostreams: { id: sourceId },
+  MediaStreams: [
+    { Type: 'Video', Index: 0, Codec: 'h264', Width: 160, Height: 90 },
+    { Type: 'Audio', Index: 1, Codec: 'aac', Channels: 2 },
+  ],
+};
+function automaticResponse(
+  MediaSource: object = autoMetadata,
+  url = path + '/index.m3u8'
+) {
+  return Response.json({
+    MediaSourceId: sourceId,
+    MediaSource,
+    PlaySessionId: grant,
+    TranscodingUrl: url,
+  });
+}
+const automaticProfile = {
+  DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4' }],
+  TranscodingProfiles: [{ Container: 'ts' }],
+};
+
+test('automatic mode uses only private discovery and one Prepare, with the actual direct profile and leased source DTO', async () => {
+  const io = harness((request) => {
+    assert.equal(request.headers.get('Authorization'), authorization);
+    if (request.method === 'GET') {
+      assert.equal(request.url, base + '/System/Info');
+      return Response.json({ VenaryoAutomaticMediated: true });
+    }
+    if (request.method === 'POST')
+      return automaticResponse({
+        ...autoMetadata,
+        Path: 'do-not-read/or-forward',
+        RequiredHttpHeaders: { Authorization: 'fake-upstream-secret' },
+      });
+    return new Response(null, { status: 204 });
+  });
+  const opened = await openAutomaticVenaryoHls(
+    { ...initial, deviceProfile: automaticProfile },
+    io
+  );
+  assert.equal(opened?.url, manifest);
+  assert.equal(opened.source.Id, sourceId);
+  assert.equal(opened.source.Path, undefined);
+  assert.equal(opened.source.RequiredHttpHeaders, undefined);
+  assert.equal(opened.claim(), true);
+  assert.equal(opened.claim(), false);
+  assert.deepEqual(await io.calls[1].json(), {
+    IsPlayback: true,
+    VenaryoWebHls: true,
+    VenaryoAutomaticMediated: true,
+    DeviceProfile: automaticProfile,
+    SubtitleStreamIndex: -1,
+  });
+  await opened.close();
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['GET', 'POST', 'DELETE']
+  );
+});
+
+test('automatic-disabled or older deployments do not negotiate Prepare', async () => {
+  const io = harness(() => Response.json({ VenaryoWebHls: true }));
+  assert.equal(
+    await openAutomaticVenaryoHls({ ...initial, enabled: false }, io),
+    undefined
+  );
+  assert.equal(io.calls.length, 0);
+  assert.equal(await openAutomaticVenaryoHls(initial, io), undefined);
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['GET']
+  );
+});
+
+test('wrong item or source DTO is discarded with exact grant cleanup and no alternate media request', async () => {
+  const io = harness((request) =>
+    request.method === 'GET'
+      ? Response.json({ VenaryoAutomaticMediated: true })
+      : request.method === 'POST'
+        ? automaticResponse({ ...autoMetadata, Id: itemId })
+        : new Response(null, { status: 204 })
+  );
+  assert.equal(await openAutomaticVenaryoHls(initial, io), undefined);
+  await tick();
+  assert.deepEqual(
+    io.calls.map(({ method }) => method),
+    ['GET', 'POST', 'DELETE']
   );
 });

@@ -14,6 +14,8 @@ import { streamRows } from '@/lib/streams';
 import { useLatest } from '@/hooks/use-latest';
 import type { Chapter } from './chapters';
 import { useFailover } from './failover';
+import { createAutomaticTerminalFailover } from './automatic-terminal-failover';
+import { declaredVodDurationMs, vodDurationMs } from './vod-duration';
 import { useLiveRecovery } from './live-recovery';
 import {
   initialState,
@@ -112,6 +114,7 @@ export function usePlayer(
   opts: PlayerOptions
 ): PlayerController {
   const { client, source, startMs, url } = opts;
+  const liveSource = !!source.IsInfiniteStream;
   const latest = useLatest(opts);
   const handle = React.useRef<(event: EngineEvent) => void>(() => {});
   const [chain] = React.useState(() => engines);
@@ -143,20 +146,39 @@ export function usePlayer(
   } | null>(null);
   const [state, setState] = React.useState<PlayerState>(() => ({
     ...initialState(source),
+    ...(!liveSource && {
+      durationMs: declaredVodDurationMs(source.RunTimeTicks),
+    }),
     ...(opts.muted !== undefined && { muted: opts.muted }),
     subtitleDelayMs: savedSubtitleDelay(source.Id, null)?.ms ?? 0,
   }));
   // Engines report several things in one go, before the page draws again.
   const live = React.useRef({ ...state, tracks: [] as EngineTrack[] });
-  const patch = React.useCallback((next: Partial<PlayerState>) => {
-    // Hosts report unchanged state with every position.
-    const current = live.current;
-    const keys = Object.keys(next) as (keyof PlayerState)[];
-    if (keys.every((k) => Object.is(current[k], next[k]))) return;
-    live.current = { ...current, ...next };
-    setState((s) => ({ ...s, ...next }));
-  }, []);
+  const patch = React.useCallback(
+    (next: Partial<PlayerState>) => {
+      // Hosts report unchanged state with every position.
+      const current = live.current;
+      if (!liveSource && next.durationMs !== undefined) {
+        next = {
+          ...next,
+          durationMs: vodDurationMs(
+            next.durationMs,
+            current.durationMs,
+            source.RunTimeTicks
+          ),
+        };
+      }
+      const keys = Object.keys(next) as (keyof PlayerState)[];
+      if (keys.every((k) => Object.is(current[k], next[k]))) return;
+      live.current = { ...current, ...next };
+      setState((s) => ({ ...s, ...next }));
+    },
+    [liveSource, source.RunTimeTicks]
+  );
   const playhead = usePlayheadWriter(startMs);
+  const hasStarted = React.useRef(false);
+  const [automaticTerminal] = React.useState(createAutomaticTerminalFailover);
+  React.useEffect(() => () => automaticTerminal.cancel(), [automaticTerminal]);
   const [tracks, setTracks] = React.useState<EngineTrack[]>([]);
   const [chapters, setChapters] = React.useState<Chapter[]>();
   const [subtitleText] = React.useState(() =>
@@ -232,7 +254,6 @@ export function usePlayer(
     patch({ error: null, waiting: true });
     engine.load({ ...latestFile.current(0), paused: false });
   };
-  const liveSource = !!source.IsInfiniteStream;
   const recovery = useLiveRecovery(liveSource, url, state, {
     reopen,
     failed: async (error, retry) => {
@@ -306,6 +327,10 @@ export function usePlayer(
   handle.current = (event) => {
     switch (event.type) {
       case 'state':
+        if (event.state.started) {
+          hasStarted.current = true;
+          automaticTerminal.cancel();
+        }
         return patch(event.state);
       case 'position':
         return playhead.set(event);
@@ -350,7 +375,22 @@ export function usePlayer(
         return failover.failed(event.error, event.retry);
       }
       case 'unplayable': {
-        if (!chain[engineAt.current + 1]) return patch({ error: event.reason });
+        if (!chain[engineAt.current + 1]) {
+          const onDecline = () => patch({ error: event.reason });
+          if (
+            !automaticTerminal.offer({
+              allowed:
+                !liveSource &&
+                !hasStarted.current &&
+                settings.failover.enabled.read(),
+              positionMs: latest.current.startMs,
+              next: latest.current.onAutomaticTerminalUnplayable,
+              onDecline,
+            })
+          )
+            onDecline();
+          return;
+        }
         appLog(
           'info',
           `player: the next engine plays this version: ${event.reason}`

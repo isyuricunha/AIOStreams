@@ -196,3 +196,43 @@ test('bootstrap forwards disabled, empty and bounded settings without changing u
     { modes: ['audio-only', 'video-only'], maxConcurrent: 1 },
   ]);
 });
+
+test('automatic mediated selection remains off unless explicitly enabled inside the HTTP grant envelope', () => {
+  const publicGrant = JSON.stringify([
+    { ...valid, credentialScope: 'public-direct' },
+  ]);
+  const otherGrant = JSON.stringify([valid]);
+  const cases = [
+    { auto: 'false', http: 'true', grants: publicGrant, enabled: false },
+    { auto: 'true', http: 'false', grants: publicGrant, enabled: false },
+    { auto: 'true', http: 'true', grants: '', enabled: false },
+    { auto: 'true', http: 'true', grants: otherGrant, enabled: false },
+    { auto: 'true', http: 'true', grants: publicGrant, enabled: true },
+  ];
+  for (const { auto, http, grants, enabled } of cases) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--import',
+        './test/setup.ts',
+        '--input-type=module',
+        '-e',
+        'import { bootstrap } from "./src/config/bootstrap.ts"; console.log(bootstrap.venaryoAutoMediatedSelectionEnabled);',
+      ],
+      {
+        env: {
+          ...process.env,
+          VENARYO_AUTO_MEDIATED_SELECTION_ENABLED: auto,
+          VENARYO_HTTP_PLAYBACK_ENABLED: http,
+          VENARYO_HTTP_PLAYBACK_ORIGINS: grants,
+        },
+        encoding: 'utf8',
+        timeout: 10000,
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim().split('\n').at(-1), String(enabled));
+  }
+});

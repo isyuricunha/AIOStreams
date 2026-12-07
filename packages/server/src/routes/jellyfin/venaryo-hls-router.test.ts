@@ -22,6 +22,30 @@ const play = {
   DeviceProfile: { TranscodingProfiles: [] },
   SubtitleStreamIndex: -1,
 };
+const automaticPlay = {
+  VenaryoWebHls: true,
+  IsPlayback: true,
+  VenaryoAutomaticMediated: true,
+  DeviceProfile: play.DeviceProfile,
+  SubtitleStreamIndex: -1,
+};
+const projectedMedia = {
+  Id: sourceId,
+  Type: 'Default' as const,
+  Container: 'ts' as const,
+  RunTimeTicks: 10_000_000,
+  MediaStreams: [
+    {
+      Type: 'Video' as const,
+      Index: 0,
+      Codec: 'h264' as const,
+      Width: 320,
+      Height: 180,
+    },
+  ],
+  DefaultSubtitleStreamIndex: -1 as const,
+  aiostreams: { id: sourceId },
+};
 const cleanups: (() => Promise<void>)[] = [];
 const segmentName = 'segment-000000.ts';
 const manifest = `#EXTM3U\n#EXTINF:1,\n${segmentName}\n#EXT-X-ENDLIST\n`;
@@ -32,6 +56,7 @@ afterEach(async () => {
 
 async function harness({
   exact = true,
+  automatic = false,
   selectedId = sourceId,
   maxSessions = 2,
   cleanupTimeoutMs,
@@ -39,6 +64,7 @@ async function harness({
   beforeResolve,
 }: {
   exact?: boolean;
+  automatic?: boolean;
   selectedId?: string;
   maxSessions?: number;
   cleanupTimeoutMs?: number;
@@ -131,6 +157,21 @@ async function harness({
         : undefined;
     }
   );
+  const releasePrepared = vi.fn(async () => {});
+  const prepareAutomatic = vi.fn(
+    async (_proof: unknown, _play: unknown, signal: AbortSignal) => {
+      await beforeResolve?.(signal);
+      return exact
+        ? {
+            target: { itemId, sourceId: selectedId },
+            container: 'mpegts' as const,
+            automaticMediaSource: projectedMedia,
+            start,
+            release: releasePrepared,
+          }
+        : undefined;
+    }
+  );
   const options = {
     serverOrigin: `https://${address}`,
     maxSessions,
@@ -139,6 +180,7 @@ async function harness({
     presentedBearer: (req: express.Request) => identify(req)?.token,
     authenticate,
     prepareExactSource,
+    ...(automatic && { prepareAutomatic }),
     isCurrent: async () => current,
   };
   const hls = createVenaryoHlsRouter(options);
@@ -182,6 +224,8 @@ async function harness({
     start,
     release,
     prepareExactSource,
+    prepareAutomatic,
+    releasePrepared,
     authenticate,
     hls,
     renew,
@@ -526,5 +570,82 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(response.status).toBe(404);
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe('private automatic mediated remux in the existing Prepare action', () => {
+  it('declines disabled, mixed or untrusted transport intent without authenticating or resolving', async () => {
+    const disabled = await harness();
+    expect((await disabled.prepare(automaticPlay)).status).toBe(404);
+    expect(disabled.authenticate).not.toHaveBeenCalled();
+    const enabled = await harness({ automatic: true });
+    for (const body of [
+      { ...automaticPlay, MediaSourceId: sourceId },
+      { ...automaticPlay, AudioStreamIndex: 0 },
+      { ...automaticPlay, IsPlayback: false },
+      { ...automaticPlay, VenaryoAutomaticMediated: false },
+      { ...automaticPlay, ResumeAt: 200 },
+    ])
+      expect((await enabled.prepare(body)).status).toBe(404);
+    expect(enabled.authenticate).not.toHaveBeenCalled();
+    expect(enabled.prepareAutomatic).not.toHaveBeenCalled();
+    expect(enabled.prepareExactSource).not.toHaveBeenCalled();
+  });
+
+  it('returns the exact managed projection, launches lazily, and joins cleanup on viewer logout', async () => {
+    const state = await harness({ automatic: true });
+    const response = await state.prepare(automaticPlay);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    const cookie = response.headers.get('Set-Cookie')!.split(';', 1)[0];
+    const payload = (await response.json()) as { TranscodingUrl: string };
+    expect(payload).toEqual({
+      PlaySessionId: expect.stringMatching(/^[0-9a-f]{32}$/),
+      TranscodingUrl: expect.stringMatching(/\/index\.m3u8$/),
+      MediaSourceId: sourceId,
+      MediaSource: projectedMedia,
+    });
+    expect(state.prepareExactSource).not.toHaveBeenCalled();
+    expect(state.prepareAutomatic).toHaveBeenCalledExactlyOnceWith(
+      { owner, snapshot, revision: 'revision-one' },
+      { itemId, deviceProfile: automaticPlay.DeviceProfile },
+      expect.any(AbortSignal)
+    );
+    expect(state.start).not.toHaveBeenCalled();
+    const manifestResult = await state.web(payload.TranscodingUrl, {
+      headers: { Cookie: cookie },
+    });
+    expect(manifestResult.status).toBe(200);
+    expect(await manifestResult.text()).toBe(manifest);
+    const acquired = state.prepareAutomatic.mock.calls[0][2];
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      acquired,
+      expect.any(Number)
+    );
+    await state.hls.revokeViewer(owner);
+    expect(acquired.aborted).toBe(true);
+    expect(state.releasePrepared).toHaveBeenCalledOnce();
+    expect(state.release).toHaveBeenCalledOnce();
+    expect(
+      (await state.web(payload.TranscodingUrl, { headers: { Cookie: cookie } }))
+        .status
+    ).toBe(404);
+  });
+
+  it('does not issue an automatic grant when planned source metadata or fresh profile proof is invalid', async () => {
+    for (const invalid of [
+      await harness({ automatic: true, selectedId: 'b2'.repeat(16) }),
+      await harness({ automatic: true }),
+    ]) {
+      invalid.denyRevision();
+      const response = await invalid.prepare(automaticPlay);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('Set-Cookie')).toBeNull();
+      await vi.waitFor(() =>
+        expect(invalid.releasePrepared).toHaveBeenCalledOnce()
+      );
+      expect(invalid.start).not.toHaveBeenCalled();
+      expect(invalid.prepareAutomatic.mock.calls[0][2].aborted).toBe(true);
+    }
   });
 });

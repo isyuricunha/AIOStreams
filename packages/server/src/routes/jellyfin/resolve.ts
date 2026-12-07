@@ -243,9 +243,40 @@ export async function resolveVenaryoSource(
 ): Promise<MediaSourceRecord | undefined> {
   signal.throwIfAborted();
   if (encodeItemId(descriptor) !== itemId) return undefined;
-  const resolved = await resolveUncached(ctx, descriptor, itemId, undefined, true);
+  const resolved = await resolveUncached(
+    ctx,
+    descriptor,
+    itemId,
+    undefined,
+    true
+  );
   signal.throwIfAborted();
-  return resolved?.sources.find((source) => source.msid === sourceId && !source.notice);
+  return resolved?.sources.find(
+    (source) => source.msid === sourceId && !source.notice
+  );
+}
+
+/**
+ * Resolve the leading private auto candidate in native rank order. Any non-notice
+ * record can be preferred even if it cannot use the mediated delivery lane.
+ */
+export async function resolveVenaryoLeadingSource(
+  ctx: JellyfinRequestContext,
+  descriptor: ContentDescriptor,
+  itemId: string,
+  signal: AbortSignal
+): Promise<MediaSourceRecord | undefined> {
+  signal.throwIfAborted();
+  if (encodeItemId(descriptor) !== itemId) return undefined;
+  const resolved = await resolveUncached(
+    ctx,
+    descriptor,
+    itemId,
+    undefined,
+    true
+  );
+  signal.throwIfAborted();
+  return resolved?.sources.find((source) => !source.notice);
 }
 
 /**

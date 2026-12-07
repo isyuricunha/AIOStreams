@@ -291,6 +291,10 @@ export const Env = cleanEnv(process.env, {
     default: Object.freeze([]),
     desc: 'Exact per-principal and per-credential HTTPS origins for Venaryo HTTP playback.',
   }),
+  VENARYO_AUTO_MEDIATED_SELECTION_ENABLED: bool({
+    default: false,
+    desc: 'Allow the first-party Venaryo route to consider authorized automatic mediated source selection.',
+  }),
   VENARYO_SOFTWARE_TRANSCODE_MODES: venaryoSoftwareModes({
     default: Object.freeze([]),
     desc: 'Exact software conversion modes allowed when a supported Venaryo route explicitly enables them.',

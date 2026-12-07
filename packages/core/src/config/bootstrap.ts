@@ -41,6 +41,13 @@ export const bootstrap = {
     maxInputBytes: Env.VENARYO_FFMPEG_MAX_INPUT_BYTES,
     maxOutputBytes: Env.VENARYO_FFMPEG_MAX_OUTPUT_BYTES,
   }),
+  // This startup gate is not a per-viewer grant or permission for direct delivery.
+  venaryoAutoMediatedSelectionEnabled:
+    Env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED &&
+    Env.VENARYO_HTTP_PLAYBACK_ENABLED &&
+    Env.VENARYO_HTTP_PLAYBACK_ORIGINS.some(
+      ({ credentialScope }) => credentialScope === 'public-direct'
+    ),
   venaryoSoftwareTranscode: Object.freeze({
     modes: Env.VENARYO_SOFTWARE_TRANSCODE_MODES,
     // Encoding consumes one slot inside the ordinary HLS worker budget, not outside it.

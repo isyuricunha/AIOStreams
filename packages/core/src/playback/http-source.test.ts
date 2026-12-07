@@ -344,3 +344,138 @@ test('probe cancellation and range abandonment release limited capacity', async 
     206
   );
 });
+
+test('the exact opening yields one reusable reader with a separately owned lease', async () => {
+  const requests: string[] = [];
+  const transport = createHttpSourceOperations(
+    [grant],
+    {},
+    async (_grant, url, headers) => {
+      assert.equal(url.href, source.url);
+      requests.push(headers.range);
+      if (requests.length === 1) {
+        assert.equal(headers['if-match'], undefined);
+        return partial(0, 4096);
+      }
+      assert.equal(headers['if-match'], '"fixture-v1"');
+      return partial(100, 120);
+    }
+  );
+  const opening = new AbortController();
+  const lease = new AbortController();
+  const result = await transport.inspectProgressiveOpening(source, {
+    signal: opening.signal,
+    leaseSignal: lease.signal,
+  });
+  assert.equal(result.kind, 'opened');
+  assert.deepEqual(requests, ['bytes=0-4095']);
+  assert.equal(result.reader.size, media.length);
+  assert.deepEqual(Object.keys(result.reader).sort(), ['open', 'size']);
+
+  // Ending the successful request budget must not revoke its owner's reader.
+  opening.abort();
+  const bytes = await result.reader.open(100, 120, signal());
+  assert.deepEqual(
+    Buffer.concat(await bytes.toArray()),
+    media.subarray(100, 120)
+  );
+  assert.deepEqual(requests, ['bytes=0-4095', 'bytes=100-119']);
+  lease.abort();
+  await assert.rejects(
+    result.reader.open(100, 120, signal()),
+    reason('cancelled')
+  );
+  assert.equal(requests.length, 2);
+});
+
+test('ordinary HTTP errors, empty responses and unconfirmed media never prove absence', async () => {
+  for (const makeResponse of [
+    () => response(401),
+    () => response(403),
+    () => response(404),
+    () => response(410),
+    () => response(412),
+    () => response(416),
+    () => response(429),
+    () => response(500),
+    () => response(200),
+    () =>
+      response(
+        200,
+        { 'content-type': 'text/html' },
+        Readable.from(['<html>Fixture</html>'])
+      ),
+    () =>
+      response(
+        206,
+        { 'content-range': 'bytes 0-4095/5120' },
+        Readable.from([media.subarray(0, 4096)])
+      ),
+    () => partial(0, 4096, 'W/"weak"'),
+    () => partial(0, 4096, '"fixture-v1"', Buffer.alloc(4096, 0x41)),
+  ]) {
+    let sent = 0;
+    const transport = createHttpSourceOperations([grant], {}, async () => {
+      sent++;
+      return makeResponse();
+    });
+    const result = await transport.inspectProgressiveOpening(source, {
+      signal: signal(),
+    });
+    assert.equal(result.kind, 'inconclusive');
+    assert.deepEqual(Object.keys(result).sort(), ['kind', 'reason']);
+    assert.equal(sent, 1);
+  }
+});
+
+test('policy refusal, cancelled owner, and transport failure are inconclusive and sanitized', async () => {
+  let sends = 0;
+  const transport = createHttpSourceOperations([grant], {}, async () => {
+    sends++;
+    throw new Error('fixture diagnostic is not safe to surface');
+  });
+  assert.deepEqual(
+    await transport.inspectProgressiveOpening(
+      { ...source, credentialScope: 'another-credential' },
+      { signal: signal() }
+    ),
+    { kind: 'inconclusive', reason: 'not-authorized' }
+  );
+  assert.deepEqual(
+    await transport.inspectProgressiveOpening(source, {
+      signal: signal(),
+      leaseSignal: AbortSignal.abort(),
+    }),
+    { kind: 'inconclusive', reason: 'cancelled' }
+  );
+  assert.equal(sends, 0);
+  assert.deepEqual(
+    await transport.inspectProgressiveOpening(source, { signal: signal() }),
+    { kind: 'inconclusive', reason: 'transport' }
+  );
+  assert.equal(sends, 1);
+});
+
+test('a deadline during the one exact opening stays inconclusive', async () => {
+  // A fixture holds the event loop like a connected socket while the unref'ed deadline runs.
+  const keepAlive = setInterval(() => {}, 1000);
+  const transport = createHttpSourceOperations(
+    [grant],
+    { timeoutMs: 20 },
+    async (_, __, ___, abort) => {
+      return new Promise((_, reject) =>
+        abort.addEventListener('abort', () => reject(abort.reason), {
+          once: true,
+        })
+      );
+    }
+  );
+  try {
+    assert.deepEqual(
+      await transport.inspectProgressiveOpening(source, { signal: signal() }),
+      { kind: 'inconclusive', reason: 'timeout' }
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
+});

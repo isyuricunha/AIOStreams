@@ -57,7 +57,11 @@ vi.mock('@aiostreams/core', () => ({
   writePlaybackMemo: fixture.writeLegacy,
 }));
 
-import { resolvePlayback, resolveVenaryoSource } from './resolve.js';
+import {
+  resolvePlayback,
+  resolveVenaryoLeadingSource,
+  resolveVenaryoSource,
+} from './resolve.js';
 
 function context() {
   return {
@@ -144,6 +148,28 @@ describe('private Venaryo selected-source resolution', () => {
     expect(fixture.legacyPointers.get(fixture.extra)).toBe(
       'existing older legacy version'
     );
+    expect(fixture.readLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeMore).not.toHaveBeenCalled();
+  });
+
+  it('returns the native first version with exactly one private resolve and no shared pointers', async () => {
+    const ctx = context();
+    const engine = await ctx.engine();
+    const getStreams = vi.spyOn(engine, 'getStreams');
+    ctx.engine = async () => engine;
+    await expect(
+      resolveVenaryoLeadingSource(
+        ctx,
+        movie,
+        fixture.itemId,
+        new AbortController().signal
+      )
+    ).resolves.toMatchObject({
+      msid: fixture.chosen,
+      url: 'https://fixture.example/show-a.mp4',
+    });
+    expect(getStreams).toHaveBeenCalledExactlyOnceWith(movie.i, movie.t);
     expect(fixture.readLegacy).not.toHaveBeenCalled();
     expect(fixture.writeLegacy).not.toHaveBeenCalled();
     expect(fixture.writeMore).not.toHaveBeenCalled();

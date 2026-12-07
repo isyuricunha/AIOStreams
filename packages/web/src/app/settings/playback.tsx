@@ -15,7 +15,8 @@ import {
   type SegmentAction,
   type SegmentType,
 } from '@/lib/settings';
-import { useFeature } from '@/lib/jellyfin/server-info';
+import { useFeature, useServerInfo } from '@/lib/jellyfin/server-info';
+import { currentHost } from '@/lib/hosts';
 import { SettingsCard } from './_components/settings-card';
 import { BadgesRow, QuickFiltersRow } from './_components/version-settings';
 import { seconds } from './_components/common';
@@ -74,6 +75,10 @@ export function PlaybackSection() {
   const { prefs, update, locked } = usePlaybackPrefs();
   const [autoPlay, setAutoPlay] = useSetting(settings.playback.autoPlayFirst);
   const [preload, setPreload] = useSetting(settings.playback.preloadVersions);
+  const [venaryoAutomatic, setVenaryoAutomatic] = useSetting(
+    settings.playback.venaryoAutomatic
+  );
+  const { stock } = useServerInfo();
   const [nextPrompt, setNextPrompt] = useSetting(settings.next.prompt);
   const [nextLead, setNextLead] = useSetting(settings.next.lead);
   const [nextCountdown, setNextCountdown] = useSetting(settings.next.countdown);
@@ -121,6 +126,17 @@ export function PlaybackSection() {
           value={preload}
           onValueChange={setPreload}
         />
+        {!stock &&
+          currentHost().name === 'browser' &&
+          window.location.protocol === 'https:' && (
+            <Switch
+              side="right"
+              label={t`Prepare automatic playback on the server`}
+              help={t`For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way.`}
+              value={venaryoAutomatic}
+              onValueChange={setVenaryoAutomatic}
+            />
+          )}
         <QuickFiltersRow />
         <BadgesRow />
       </SettingsCard>

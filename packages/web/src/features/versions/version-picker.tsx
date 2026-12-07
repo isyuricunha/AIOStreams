@@ -18,6 +18,7 @@ import {
 } from '@/lib/downloads';
 import { chosenPlayer } from '@/lib/playback/player-choice';
 import { streamsItself } from '@/lib/playback/stream';
+import { stageVenaryoAutomaticIntent } from '@/lib/playback/venaryo-automatic';
 import { useSession } from '@/lib/jellyfin/session';
 import { party } from '@/lib/party/party';
 import {
@@ -163,7 +164,8 @@ export function VersionPickerProvider({
   const addDownloads = useAddDownloads();
   const downloaded = useFindDownloaded();
   const [autoPick] = useSetting(settings.playback.autoPlayFirst);
-  const { base } = useSession().client;
+  const { client } = useSession();
+  const { base } = client;
   const latest = React.useRef({
     straight,
     queryClient,
@@ -173,6 +175,7 @@ export function VersionPickerProvider({
     downloaded,
     autoPick,
     base,
+    client,
   });
   latest.current = {
     straight,
@@ -183,6 +186,7 @@ export function VersionPickerProvider({
     downloaded,
     autoPick,
     base,
+    client,
   };
 
   const value = React.useMemo<PickerValue>(() => {
@@ -203,6 +207,18 @@ export function VersionPickerProvider({
         chosenPlayer().kind !== 'link' &&
         party.state()?.status !== 'live'
       ) {
+        if (
+          !last &&
+          startMs === 0 &&
+          !playlist &&
+          item.Type === 'Movie' &&
+          currentHost().name === 'browser' &&
+          chosenPlayer().kind === 'app' &&
+          settings.playback.venaryoAutomatic.read() &&
+          settings.player.quality.read() === 0
+        ) {
+          stageVenaryoAutomaticIntent(item.Id!, latest.current.client);
+        }
         navigate(to.play(item.Id!, last?.id ?? '', startMs, playlist), {
           replace,
         });

@@ -1,13 +1,27 @@
 import type { Request, RequestHandler } from 'express';
-import { config as appConfig, UserRepository } from '@aiostreams/core';
+import {
+  config as appConfig,
+  preparePlaybackAttempts,
+  TICKS_PER_MS,
+  UserRepository,
+  type HealthSource,
+} from '@aiostreams/core';
 import {
   venaryoFreshContext,
   venaryoRequestBearer,
   type JellyfinRequestContext,
 } from './context.js';
 import { decodeForRequest } from './items.js';
-import { resolveVenaryoSource } from './resolve.js';
-import { createVenaryoHlsRouter } from './venaryo-hls-router.js';
+import {
+  resolveVenaryoLeadingSource,
+  resolveVenaryoSource,
+} from './resolve.js';
+import {
+  createVenaryoHlsRouter,
+  type VenaryoAutomaticMediaSource,
+  type VenaryoPreparedSource,
+} from './venaryo-hls-router.js';
+import { prepareAutomaticVenaryo } from './venaryo-automatic-prepare.js';
 import {
   createVenaryoRuntime,
   type VenaryoRuntime,
@@ -16,6 +30,7 @@ import {
 import {
   publicVenaryoSource,
   venaryoAudioOnlyRequest,
+  venaryoAutomaticRemuxClient,
   venaryoAudioOnlyPlan,
   venaryoVideoEncodeRequest,
   venaryoVideoEncodePlan,
@@ -27,6 +42,7 @@ import {
 
 interface Mounted {
   readonly origin: string;
+  readonly automatic: boolean;
   readonly hls: ReturnType<
     typeof createVenaryoHlsRouter<JellyfinRequestContext | undefined>
   >;
@@ -34,6 +50,15 @@ interface Mounted {
 }
 
 let mounted: Mounted | undefined;
+
+/** One leading eligible representation only. An HTTP error is not proof to reorder. */
+const AUTO_PREPARATION_LIMITS = {
+  maxAttempts: 1,
+  parallel: 1,
+  budgetMs: 10_000,
+  cleanupMs: 1000,
+} as const;
+const MAX_AUTOMATIC_DURATION_SECONDS = 7200;
 
 /** Call after normal DB/runtime settings startup, and never touch disabled paths. */
 export function initializeVenaryoPlayback(): void {
@@ -58,6 +83,9 @@ export function initializeVenaryoPlayback(): void {
     appConfig.mediaInfo.ffprobePath
   );
   if (!runtime) return;
+  const automatic =
+    appConfig.bootstrap.venaryoAutoMediatedSelectionEnabled &&
+    typeof runtime.inspectSource === 'function';
   const software = appConfig.bootstrap.venaryoSoftwareTranscode;
   const allowedSoftware = new Set(software.modes);
   const softwareModes = ['audio-only', 'video-only', 'full'] as const;
@@ -90,7 +118,7 @@ export function initializeVenaryoPlayback(): void {
       throw error;
     }
   }
-  const hls = createVenaryoHlsRouter({
+  const hls = createVenaryoHlsRouter<JellyfinRequestContext | undefined>({
     serverOrigin: origin.origin,
     maxSessions: settings.maxArtifacts,
     sessionTtlMs: 4 * 60 * 60 * 1000,
@@ -179,10 +207,192 @@ export function initializeVenaryoPlayback(): void {
       }
       return undefined;
     },
+    ...(automatic && {
+      async prepareAutomatic(
+        { snapshot, owner, revision },
+        request,
+        signal
+      ): Promise<VenaryoPreparedSource | undefined> {
+        if (!snapshot || !venaryoAutomaticRemuxClient(request.deviceProfile))
+          return undefined;
+        const { itemId } = request;
+        const selected = await prepareAutomaticVenaryo<
+          JellyfinRequestContext,
+          HealthSource,
+          VenaryoPreparedSource
+        >(
+          { mode: 'automatic-mediated', itemId },
+          {
+            snapshot,
+            viewerScope: snapshot.userId,
+            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            revision,
+          },
+          {
+            async resolve(authority, exactItemId, resolveSignal) {
+              const decoded = await decodeForRequest(
+                authority.snapshot,
+                exactItemId
+              );
+              if (
+                decoded?.kind !== 'descriptor' ||
+                (decoded.descriptor.k !== 'movie' &&
+                  decoded.descriptor.k !== 'episode')
+              )
+                return [];
+              resolveSignal.throwIfAborted();
+              const leading = await resolveVenaryoLeadingSource(
+                authority.snapshot,
+                decoded.descriptor,
+                exactItemId,
+                resolveSignal
+              );
+              if (!leading) return [];
+              const url = publicVenaryoSource(leading);
+              // No unnamed selection that would change available subtitle
+              // behavior or rely on a different, unapproved HTTP origin.
+              if (
+                !url ||
+                leading.subtitles.length !== 0 ||
+                !settings.origins.some(
+                  ({ principalScope, credentialScope, origin }) =>
+                    principalScope === authority.viewerScope &&
+                    credentialScope === authority.credentialScope &&
+                    origin === new URL(url).origin
+                )
+              )
+                return [{ id: leading.msid, delivery: 'native' }];
+              return [
+                {
+                  id: leading.msid,
+                  delivery: 'mediated',
+                  source: {
+                    principalScope: authority.viewerScope,
+                    credentialScope: authority.credentialScope,
+                    url,
+                  },
+                },
+              ];
+            },
+            async open(_authority, candidate, candidateSignal) {
+              const owned = new AbortController();
+              const leaseSignal = AbortSignal.any([
+                candidateSignal,
+                owned.signal,
+              ]);
+              let retained = false;
+              try {
+                // This is the actual opened/strong-validator-pinned reader,
+                // not a health ping followed by reopening another resource.
+                const lease = await runtime.inspectSource(
+                  candidate.source,
+                  leaseSignal
+                );
+                if (!lease) return { kind: 'unknown' };
+                const observed = await lease.observe(leaseSignal);
+                const runtimeTicks = Math.round(
+                  observed.durationSeconds * 1000 * TICKS_PER_MS
+                );
+                if (
+                  observed.durationSeconds > MAX_AUTOMATIC_DURATION_SECONDS ||
+                  !Number.isSafeInteger(runtimeTicks) ||
+                  runtimeTicks < 1
+                )
+                  return { kind: 'unknown' };
+                const plan = venaryoInitialPlan(
+                  observed,
+                  request.deviceProfile
+                );
+                // No proactive software worker. Manual/native fallback is
+                // unchanged for cases that actually require conversion.
+                if (plan?.mode !== 'remux') return { kind: 'unknown' };
+                const video = observed.tracks.find(
+                  (track) =>
+                    track.index === plan.video.index && track.type === 'video'
+                );
+                const audio =
+                  plan.audio &&
+                  observed.tracks.find(
+                    (track) =>
+                      track.index === plan.audio?.index &&
+                      track.type === 'audio'
+                  );
+                if (
+                  !video?.width ||
+                  !video.height ||
+                  (plan.audio && !audio?.channels)
+                )
+                  return { kind: 'unknown' };
+                const media: VenaryoAutomaticMediaSource = {
+                  Id: candidate.id,
+                  Type: 'Default',
+                  Container: 'ts',
+                  RunTimeTicks: runtimeTicks,
+                  MediaStreams: [
+                    {
+                      Type: 'Video',
+                      Index: video.index,
+                      Codec: 'h264',
+                      Width: video.width,
+                      Height: video.height,
+                    },
+                    ...(audio?.channels
+                      ? [
+                          {
+                            Type: 'Audio' as const,
+                            Index: audio.index,
+                            Codec: 'aac' as const,
+                            Channels: audio.channels,
+                          },
+                        ]
+                      : []),
+                  ],
+                  ...(audio && { DefaultAudioStreamIndex: audio.index }),
+                  DefaultSubtitleStreamIndex: -1,
+                  aiostreams: { id: candidate.id },
+                };
+                leaseSignal.throwIfAborted();
+                retained = true;
+                return {
+                  kind: 'prepared',
+                  exact: candidate,
+                  lease: {
+                    async release() {
+                      owned.abort();
+                    },
+                    prepared: {
+                      target: { itemId, sourceId: candidate.id },
+                      container: 'mpegts',
+                      automaticMediaSource: media,
+                      start: (jobSignal, expiresAt) =>
+                        lease.start(plan, jobSignal, { expiresAt }),
+                    },
+                  },
+                };
+              } finally {
+                if (!retained) owned.abort();
+              }
+            },
+            isCurrent: (authority) =>
+              UserRepository.isAuthorizationRevisionCurrent(
+                owner.uuid,
+                owner.profile.id,
+                authority.revision
+              ),
+            prepareRanked: preparePlaybackAttempts,
+          },
+          AUTO_PREPARATION_LIMITS,
+          signal
+        );
+        return selected
+          ? { ...selected.prepared, release: () => selected.release() }
+          : undefined;
+      },
+    }),
     isCurrent: ({ uuid, profileId, revision }) =>
       UserRepository.isAuthorizationRevisionCurrent(uuid, profileId, revision),
   });
-  mounted = { origin: origin.origin, hls, runtime };
+  mounted = { origin: origin.origin, automatic, hls, runtime };
 }
 
 /** Media cookies are processed only by this router, before generic Jellyfin auth. */
@@ -214,6 +424,10 @@ export function advertisesVenaryoPlayback(req: Request): boolean {
         credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE
     )
   );
+}
+
+export function advertisesVenaryoAutomaticMediated(req: Request): boolean {
+  return !!mounted?.automatic && advertisesVenaryoPlayback(req);
 }
 
 export async function revokeVenaryoViewer(

@@ -1,0 +1,224 @@
+/* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  makeVenaryoStartupTransition,
+  stageVenaryoAutomaticIntent,
+  takeVenaryoAutomaticIntent,
+} from './venaryo-automatic.js';
+import { playPreparedVenaryo } from './venaryo-automatic-engine.js';
+import type { EngineEvent, EngineFactory, EngineFile } from './engine.js';
+
+const viewer = Object.freeze({});
+const selection = { itemId: 'test-item', sourceId: '', startMs: 0 };
+
+test('only a transient actual play intent is consumed exactly once', () => {
+  assert.equal(takeVenaryoAutomaticIntent(selection), undefined);
+  stageVenaryoAutomaticIntent(selection.itemId, viewer);
+  assert.equal(takeVenaryoAutomaticIntent(selection)?.viewer, viewer);
+  assert.equal(takeVenaryoAutomaticIntent(selection), undefined);
+});
+
+test('explicit named playback, resume, playlist and changed target cannot consume an automatic intent', () => {
+  for (const invalid of [
+    { itemId: 'different' },
+    { sourceId: 'chosen' },
+    { startMs: 8000 },
+    { playlist: 'queue' },
+  ]) {
+    stageVenaryoAutomaticIntent(selection.itemId, viewer);
+    assert.equal(
+      takeVenaryoAutomaticIntent({ ...selection, ...invalid }),
+      undefined
+    );
+    assert.equal(takeVenaryoAutomaticIntent(selection), undefined);
+  }
+});
+
+const file: EngineFile = {
+  item: { Id: 'fixture' },
+  source: { Id: 'checked-source' },
+  url: 'unused-original-placeholder',
+  startMs: 0,
+  volume: { volume: 0.8, muted: false },
+  headers: { 'X-Provider': 'not forwarded' },
+  prefs: {},
+  subtitles: [],
+  subtitleDelayMs: 0,
+};
+const tick = () => Promise.resolve();
+
+function harness() {
+  const lost = new AbortController();
+  let claimed = false;
+  let closes = 0;
+  let early = 0;
+  let send: (event: EngineEvent) => void = () => assert.fail('no engine');
+  const loads: EngineFile[] = [];
+  const events: EngineEvent[] = [];
+  const retries: number[] = [];
+  const lease = {
+    sourceId: file.source.Id!,
+    source: file.source,
+    url: 'https://fixture.example.test/safe/index.m3u8',
+    lost: lost.signal,
+    claim() {
+      if (claimed || lost.signal.aborted) return false;
+      claimed = true;
+      return true;
+    },
+    async close() {
+      closes++;
+    },
+  };
+  const inner: EngineFactory = (emit) => {
+    send = emit;
+    return {
+      load: (value) => loads.push(value),
+      close() {},
+      setPaused() {},
+      seek() {},
+      setVolume() {},
+      setAudio() {},
+      setSubtitle() {},
+      setSubtitles() {},
+    };
+  };
+  const player = playPreparedVenaryo(
+    inner,
+    lease,
+    () => early++,
+    (value) => retries.push(value),
+    'fixture failure'
+  )((event) => events.push(event), {});
+  return {
+    lease,
+    player,
+    lost,
+    loads,
+    events,
+    retries,
+    send: (event: EngineEvent) => send(event),
+    get closes() {
+      return closes;
+    },
+    get early() {
+      return early;
+    },
+  };
+}
+
+test('skips StrictMode style cancelled mount; actual playback adopts one credential-free exact URL', async () => {
+  const h = harness();
+  h.player.load(file);
+  h.player.close();
+  h.player.load(file);
+  await tick();
+  assert.deepEqual(h.loads, [
+    {
+      ...file,
+      url: h.lease.url,
+      source: { ...file.source, Container: 'ts' },
+      headers: undefined,
+    },
+  ]);
+  h.player.close();
+  assert.equal(h.closes, 1);
+});
+
+test('invalid or revoked grant before the first frame preserves existing initial choice', async () => {
+  const wrongSource = harness();
+  wrongSource.player.load({ ...file, source: { Id: 'unselected' } });
+  await tick();
+  assert.equal(wrongSource.early, 1);
+  assert.deepEqual(wrongSource.loads, []);
+  const expired = harness();
+  expired.player.load(file);
+  await tick();
+  expired.lost.abort();
+  assert.equal(expired.early, 1);
+  assert.equal(expired.closes, 1);
+  assert.deepEqual(expired.events, []);
+});
+
+test('an active lease failure reports natively and retry neither reopens the old grant nor changes source itself', async () => {
+  const h = harness();
+  h.player.load(file);
+  await tick();
+  h.send({ type: 'state', state: { started: true } });
+  h.lost.abort();
+  assert.equal(h.early, 0);
+  assert.equal(h.closes, 1);
+  assert.equal(h.events.at(-1)?.type, 'failed');
+  h.player.load({ ...file, startMs: 30_000 });
+  await tick();
+  assert.deepEqual(h.retries, [30_000]);
+  assert.equal(h.loads.length, 1);
+});
+
+test('a terminal startup transition can search and move at most once', async () => {
+  const deferred = Promise.withResolvers<string | undefined>();
+  const lifetime = new AbortController();
+  let calls = 0;
+  const played: [string, number][] = [];
+  const go = makeVenaryoStartupTransition(
+    () => true,
+    () => {
+      calls++;
+      return deferred.promise;
+    },
+    (id, at) => {
+      played.push([id, at]);
+      return true;
+    }
+  );
+  const first = go(0, lifetime.signal);
+  assert.equal(await go(0, lifetime.signal), false);
+  deferred.resolve('next-native-source');
+  assert.equal(await first, true);
+  assert.equal(await go(0, lifetime.signal), false);
+  assert.equal(calls, 1);
+  assert.deepEqual(played, [['next-native-source', 0]]);
+});
+
+test('terminal navigation cannot outlive the visible action or player signal', async () => {
+  for (const change of ['owner', 'abort', 'no next', 'error']) {
+    const deferred = Promise.withResolvers<string | undefined>();
+    const lifetime = new AbortController();
+    let same = true;
+    const go = makeVenaryoStartupTransition(
+      () => same,
+      () => deferred.promise,
+      () => assert.fail('navigation lost its authority')
+    );
+    const done = go(0, lifetime.signal);
+    if (change === 'owner') same = false;
+    if (change === 'abort') lifetime.abort();
+    if (change === 'error')
+      deferred.reject(new Error('native list not available'));
+    else deferred.resolve(change === 'no next' ? undefined : 'other-source');
+    assert.equal(await done, false);
+  }
+});
+
+test('unowned, expired and invalid starts never ask for candidates', async () => {
+  const alive = new AbortController();
+  const expired = new AbortController();
+  expired.abort();
+  const go = makeVenaryoStartupTransition(
+    () => true,
+    () => assert.fail('should not have fetched'),
+    () => assert.fail('should not have played')
+  );
+  assert.equal(await go(Infinity, alive.signal), false);
+  assert.equal(await go(-1, alive.signal), false);
+  assert.equal(await go(0, expired.signal), false);
+  assert.equal(
+    await makeVenaryoStartupTransition(
+      () => false,
+      () => assert.fail('action unowned'),
+      () => assert.fail('should not have played')
+    )(0, alive.signal),
+    false
+  );
+});

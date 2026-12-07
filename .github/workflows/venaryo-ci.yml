@@ -13,7 +13,20 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.check_name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            check_name: validate
+            node_arch: x64
+            deb_arch: amd64
+          - runner: ubuntu-24.04-arm
+            check_name: validate (linux-arm64)
+            node_arch: arm64
+            deb_arch: arm64
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -24,10 +37,17 @@ jobs:
           node-version: 24
       - name: Enable the repository's pinned pnpm
         run: corepack enable
-      - name: Install FFmpeg for playback tests
+      - name: Verify native architecture and install media test tools
+        env:
+          EXPECTED_NODE_ARCH: ${{ matrix.node_arch }}
+          EXPECTED_DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
+          test "$(node -p 'process.platform + "/" + process.arch')" = "linux/$EXPECTED_NODE_ARCH"
+          test "$(dpkg --print-architecture)" = "$EXPECTED_DEB_ARCH"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
+          test -x /usr/bin/ffmpeg
+          test -x /usr/bin/ffprobe
           /usr/bin/ffmpeg -version
           /usr/bin/ffprobe -version
       - name: Install dependencies

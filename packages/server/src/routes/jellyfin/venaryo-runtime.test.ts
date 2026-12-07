@@ -18,6 +18,7 @@ const calls = vi.hoisted(() => ({
   probeTransport: vi.fn(),
   probe: vi.fn(),
   openProgressiveReader: vi.fn(),
+  inspectProgressiveOpening: vi.fn(),
   read: vi.fn(),
   start: vi.fn(),
   videoSourceAdmitted: vi.fn(),
@@ -101,6 +102,7 @@ beforeEach(() => {
   calls.createReader.mockReturnValue({
     probeTransport: calls.probeTransport,
     openProgressiveReader: calls.openProgressiveReader,
+    inspectProgressiveOpening: calls.inspectProgressiveOpening,
     close: calls.closeReader,
   });
   calls.openProgressiveReader.mockResolvedValue({
@@ -438,5 +440,57 @@ describe('Venaryo server runtime composition', () => {
     expect(settled).not.toHaveBeenCalled();
     workerClosed.resolve();
     await expect(close).rejects.toThrow(/^Venaryo runtime: cleanup-failed$/);
+  });
+});
+
+describe('exact managed admission in the runtime', () => {
+  it('probes and launches against the inspected reader without reopening or generic health checks', async () => {
+    const runtime = create()!;
+    const reader = { size: 16, open: calls.read };
+    calls.inspectProgressiveOpening.mockResolvedValue({
+      kind: 'opened',
+      reader,
+    });
+    try {
+      const owner = new AbortController();
+      const lease = (await runtime.inspectSource(source, owner.signal))!;
+      const { signal, leaseSignal } =
+        calls.inspectProgressiveOpening.mock.calls[0][1];
+      expect(signal).toBe(leaseSignal);
+      expect(calls.inspectProgressiveOpening).toHaveBeenCalledExactlyOnceWith(
+        source,
+        {
+          signal: expect.any(AbortSignal),
+          leaseSignal: expect.any(AbortSignal),
+        }
+      );
+      await lease.observe(owner.signal);
+      const observed = calls.observe.mock.calls[0][0] as ProgressiveHttpReader;
+      lease.start(plan, owner.signal, { expiresAt: 240 });
+      expect(calls.start.mock.calls[0][0].reader).toBe(observed);
+      expect(calls.openProgressiveReader).not.toHaveBeenCalled();
+      expect(calls.probe).not.toHaveBeenCalled();
+      owner.abort();
+      expect(signal.aborted).toBe(true);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('keeps an inconclusive opening from creating a lease, exact probe, or worker', async () => {
+    const runtime = create()!;
+    calls.inspectProgressiveOpening.mockResolvedValue({
+      kind: 'inconclusive',
+      reason: 'invalid-range',
+    });
+    try {
+      expect(await runtime.inspectSource(source)).toBeUndefined();
+      expect(calls.inspectProgressiveOpening).toHaveBeenCalledOnce();
+      expect(calls.openProgressiveReader).not.toHaveBeenCalled();
+      expect(calls.observe).not.toHaveBeenCalled();
+      expect(calls.start).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
   });
 });

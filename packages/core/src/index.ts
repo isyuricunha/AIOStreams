@@ -141,6 +141,7 @@ export {
   type ExactSourceObservation,
 } from './playback/exact-source-probe.js';
 export { planPlayback } from './playback/plan.js';
+export { preparePlaybackAttempts } from './playback/selection-executor.js';
 export { normalizeJellyfinPlaybackProfile } from './playback/jellyfin-profile.js';
 export {
   discoverLocalFfmpegCapabilities,

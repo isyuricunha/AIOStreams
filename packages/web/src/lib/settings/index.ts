@@ -563,6 +563,10 @@ export const settings = {
       'aiostreams-web-skip-versions',
     ]),
     preloadVersions: syncedFlag('preloadVersions'),
+    venaryoAutomatic: device<boolean>(
+      'aiostreams-web-venaryo-automatic',
+      false
+    ),
     chapterSkips: syncedFlag('chapterSkips', true, [
       'aiostreams-desktop-chapter-skips',
     ]),
