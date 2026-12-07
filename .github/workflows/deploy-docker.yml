@@ -1,267 +1,156 @@
-name: Build and Deploy Docker Images
+name: Venaryo container distribution
 
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: Git Ref
-        required: true
+      tag:
+        description: Published Venaryo release tag (optional for a dry run)
         type: string
+        required: false
+      publish:
+        description: Publish this released version to GHCR
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: venaryo-container-distribution
+  cancel-in-progress: false
 
 jobs:
-  setup:
-    name: Setup
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
+  candidate:
+    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, actions: read }
     outputs:
-      tags: ${{ steps.tags.outputs.tags }}
-      channel: ${{ steps.tags.outputs.channel }}
+      sha: ${{ steps.candidate.outputs.sha }}
+      version: ${{ steps.candidate.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Calculate tags
-        id: tags
+          persist-credentials: false
+      - name: Resolve a candidate reachable from the selected Venaryo revision
+        id: candidate
         env:
-          INPUT_REF: ${{ inputs.ref }}
+          TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          declare TAGS=""
-          case "${INPUT_REF}" in
-          v[0-9]*.[0-9]*.[0-9]*)
-            TAGS="${INPUT_REF}"
-            if [[ "$(git rev-parse origin/main)" = "$(git rev-parse "${INPUT_REF}")" ]]; then
-              MAJOR_MINOR=$(echo "${INPUT_REF}" | sed -E 's/v([0-9]+)\.([0-9]+)\.[0-9]+/\1.\2/')
-              MAJOR=$(echo "${INPUT_REF}" | sed -E 's/v([0-9]+)\.[0-9]+\.[0-9]+/\1/')
-              TAGS="${TAGS} latest v${MAJOR_MINOR} v${MAJOR}"
-            fi
-            CHANNEL="stable"
-            ;;
-          [0-9]*.[0-9]*.[0-9]*-nightly)
-            TAGS="${INPUT_REF} nightly"
-            CHANNEL="nightly"
-            ;;
-          *)
-            echo "Invalid Input Ref: ${INPUT_REF}"
-            exit 1
-            ;;
-          esac
-
-          if [[ -z "${TAGS}" ]]; then
-            echo "Empty Tags!"
-            exit 1
+          set -euo pipefail
+          if [[ -n $TAG ]]; then
+            n='(0|[1-9][0-9]*)'
+            [[ $TAG =~ ^venaryo-v${n}\.${n}\.${n}(-rc\.[1-9][0-9]*)?$ ]]
+            sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+            version=${TAG#venaryo-}
+          else
+            [[ $PUBLISH != true ]] || { echo 'Publishing requires a Venaryo release tag.' >&2; exit 1; }
+            sha=$GITHUB_SHA
+            version="dev-${sha:0:12}"
           fi
-
-          echo "tags=${TAGS}" >> $GITHUB_OUTPUT
-          echo "channel=${CHANNEL}" >> $GITHUB_OUTPUT
+          if [[ $PUBLISH == true ]]; then
+            gh release view "$TAG" --json tagName,isDraft,isPrerelease |
+              jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft | not) and .isPrerelease == ($tag | contains("-rc."))'
+          fi
+          python3 .github/scripts/venaryo-release-gates.py "$sha"
+          printf 'sha=%s\nversion=%s\n' "$sha" "$version" >> "$GITHUB_OUTPUT"
 
   build:
-    name: build (${{ matrix.suffix }})
-    needs: setup
-    permissions:
-      packages: write
-      contents: read
+    name: Build and smoke test (${{ matrix.arch }})
+    needs: candidate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions: { contents: read }
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-            suffix: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            suffix: arm64
-    runs-on: ${{ matrix.runner }}
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      ARCH: ${{ matrix.arch }}
+      SHA: ${{ needs.candidate.outputs.sha }}
+      VERSION: ${{ needs.candidate.outputs.version }}
+      TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.candidate.outputs.sha }}
           fetch-depth: 0
-          ref: ${{ inputs.ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Generate metadata
-        run: node scripts/generateMetadata.cjs --channel=${{ needs.setup.outputs.channel }}
-
-      - name: Build & Push
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          platforms: ${{ matrix.platform }}
-          push: true
-          context: .
-          file: ./Dockerfile
-          outputs: type=image,name=ghcr.io/viren070/aiostreams,push-by-digest=true,name-canonical=true
-          cache-from: type=gha,scope=${{ matrix.suffix }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.suffix }}
-
-      - name: Export digest
-        run: echo "${{ steps.build.outputs.digest }}" > "/tmp/${{ matrix.suffix }}"
-
-      - name: Upload digest artifact
-        uses: actions/upload-artifact@v7
-        with:
-          path: /tmp/${{ matrix.suffix }}
-          archive: false
-          retention-days: 1
-
-  merge:
-    name: Merge manifests
-    needs: [setup, build]
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-      contents: read
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v8
-        with:
-          path: /tmp/digests
-          pattern: '{amd64,arm64}'
-          merge-multiple: true
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Create and push manifests
-        env:
-          TAGS: ${{ needs.setup.outputs.tags }}
+          persist-credentials: false
+      - name: Export an attested native image without registry credentials
         run: |
-          for tag in ${TAGS}; do
-            docker buildx imagetools create \
-              -t "viren070/aiostreams:${tag}" \
-              -t "ghcr.io/viren070/aiostreams:${tag}" \
-              "ghcr.io/viren070/aiostreams@$(cat /tmp/digests/amd64)" \
-              "ghcr.io/viren070/aiostreams@$(cat /tmp/digests/arm64)"
-          done
-
-      - name: Send Discord Notification
-        env:
-          CHANNEL: ${{ needs.setup.outputs.channel }}
-          TAGS: ${{ needs.setup.outputs.tags }}
-        run: |
-          # Determine role based on channel
-          if [ "$CHANNEL" = "stable" ]; then
-            ROLE_ID="<@&1384627130272452638>"
-            COLOR=5763719  # Green
-            TITLE="🎉 Stable Release"
+          set -euo pipefail
+          case "$ARCH:$(uname -m)" in amd64:x86_64|arm64:aarch64) ;; *) exit 1 ;; esac
+          [[ $(git rev-parse HEAD) == "$SHA" ]]
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          export SOURCE_DATE_EPOCH
+          if [[ -n $TAG ]]; then
+            node scripts/generateMetadata.cjs --ref="$TAG" --commit="$SHA"
           else
-            ROLE_ID="<@&1384627462155272242>"
-            COLOR=15844367  # Orange
-            TITLE="🌙 Nightly Build"
+            node scripts/generateMetadata.cjs --commit="$SHA"
           fi
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform "linux/$ARCH" --target venaryo-local \
+            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --provenance=mode=min --sbom=true \
+            --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.version=$VERSION" \
+            --output "type=oci,dest=$RUNNER_TEMP/$ARCH.tar,rewrite-timestamp=true" .
+      - name: Verify attestations and decode HLS using these exact image bytes
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/$ARCH.tar"
+          skopeo inspect --raw "oci-archive:$archive" > "$RUNNER_TEMP/index.json"
+          jq -e --argjson arches "[\"$ARCH\"]" -f scripts/docker/verify-platforms.jq "$RUNNER_TEMP/index.json"
+          att=$(jq -r '.manifests[] | select(.platform.os == "unknown") | .digest | sub("^sha256:";"")' "$RUNNER_TEMP/index.json")
+          tar -xOf "$archive" "blobs/sha256/$att" |
+            jq -e '[.layers[].annotations["in-toto.io/predicate-type"]] | any(.[]; . == "https://spdx.dev/Document") and any(.[]; startswith("https://slsa.dev/provenance/"))'
+          skopeo --override-os linux --override-arch "$ARCH" copy "oci-archive:$archive" docker-daemon:venaryo:check
+          docker run --pull=never --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            --user 65534:65534 -i --entrypoint /bin/sh venaryo:check < .github/scripts/test-venaryo-packaged-media.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: venaryo-oci-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
-          # Format tags for display (each tag on a new line with bullet points)
-          FORMATTED_TAGS=""
-          for tag in $TAGS; do
-            if [ -z "$FORMATTED_TAGS" ]; then
-              FORMATTED_TAGS="• \`$tag\`"
-            else
-              FORMATTED_TAGS="$FORMATTED_TAGS\n• \`$tag\`"
-            fi
-          done
-
-          # Get current timestamp in ISO 8601 format UTC
-          TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          # Create JSON payload file
-          cat << EOF > discord_payload.json
-          {
-            "content": "$ROLE_ID",
-            "embeds": [
-              {
-                "title": "$TITLE - Docker Images Published",
-                "description": "New Docker images have been built and pushed to registries.",
-                "color": $COLOR,
-                "fields": [
-                  {
-                    "name": "📦 Channel",
-                    "value": "• \`$CHANNEL\`",
-                    "inline": true
-                  },
-                  {
-                    "name": "🏷️ Tags Published",
-                    "value": "$FORMATTED_TAGS",
-                    "inline": false
-                  },
-                  {
-                    "name": "📍 View Images",
-                    "value": "[Docker Hub](https://hub.docker.com/r/viren070/aiostreams) · [GHCR](https://github.com/Viren070/AIOStreams/pkgs/container/aiostreams)",
-                    "inline": false
-                  },
-                  {
-                    "name": "📝 View Release Notes",
-                    "value": "[GitHub](https://github.com/Viren070/AIOStreams/releases/tag/${{ inputs.ref }})",
-                    "inline": false
-                  },
-                  {
-                    "name": "🔗 View Build",
-                    "value": "[GitHub Actions](https://github.com/Viren070/aiostreams/actions/runs/${{ github.run_id }})",
-                    "inline": false
-                  }
-                ],
-                "footer": {
-                  "text": "AIOStreams CI",
-                  "icon_url": "https://github.com/Viren070.png"
-                },
-                "timestamp": "$TIMESTAMP"
-              }
-            ]
-          }
-          EOF
-
-          echo "Sending to Discord:"
-          cat discord_payload.json
-
-          # Send payload to Discord and capture response and status code
-          http_response=$(curl -s -w "\n%{http_code}" -H "Content-Type: application/json" \
-            -X POST \
-            -d @discord_payload.json \
-            "${{ secrets.DISCORD_WEBHOOK_URL }}")
-
-          http_body=$(echo "$http_response" | sed '$d')
-          http_code=$(echo "$http_response" | tail -n1)
-
-          echo "HTTP Status Code: $http_code"
-          echo "Discord Response Body: $http_body"
-
-          if [ "$http_code" != "204" ]; then
-            echo "Error sending to Discord webhook."
-            exit 1
-          fi
-
-          echo "Message sent successfully!"
+  publish:
+    if: inputs.publish
+    needs: [candidate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: venaryo-ghcr
+    permissions: { actions: read, contents: read, packages: write }
+    env:
+      TAG: ${{ inputs.tag }}
+      SHA: ${{ needs.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/archives
+          pattern: venaryo-oci-*
+          merge-multiple: true
+      - name: Recheck release, tag and CI before registry access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/venaryo-release-gates.py "$SHA"
+          remote=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          target=$(awk '/\^\{\}$/ { print $1; found=1 } END { if (!found && NR==1) print $1 }' <<<"$remote")
+          [[ $target == "$SHA" ]]
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft | not) and .isPrerelease == ($tag | contains("-rc."))'
+      - name: Promote the tested native images and verify the published index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          ARCHIVES="$RUNNER_TEMP/archives" bash scripts/docker/publish-index.sh
