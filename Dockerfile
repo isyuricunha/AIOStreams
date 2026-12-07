@@ -171,6 +171,33 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
   && make -j"$(nproc)" ffprobe \
   && strip ffprobe
 
+# Optional local build. Keep production last so standard builds stay distroless.
+FROM node:24.18.1-trixie-slim@sha256:ac39e4b5fcb2b1b34b20364fd58b2e898f3bb80731ee6f62a7536f9df3d6aadc AS venaryo-local
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=busybox:1.37.0-uclibc /bin/wget /usr/local/bin/wget
+COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
+COPY --from=impersonate /impersonate /usr/local/bin/impersonate
+COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
+COPY --from=runtime /runtime /app
+
+ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2 \
+    NODE_OPTIONS="--max-semi-space-size=8 --expose-gc" \
+    FFPROBE_PATH=/usr/bin/ffprobe \
+    VENARYO_FFMPEG_PATH=/usr/bin/ffmpeg
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["/usr/local/bin/node", "/app/scripts/healthcheck.js"]
+EXPOSE ${PORT:-3000}
+
+ENTRYPOINT ["/usr/local/bin/node"]
+CMD ["/app/packages/server/dist/server.js"]
+
 FROM gcr.io/distroless/nodejs24-debian13 AS production
 
 LABEL org.opencontainers.image.title="AIOStreams"

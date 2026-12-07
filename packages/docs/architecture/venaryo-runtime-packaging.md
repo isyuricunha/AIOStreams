@@ -57,31 +57,41 @@ synthetic media, including decoding emitted HLS. Confirm that the executable
 checks passed and the native tests were not skipped. This is not a substitute
 for playing an eligible file through the intended first-party browser and proxy.
 
-## What a separate local-build image would need
+## Optional local container build
 
 Do not bind-mount only a dynamically linked FFmpeg binary into the default
 image. A compatible glibc version does not supply its complete library tree.
 Copying a host's `/usr/lib` into distroless is not a supported alternative.
 
-The simplest candidate is a separate opt-in Debian 13 slim runtime with the
-Debian `ffmpeg` package and its native dependency closure installed in that
-image. Reuse the existing application build, keep the same default production
-stage and entrypoint behavior, and preserve package copyright notices. This
-would be larger than the distroless image. A minimal custom FFmpeg build would
-require separately testing and maintaining the selected demuxers, decoders,
-parsers, bitstream filters, software x264/AAC, HLS muxer, and loopback HTTP
-input and output. Listing codecs at build time would not be sufficient.
+The `venaryo-local` target uses [the official Node 24 Debian 13 slim image](https://github.com/nodejs/docker-node)
+at the same Node patch level as the application builder. It installs Debian's
+signed `ffmpeg` package and runtime dependencies in the container, then copies
+the existing application build and native sidecars. It is larger than the
+default distroless image. The final `production` target and stock Compose image
+are unchanged.
 
-No alternate target is supplied here: a local native binary check cannot verify
-an OCI build. Before shipping such a target, use native amd64 and arm64
-validation runners to build it with no registry export or credentials, load it
-only into each runner's local image store, and test the exact files in the built
-image. Verify the default image still starts and ships no FFmpeg; on the alternate
-image check the actual architecture, binary startup, unresolved libraries, the
-software probes and decoded HLS fixtures, and HLS shutdown cleanup. Keep the
-workflow read-only and omit pushes, writable package permissions, publish/release
-inputs, and deployment actions. See [Docker build targets](https://docs.docker.com/build/building/multi-stage/)
-and [the local image output](https://docs.docker.com/reference/cli/docker/buildx/build/).
+Build and load the optional target on a local Docker host with BuildKit:
+
+```sh
+docker buildx build --load --target venaryo-local --tag aiostreams:venaryo-local .
+```
+
+This loads a local image; it does not push anything to a registry. The target
+sets `VENARYO_FFMPEG_PATH=/usr/bin/ffmpeg` and `FFPROBE_PATH=/usr/bin/ffprobe`.
+It does not enable Venaryo playback, grant origin access, or enable any
+software mode. Verify your own settings before using it. To return to the
+stock image, select your previous image without editing or removing app data.
+
+On `Venaryo`, the packaging-path workflow builds both targets on native amd64
+and arm64 runners, using the runner-local image store only. It checks the
+compiled entrypoint, native SQLite binding and media library loading, then
+encodes and fully decodes generated MPEG-TS HLS with H.264 and AAC-LC. These
+checks exercise the packaged executables without network or provider accounts;
+they do not test the deployed application or an external browser. Only a
+successful run on the respective architecture establishes that the image
+passed these checks. The workflow does not publish images or deploy. See
+[Docker build targets](https://docs.docker.com/build/building/multi-stage/) and
+[the local image output](https://docs.docker.com/reference/cli/docker/buildx/build/).
 
 ## Redistribution
 
@@ -94,4 +104,5 @@ access to matching corresponding source and applicable build/patch material for
 the distributed versions, including [Debian FFmpeg](https://packages.debian.org/source/trixie/ffmpeg)
 and [x264](https://packages.debian.org/trixie/x264). A link to whatever source is
 latest is not a plan for providing the source of the actual released package.
-No image has been published as part of this setup.
+Keep this target local until those obligations are reviewed and met. No image
+has been published as part of this setup.
