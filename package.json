@@ -1,11 +1,11 @@
 {
   "name": "aiostreams",
-  "version": "2.38.1",
+  "version": "0.0.0",
   "description": "AIOStreams brings your Stremio addons, debrid services and Usenet together into one list, filtered, sorted and formatted your way, and plays it in Stremio or in its own apps for every screen.",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "release": "commit-and-tag-version",
+    "release": "python3 .github/scripts/venaryo-release-plan.py",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "metadata": "node scripts/generateMetadata.cjs",
     "update:header-presets": "node scripts/update-header-presets.mjs",

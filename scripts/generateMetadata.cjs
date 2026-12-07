@@ -1,78 +1,49 @@
-const { writeFileSync, mkdirSync } = require('fs');
-const { execSync } = require('child_process');
-const path = require('path');
+const { execFileSync } = require('node:child_process');
+const { mkdirSync, writeFileSync } = require('node:fs');
+const path = require('node:path');
+const { version, description } = require('../package.json');
 
-const channelArg =
-  process.argv
-    .find((arg) => arg.startsWith('--channel='))
-    ?.replace('--channel=', '') || 'stable';
-const refArg =
-  process.argv.find((arg) => arg.startsWith('--ref='))?.replace('--ref=', '') ||
-  null;
-const commitArg =
-  process.argv
-    .find((arg) => arg.startsWith('--commit='))
-    ?.replace('--commit=', '') || null;
-
-const isNightly = channelArg === 'nightly';
-const isDev = channelArg === 'dev';
-
-// Get the version from package.json
-let { version, description } = require('../package.json');
-const os = require('os');
-
-let tag;
-if (isDev && refArg) {
-  tag = refArg;
-} else if (isNightly) {
-  tag = execSync('git describe --tags --abbrev=0').toString().trim();
-} else {
-  if (os.platform() === 'win32') {
-    tag = execSync('git tag --sort=-version:refname')
-      .toString()
-      .trim()
-      .split('\n')[0];
-  } else {
-    tag = execSync('git tag --sort=-version:refname | head -n 1')
-      .toString()
-      .trim();
-  }
-}
-
-// Get the current Git commit hash
-let commitHash;
-if (commitArg) {
-  // Use at most 8 chars to match short hash length from git
-  commitHash = commitArg.substring(0, 8);
-} else {
+const root = path.resolve(__dirname, '..');
+const arg = (name) => process.argv.find((v) => v.startsWith('--' + name + '='))?.split('=').slice(1).join('=');
+const git = (...args) => {
   try {
-    commitHash = execSync('git rev-parse --short HEAD').toString().trim();
+    return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
-    commitHash = 'unknown';
+    return '';
   }
-}
-const commitTime = execSync('git log -1 --format=%cd --date=iso')
-  .toString()
-  .trim();
-
-// Create the version info object
-const versionInfo = {
-  version,
-  description,
-  tag,
-  channel: channelArg,
-  commitHash,
-  buildTime: new Date().toISOString(),
-  commitTime: new Date(commitTime).toISOString(),
 };
-
-// Write the version info to a file
-const outputPath = path.resolve(__dirname, '../resources/metadata.json');
-const outputDir = path.dirname(outputPath);
-// Ensure the output directory exists
-mkdirSync(outputDir, { recursive: true });
-// Write the version info to a JSON file
-const jsonContent = JSON.stringify(versionInfo, null, 2);
-writeFileSync(outputPath, jsonContent, 'utf8');
-// Write the version info to a TypeScript file
-console.log('Version info generated:', versionInfo);
+const sha = git('rev-parse', '--verify', 'HEAD');
+const asserted = arg('commit');
+if (asserted && (!/^[a-f0-9]{7,40}$/.test(asserted) || !sha.startsWith(asserted))) {
+  throw new Error('Build commit does not match the checkout.');
+}
+const numeric = '(?:0|[1-9][0-9]*)';
+const releaseTag = new RegExp('^venaryo-v(' + [numeric,numeric,numeric].join('\\.') + ')(?:-rc\\.([1-9][0-9]{0,5}))?$');
+const ref = arg('ref')?.replace(/^refs\/tags\//, '');
+const tags = sha ? git('tag', '--points-at', sha, '--list', 'venaryo-v*').split('\n')
+  .filter((t) => releaseTag.exec(t)?.[1] === version) : [];
+const stable = tags.find((t) => !releaseTag.exec(t)[2]);
+const candidate = tags.filter((t) => releaseTag.exec(t)[2])
+  .sort((a, b) => Number(releaseTag.exec(b)[2]) - Number(releaseTag.exec(a)[2]))[0];
+if (ref?.startsWith('venaryo-v') && !tags.includes(ref)) {
+  throw new Error('Release tag does not match both the checkout and the package version.');
+}
+const tag = ref?.startsWith('venaryo-v') ? ref : (stable || candidate || 'unreleased');
+const match = releaseTag.exec(tag);
+const channel = match && !match[2] ? 'stable' : 'dev';
+if (arg('channel') && arg('channel') !== channel) {
+  throw new Error('Requested channel does not match the Venaryo release tag.');
+}
+const commitTime = git('show', '-s', '--format=%cI', 'HEAD');
+const epoch = process.env.SOURCE_DATE_EPOCH;
+if (epoch !== undefined && !/^\d+$/.test(epoch)) throw new Error('Invalid SOURCE_DATE_EPOCH.');
+const metadata = {
+  version: match ? tag.slice('venaryo-v'.length) : version,
+  description, tag, channel, commitHash: sha.slice(0, 8) || 'unknown',
+  buildTime: epoch !== undefined ? new Date(Number(epoch) * 1000).toISOString() : (commitTime || 'unknown'),
+  commitTime: commitTime || 'unknown',
+};
+const dir = path.join(root, 'resources');
+mkdirSync(dir, { recursive: true });
+writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify(metadata, null, 2) + '\n');
+console.log('Generated Venaryo metadata:', metadata.tag, metadata.commitHash);

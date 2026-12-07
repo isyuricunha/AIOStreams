@@ -1,61 +1,126 @@
-name: Release
+name: Venaryo release
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare a version PR, publish an RC, or publish the reviewed stable release
+        type: choice
+        required: true
+        default: prepare
+        options: [prepare, rc, stable]
+      release_sha:
+        description: Full SHA of the merged version PR; defaults to the current Venaryo tip
+        type: string
+        required: false
+      rc:
+        description: Candidate number (e.g. 1); leave empty for stable
+        type: string
+        required: false
+
+permissions: {}
+concurrency:
+  group: venaryo-release
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: release
-    runs-on: ubuntu-latest
+  prepare:
+    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo' && inputs.operation == 'prepare'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      actions: write
       contents: write
       pull-requests: write
     steps:
-      - name: Release
-        id: release
-        uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          target-branch: Venaryo
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
-      - name: Trigger Docker Image Publish
-        if: ${{ steps.release.outputs['release_created'] }}
+  release:
+    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo' && (inputs.operation == 'stable' || inputs.operation == 'rc')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: venaryo-release
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select a release commit already present on Venaryo
+        id: source
+        env:
+          INPUT_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          sha="${INPUT_SHA:-$GITHUB_SHA}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Require successful native CI and image checks on this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.release.outputs.tag_name }}
-        run: |
-          gh workflow run --repo ${GITHUB_REPOSITORY} deploy-docker.yml -f ref=${TAG_NAME}
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+        run: python3 .github/scripts/venaryo-release-gates.py "$RELEASE_SHA"
 
-      - name: Trigger Desktop Release
-        if: ${{ steps.release.outputs['packages/desktop--release_created'] }}
+      - name: Verify the merged release PR and extract its reviewed notes
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.release.outputs['packages/desktop--tag_name'] }}
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+          CHANNEL: ${{ inputs.operation }}
+          RC: ${{ inputs.rc }}
         run: |
-          gh workflow run --repo ${GITHUB_REPOSITORY} desktop-release.yml --ref ${TAG_NAME} -f tag=${TAG_NAME}
+          python3 .github/scripts/venaryo-release-plan.py --verify-pr --source-sha "$RELEASE_SHA" \
+            --channel "$CHANNEL" --rc "$RC" --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --output "$GITHUB_OUTPUT"
 
-      - name: Trigger TV Release
-        if: ${{ steps.release.outputs['packages/smart-tv--release_created'] }}
+      - name: Publish only this GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.release.outputs['packages/smart-tv--tag_name'] }}
+          RELEASE_SHA: ${{ steps.plan.outputs.sha }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          CHANNEL: ${{ inputs.operation }}
+          PR: ${{ steps.plan.outputs.pr }}
+        shell: bash
         run: |
-          gh workflow run --repo ${GITHUB_REPOSITORY} smart-tv-release.yml --ref ${TAG_NAME} -f tag=${TAG_NAME}
-
-      - name: Trigger Android Release
-        if: ${{ steps.release.outputs['packages/android--release_created'] }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.release.outputs['packages/android--tag_name'] }}
-        run: |
-          gh workflow run --repo ${GITHUB_REPOSITORY} android-release.yml --ref ${TAG_NAME} -f tag=${TAG_NAME}
-
-      # GitHub marks the newest release latest, and the README's release badge and link follow it.
-      - name: Keep the server's release latest
-        if: ${{ steps.release.outputs['packages/desktop--release_created'] || steps.release.outputs['packages/smart-tv--release_created'] || steps.release.outputs['packages/android--release_created'] }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(gh release list --repo ${GITHUB_REPOSITORY} --exclude-pre-releases --json tagName --jq '[.[].tagName | select(startswith("v"))][0]')
-          gh release edit --repo ${GITHUB_REPOSITORY} "$tag" --latest
+          set -euo pipefail
+          if [[ "$CHANNEL" == stable ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/labels/venaryo%3A%20released" --silent
+          fi
+          # Create the tag on the verified commit, never overwrite a tag, and verify
+          # the live ref before publishing. Reruns can recover a partially created tag.
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$RELEASE_SHA" --silent
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$RELEASE_SHA"
+          flags=(--latest)
+          [[ "$CHANNEL" != rc ]] || flags=(--prerelease --latest=false)
+          if gh release view "$TAG" --json isDraft,isPrerelease --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/existing-release.json"; then
+            jq -e --arg channel "$CHANNEL" \
+              '(.isDraft == false) and (.isPrerelease == ($channel == "rc"))' \
+              "$RUNNER_TEMP/existing-release.json" >/dev/null
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Venaryo ${TAG#venaryo-v}" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}"
+          fi
+          if [[ "$CHANNEL" == stable ]]; then
+            # Remove the pending marker only after the published release is confirmed.
+            # No commenting, registry, dispatch, deployment or cross-repo writes.
+            pending=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq 'any(.[]; .name == "venaryo: release pending")')
+            if [[ "$pending" == true ]]; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" \
+                -f 'labels[]=venaryo: released' --jq 'any(.[]; .name == "venaryo: released")' | grep -qx true
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/venaryo%3A%20release%20pending" --silent
+            fi
+          fi
