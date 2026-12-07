@@ -1997,6 +1997,10 @@ msgstr ""
 msgid "For clocks and times of day, such as the player's clock and the TV guide."
 msgstr ""
 
+#: src/app/settings/playback.tsx
+msgid "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
+msgstr ""
+
 #: src/lib/playback/controller.ts
 msgid "Forced"
 msgstr ""
@@ -3869,6 +3873,10 @@ msgstr ""
 msgid "Posters, backdrops, logos and photos."
 msgstr ""
 
+#: src/app/settings/playback.tsx
+msgid "Prepare automatic playback on the server"
+msgstr ""
+
 #: src/app/settings/theme.tsx
 msgid "Presets"
 msgstr ""
@@ -5466,6 +5474,10 @@ msgstr ""
 msgid "the stream stopped loading"
 msgstr ""
 
+#: src/app/player/page.tsx
+msgid "The stream stopped loading."
+msgstr ""
+
 #: src/lib/streams/index.ts
 msgid "The stream was closed"
 msgstr ""
@@ -5997,6 +6009,12 @@ msgstr ""
 #: src/app/sign-in/page.tsx
 msgid "UUID or alias"
 msgstr ""
+
+#. Application brand name. Keep the spelling unchanged.
+#. js-lingui-explicit-id
+#: src/lib/i18n.ts
+msgid "venaryo.brand"
+msgstr "Venaryo"
 
 #: src/lib/downloads/index.ts
 msgid "Version"

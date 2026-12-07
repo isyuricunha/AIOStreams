@@ -1,5 +1,6 @@
 import { i18n, type Messages } from '@lingui/core';
-import { t } from '@lingui/core/macro';
+import { msg, t } from '@lingui/core/macro';
+import { useLingui } from '@lingui/react';
 import { setFormatLocale } from '@aiostreams/ui/core/format';
 import { setUiText, type uiText } from '@aiostreams/ui/core/text';
 import { messages as sourceMessages } from '@/locales/en-GB.po';
@@ -8,6 +9,17 @@ import { storage } from './storage';
 
 /** The language the app is written in. */
 export const SOURCE_LOCALE = 'en-GB';
+
+const venaryoTitle = msg({
+  id: 'venaryo.brand',
+  message: 'Venaryo',
+  comment: 'Application brand name. Keep the spelling unchanged.',
+});
+
+export function useVenaryoTitle(): string {
+  const { _ } = useLingui();
+  return _(venaryoTitle);
+}
 
 /** Test languages: longer accented text, and the same laid out right to left. */
 const PSEUDO_LOCALES = ['en-XA', 'ar-XB'];

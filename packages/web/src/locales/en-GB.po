@@ -1998,6 +1998,10 @@ msgstr "For a receiver on an optical or ARC link, which gets other surround form
 msgid "For clocks and times of day, such as the player's clock and the TV guide."
 msgstr "For clocks and times of day, such as the player's clock and the TV guide."
 
+#: src/app/settings/playback.tsx
+msgid "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
+msgstr "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
+
 #: src/lib/playback/controller.ts
 msgid "Forced"
 msgstr "Forced"
@@ -3870,6 +3874,10 @@ msgstr "Posters and grids"
 msgid "Posters, backdrops, logos and photos."
 msgstr "Posters, backdrops, logos and photos."
 
+#: src/app/settings/playback.tsx
+msgid "Prepare automatic playback on the server"
+msgstr "Prepare automatic playback on the server"
+
 #: src/app/settings/theme.tsx
 msgid "Presets"
 msgstr "Presets"
@@ -5467,6 +5475,10 @@ msgstr "the stream stalled"
 msgid "the stream stopped loading"
 msgstr "the stream stopped loading"
 
+#: src/app/player/page.tsx
+msgid "The stream stopped loading."
+msgstr "The stream stopped loading."
+
 #: src/lib/streams/index.ts
 msgid "The stream was closed"
 msgstr "The stream was closed"
@@ -5998,6 +6010,12 @@ msgstr "User or UUID"
 #: src/app/sign-in/page.tsx
 msgid "UUID or alias"
 msgstr "UUID or alias"
+
+#. Application brand name. Keep the spelling unchanged.
+#. js-lingui-explicit-id
+#: src/lib/i18n.ts
+msgid "venaryo.brand"
+msgstr "Venaryo"
 
 #: src/lib/downloads/index.ts
 msgid "Version"

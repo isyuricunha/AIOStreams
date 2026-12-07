@@ -38,7 +38,7 @@ import {
 import { holdRemote, sendRemote } from './lib/remote/commands';
 import { ServersPage } from './app/servers/page';
 import { currentHost } from './lib/hosts';
-import { isRtl } from './lib/i18n';
+import { isRtl, useVenaryoTitle } from './lib/i18n';
 import { ShellSetup, shellHost, useShellLinks } from './lib/hosts/shell';
 import { parseAppLink } from './lib/app-links';
 import { playInPlace } from './lib/playback/session';
@@ -315,9 +315,11 @@ function Session({
     () => ({ ...(infoQuery.data ?? NO_SERVER_INFO), ...branding }),
     [infoQuery.data, branding]
   );
+  const defaultTitle = useVenaryoTitle();
+  const title = info.name || defaultTitle;
   React.useEffect(() => {
-    document.title = info.name || 'Venaryo';
-  }, [info.name]);
+    document.title = title;
+  }, [title]);
   React.useEffect(() => {
     if (ready) currentHost().signedIn?.(ready.client);
   }, [ready]);

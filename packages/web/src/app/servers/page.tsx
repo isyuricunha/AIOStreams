@@ -28,6 +28,7 @@ import {
 import { UserAvatar } from '@/components/user-avatar';
 import { JellyfinClient } from '@/lib/jellyfin/client';
 import { currentHost } from '@/lib/hosts';
+import { useVenaryoTitle } from '@/lib/i18n';
 import { readCredentials } from '@/lib/jellyfin/credentials';
 import { endSession } from '@/lib/jellyfin/session';
 import {
@@ -401,9 +402,10 @@ export function ServersPage({
   const queryClient = useQueryClient();
   const [servers, setServers] = React.useState(savedServers);
   const [adding, setAdding] = React.useState(servers.length === 0 || !!address);
+  const title = useVenaryoTitle();
   React.useEffect(() => {
-    document.title = 'Venaryo';
-  }, []);
+    document.title = title;
+  }, [title]);
 
   const [target, setTarget] = React.useState<SavedServer | null>(null);
   const targetName = target?.name ?? '';
