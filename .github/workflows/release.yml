@@ -1,126 +1,103 @@
 name: Venaryo release
 
 on:
-  workflow_dispatch:
-    inputs:
-      operation:
-        description: Prepare a version PR, publish an RC, or publish the reviewed stable release
-        type: choice
-        required: true
-        default: prepare
-        options: [prepare, rc, stable]
-      release_sha:
-        description: Full SHA of the merged version PR; defaults to the current Venaryo tip
-        type: string
-        required: false
-      rc:
-        description: Candidate number (e.g. 1); leave empty for stable
-        type: string
-        required: false
+  workflow_run:
+    workflows: [Venaryo CI, Venaryo local container checks]
+    types: [completed]
+    branches: [Venaryo]
 
 permissions: {}
-concurrency:
-  group: venaryo-release
-  cancel-in-progress: false
-
 jobs:
-  prepare:
-    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo' && inputs.operation == 'prepare'
+  candidate:
+    if: >-
+      github.repository == 'isyuricunha/Venaryo'
+      && github.repository_id == '1486835197'
+      && github.ref == 'refs/heads/Venaryo'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_branch == 'Venaryo'
+      && github.event.workflow_run.head_repository.full_name == 'isyuricunha/Venaryo'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
-        with:
-          target-branch: Venaryo
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-          skip-github-release: true
-
-  release:
-    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo' && (inputs.operation == 'stable' || inputs.operation == 'rc')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: venaryo-release
+    timeout-minutes: 5
     permissions:
       actions: read
-      contents: write
-      pull-requests: write
+      contents: read
+    outputs:
+      sha: ${{ steps.candidate.outputs.sha }}
     steps:
+      # For workflow_run, github.sha is the trusted default branch commit, not
+      # the event's unvalidated head SHA. Do not evaluate code from a PR or fork.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require five successful native jobs and an unchanged branch tip
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/venaryo-release-gates.py --from-workflow-run
+
+  semantic:
+    needs: candidate
+    if: needs.candidate.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only validated candidates reach this queue. A stale no-op event must
+    # not be able to replace a pending, validated release job.
+    concurrency:
+      group: venaryo-release
+      cancel-in-progress: false
+    environment: venaryo-release
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tag: ${{ steps.semantic.outputs.tag }}
+    env:
+      SHA: ${{ needs.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Select a release commit already present on Venaryo
-        id: source
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install only the locked release toolchain (no credentials or install scripts)
+        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
+      - name: Verify current evidence and publish via Semantic Release
+        id: semantic
         env:
-          INPUT_SHA: ${{ inputs.release_sha }}
+          GH_TOKEN: ${{ github.token }}
+          # Git authenticates to the single checked repo without persisting credentials.
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_1: '!gh auth git-credential'
+          GIT_CONFIG_KEY_2: credential.useHttpPath
+          GIT_CONFIG_VALUE_2: 'true'
         run: |
           set -euo pipefail
-          sha="${INPUT_SHA:-$GITHUB_SHA}"
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          [[ $(git rev-parse HEAD) == "$SHA" ]]
+          python3 -B .github/scripts/venaryo-release-gates.py --from-workflow-run
+          # A new push while setting up dependencies or waiting on environment
+          # approval leaves no output from the fresh gate, so publish nothing.
+          grep -Fxq "sha=$SHA" "$GITHUB_OUTPUT" || exit 0
+          git switch -C Venaryo "$SHA"
+          node .github/release/publish.mjs
 
-      - name: Require successful native CI and image checks on this exact commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ steps.source.outputs.sha }}
-        run: python3 .github/scripts/venaryo-release-gates.py "$RELEASE_SHA"
-
-      - name: Verify the merged release PR and extract its reviewed notes
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ steps.source.outputs.sha }}
-          CHANNEL: ${{ inputs.operation }}
-          RC: ${{ inputs.rc }}
-        run: |
-          python3 .github/scripts/venaryo-release-plan.py --verify-pr --source-sha "$RELEASE_SHA" \
-            --channel "$CHANNEL" --rc "$RC" --notes-file "$RUNNER_TEMP/release-notes.md" \
-            --output "$GITHUB_OUTPUT"
-
-      - name: Publish only this GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ steps.plan.outputs.sha }}
-          TAG: ${{ steps.plan.outputs.tag }}
-          CHANNEL: ${{ inputs.operation }}
-          PR: ${{ steps.plan.outputs.pr }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$CHANNEL" == stable ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/labels/venaryo%3A%20released" --silent
-          fi
-          # Create the tag on the verified commit, never overwrite a tag, and verify
-          # the live ref before publishing. Reruns can recover a partially created tag.
-          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref="refs/tags/$TAG" -f sha="$RELEASE_SHA" --silent
-          fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$RELEASE_SHA"
-          flags=(--latest)
-          [[ "$CHANNEL" != rc ]] || flags=(--prerelease --latest=false)
-          if gh release view "$TAG" --json isDraft,isPrerelease --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/existing-release.json"; then
-            jq -e --arg channel "$CHANNEL" \
-              '(.isDraft == false) and (.isPrerelease == ($channel == "rc"))' \
-              "$RUNNER_TEMP/existing-release.json" >/dev/null
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Venaryo ${TAG#venaryo-v}" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}"
-          fi
-          if [[ "$CHANNEL" == stable ]]; then
-            # Remove the pending marker only after the published release is confirmed.
-            # No commenting, registry, dispatch, deployment or cross-repo writes.
-            pending=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq 'any(.[]; .name == "venaryo: release pending")')
-            if [[ "$pending" == true ]]; then
-              gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" \
-                -f 'labels[]=venaryo: released' --jq 'any(.[]; .name == "venaryo: released")' | grep -qx true
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/venaryo%3A%20release%20pending" --silent
-            fi
-          fi
+  ghcr:
+    needs: [candidate, semantic]
+    if: needs.semantic.outputs.tag != ''
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/deploy-docker.yml
+    with:
+      tag: ${{ needs.semantic.outputs.tag }}
+      expected_sha: ${{ needs.candidate.outputs.sha }}
+      publish: true

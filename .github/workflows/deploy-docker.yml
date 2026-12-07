@@ -1,6 +1,18 @@
 name: Venaryo container distribution
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      expected_sha:
+        description: Exact Venaryo push SHA validated by the release workflow
+        type: string
+        required: true
+      publish:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -19,7 +31,7 @@ concurrency:
 
 jobs:
   candidate:
-    if: github.repository == 'isyuricunha/AIOStreams' && github.ref == 'refs/heads/Venaryo'
+    if: github.repository == 'isyuricunha/Venaryo' && github.ref == 'refs/heads/Venaryo'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
@@ -36,6 +48,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           PUBLISH: ${{ inputs.publish }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -43,7 +56,10 @@ jobs:
             n='(0|[1-9][0-9]*)'
             [[ $TAG =~ ^venaryo-v${n}\.${n}\.${n}(-rc\.[1-9][0-9]*)?$ ]]
             sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
-            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+            if [[ -n $EXPECTED_SHA ]]; then
+              [[ $sha == "$EXPECTED_SHA" ]]
+            fi
+            git merge-base --is-ancestor "$sha" "origin/Venaryo"
             version=${TAG#venaryo-}
           else
             [[ $PUBLISH != true ]] || { echo 'Publishing requires a Venaryo release tag.' >&2; exit 1; }
@@ -116,7 +132,7 @@ jobs:
           name: venaryo-oci-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ matrix.arch }}.tar
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   publish:

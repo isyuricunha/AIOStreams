@@ -3,7 +3,7 @@
 # The registry destination is fixed. Re-running cannot replace a different version.
 set -euo pipefail
 : "${TAG:?}" "${SHA:?}" "${ARCHIVES:?}" "${GITHUB_REPOSITORY:?}" "${GITHUB_STEP_SUMMARY:?}"
-[[ $GITHUB_REPOSITORY == isyuricunha/AIOStreams ]]
+[[ $GITHUB_REPOSITORY == isyuricunha/Venaryo ]]
 [[ $SHA =~ ^[a-f0-9]{40}$ ]]
 number='(0|[1-9][0-9]*)'
 [[ $TAG =~ ^venaryo-v${number}\.${number}\.${number}(-rc\.[1-9][0-9]*)?$ ]]

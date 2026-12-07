@@ -30,7 +30,10 @@ jobs:
           FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash .github/scripts/venaryo-check-format.sh
       - name: Check the release gate against synthetic GitHub responses
-        run: python3 -B .github/scripts/test-venaryo-release.py
+        run: |
+          python3 -B .github/scripts/test-venaryo-release.py
+          npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
+          node .github/release/test-dry-run.mjs
       - name: Build type declarations and check client types
         run: |
           pnpm -F core build

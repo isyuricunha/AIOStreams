@@ -72,7 +72,7 @@ The frontend uses rsbuild (not Vite/webpack directly) — `pnpm -F frontend dev`
 
 ### Release flow
 
-- `release-please-config.json` drives release-please (conventional commits → version bumps → changelog). `pnpm release` (commit-and-tag-version) is the local equivalent. The CI workflow `.github/workflows/deploy-docker.yml` builds and publishes the Docker image.
+- [Venaryo release engineering](docs/releasing.md): Semantic Release analyzes Conventional Commits after both Venaryo validation workflows pass, publishes a versioned GitHub Release, and hands its exact SHA to the native GHCR distribution workflow. Local verification uses `pnpm test:release`. No host deploy is performed.
 
 ## Conventions
 

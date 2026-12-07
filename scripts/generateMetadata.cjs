@@ -38,7 +38,7 @@ const ref = arg('ref')?.replace(/^refs\/tags\//, '');
 const tags = sha
   ? git('tag', '--points-at', sha, '--list', 'venaryo-v*')
       .split('\n')
-      .filter((t) => releaseTag.exec(t)?.[1] === version)
+      .filter((t) => releaseTag.test(t))
   : [];
 const stable = tags.find((t) => !releaseTag.exec(t)[2]);
 const candidate = tags
@@ -47,9 +47,7 @@ const candidate = tags
     (a, b) => Number(releaseTag.exec(b)[2]) - Number(releaseTag.exec(a)[2])
   )[0];
 if (ref?.startsWith('venaryo-v') && !tags.includes(ref)) {
-  throw new Error(
-    'Release tag does not match both the checkout and the package version.'
-  );
+  throw new Error('Release tag does not point at this checkout.');
 }
 const tag = ref?.startsWith('venaryo-v')
   ? ref

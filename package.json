@@ -5,7 +5,7 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "release": "python3 .github/scripts/venaryo-release-plan.py",
+    "test:release": "python3 -B .github/scripts/test-venaryo-release.py",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "metadata": "node scripts/generateMetadata.cjs",
     "update:header-presets": "node scripts/update-header-presets.mjs",

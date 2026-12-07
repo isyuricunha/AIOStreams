@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline release-gate, notes, PR provenance, metadata and rerun regression tests."""
+"""Offline release-trigger, native CI evidence, metadata and rerun regression tests."""
 import copy
 import importlib.util
 import json
@@ -15,7 +15,6 @@ ROOT = HERE.parents[1]
 SHA = 'a' * 40
 V = '0.1.0'
 TAG = 'venaryo-v0.1.0'
-NOTES = '# Changelog\n\n## [0.1.0](https://example.org/compare) (2030-01-01)\n\n### Features\n* New player.\n\n## 0.0.9\nPrivate to previous version.'
 
 
 def load(name):
@@ -25,50 +24,7 @@ def load(name):
     return module
 
 
-gate, plan = load('gates'), load('plan')
-
-
-def decide(channel='stable', rc='', tags=(), notes=NOTES, package=V, manifest=V):
-    return plan.release_plan({'version': package}, {'.': manifest}, notes, tags, channel, rc)
-
-
-def pr():
-    return dict(merge_commit_sha=SHA, merged_at='2030-01-01T00:00:00Z', number=42,
-                base={'repo': {'full_name': gate.REPOSITORY}, 'ref': 'Venaryo'},
-                head={'repo': {'full_name': gate.REPOSITORY}, 'ref': plan.HEAD_BRANCH},
-                title='chore(release): publish Venaryo 0.1.0', labels=[{'name': plan.PENDING}])
-
-
-class ReleasePlan(unittest.TestCase):
-    def test_stable_release_ignores_upstream_tags_and_old_notes(self):
-        self.assertEqual(decide(tags=['v500.1.2', 'desktop-nightly']), (V, TAG, '### Features\n* New player.'))
-
-    def test_prerelease_is_distinct_and_stable_not_required(self):
-        self.assertEqual(decide('rc', '2', [TAG + '-rc.1'])[1], TAG + '-rc.2')
-
-    def test_failure_modes(self):
-        for args in [dict(channel='rc', rc='1', tags=[TAG]), dict(channel='rc', rc='01'),
-                     dict(channel='rc', rc='1', tags=[TAG + '-rc.2']),
-                     dict(rc='1'), dict(tags=['venaryo-v1.0.0']), dict(package='0.0.0'),
-                     dict(manifest='0.0.1'), dict(package='01.0.0'), dict(notes='no changes'),
-                     dict(notes='## 0.1.1 (today)\nchanged'), dict(notes='## 0.1.0\n')]:
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                decide(**args)
-
-    def test_upstream_archive_link_is_not_a_release_note(self):
-        self.assertEqual(decide(notes='## 0.1.0 (today)\nGood.\n<!-- upstream-history -->\nArchived.')[2], 'Good.')
-
-    def test_only_exact_merged_version_pr(self):
-        self.assertEqual(plan.verified_pr([pr()], SHA, V), 42)
-        for change in [dict(merged_at=None), dict(merge_commit_sha='b' * 40),
-                       dict(head={'repo': None, 'ref': plan.HEAD_BRANCH}),
-                       dict(head={'repo': {'full_name': 'upstream/other'}, 'ref': plan.HEAD_BRANCH}),
-                       dict(base={'repo': {'full_name': gate.REPOSITORY}, 'ref': 'main'}),
-                       dict(labels=[]), dict(title='release from upstream')]:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                plan.verified_pr([{**pr(), **change}], SHA, V)
-        with self.assertRaises(ValueError):
-            plan.verified_pr([pr(), pr()], SHA, V)
+gate = load('gates')
 
 
 class Evidence(unittest.TestCase):
@@ -76,11 +32,51 @@ class Evidence(unittest.TestCase):
         self.data = {}
         for i, (workflow, required) in enumerate(gate.REQUIRED.items(), 10):
             run = dict(head_sha=SHA, head_branch='Venaryo', event='push',
-                       head_repository={'full_name': gate.REPOSITORY}, id=i,
+                       head_repository={'full_name': gate.REPOSITORY, 'id': gate.REPOSITORY_ID}, id=i,
                        run_number=5, run_attempt=2, status='completed', conclusion='success')
             jobs = [dict(name=name, head_sha=SHA, conclusion='success', status='completed') for name in required]
+            run['path'] = f'.github/workflows/{workflow}'
+            self.data[f'actions/runs/{i}'] = run
             self.data[f'actions/workflows/{workflow}/runs'] = {'total_count': 1, 'workflow_runs': [run]}
             self.data[f'actions/runs/{i}/attempts/2/jobs'] = {'total_count': len(jobs), 'jobs': jobs}
+
+        self.data['git/ref/heads/Venaryo'] = {'object': {'sha': SHA}}
+
+    def event(self, **changes):
+        return dict(action='completed', repository={'full_name': gate.REPOSITORY, 'id': gate.REPOSITORY_ID},
+                    workflow_run={**self.data['actions/runs/10'], **changes})
+
+    def candidate(self, event):
+        return gate.candidate(event, lambda path: self.data[path.split('?')[0]])
+
+    def test_trusted_exact_push_is_releasable(self):
+        self.assertEqual(self.candidate(self.event()), SHA)
+
+    def test_main_pr_fork_and_old_canonical_path_cannot_release(self):
+        for changes in [dict(event='pull_request'), dict(event='workflow_dispatch'),
+                        dict(head_branch='main'), dict(head_branch='venaryo'),
+                        dict(head_repository={'full_name': 'another-fork/Venaryo', 'id': 1}),
+                        dict(head_repository={'full_name': gate.REPOSITORY, 'id': 1}),
+                        dict(path='.github/workflows/untrusted.yml'), dict(conclusion='failure')]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.candidate(self.event(**changes))
+        event = {**self.event(), 'repository': {'full_name': 'isyuricunha/AIOStreams', 'id': gate.REPOSITORY_ID}}
+        with self.assertRaises(ValueError):
+            self.candidate(event)
+
+    def test_superseded_commit_or_workflow_attempt_skips_release(self):
+        self.assertIsNone(self.candidate(self.event(run_attempt=1)))
+        self.data['git/ref/heads/Venaryo']['object']['sha'] = 'b' * 40
+        self.assertIsNone(self.candidate(self.event()))
+
+    def test_first_completion_waits_for_successful_sibling(self):
+        sibling = self.data['actions/workflows/venaryo-container-check.yml/runs']
+        self.assertEqual(sibling['total_count'], 1)
+        for value in ['in_progress', 'queued']:
+            sibling['workflow_runs'][0]['status'] = value
+            self.assertIsNone(self.candidate(self.event()))
+        sibling['workflow_runs'][0]['status'] = 'completed'
+        self.assertEqual(self.candidate(self.event()), SHA)
 
     def check(self, obj):
         calls = []
@@ -135,7 +131,7 @@ class Metadata(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'scripts').mkdir()
-            (root / 'package.json').write_text(json.dumps({'version': V, 'description': 'Fixture'}))
+            (root / 'package.json').write_text(json.dumps({'version': '0.0.0', 'description': 'Fixture'}))
             shutil.copy(ROOT / 'scripts/generateMetadata.cjs', root / 'scripts')
             env = {**os.environ, 'SOURCE_DATE_EPOCH': '123'}
             def cmd(*args, check=True):
