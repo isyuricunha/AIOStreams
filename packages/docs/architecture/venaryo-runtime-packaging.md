@@ -71,9 +71,13 @@ signed `ffmpeg` package and runtime dependencies in the container, then copies
 the existing application build and native sidecars. It is larger than the
 distroless target. Explicitly select `venaryo-local` when building for Compose.
 
-Build and load that target on a local Docker host with BuildKit:
+From the Git checkout, generate metadata with Node.js 24 before building and
+loading the target on a Docker host with BuildKit. The generator needs no npm
+packages or environment file. It records the current commit even if there is
+no Venaryo release tag.
 
 ```sh
+node scripts/generateMetadata.cjs &&
 docker buildx build --load --target venaryo-local --tag venaryo:local .
 ```
 

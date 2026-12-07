@@ -8,7 +8,7 @@ Venaryo started from [AIOStreams](https://github.com/Viren070/AIOStreams). This 
 
 ## Run it locally
 
-Use a Linux amd64 or arm64 Docker host with the Compose plugin, Git, and OpenSSL. These instructions build this checkout; they do not require an already published image.
+Use a Linux amd64 or arm64 Docker host with the Compose plugin, Git, OpenSSL, and Node.js 24. Node.js generates build metadata from the Git checkout; this step does not need npm packages or production configuration. These instructions build this checkout; they do not require an already published image.
 
 ```sh
 git clone --branch Venaryo --single-branch https://github.com/isyuricunha/AIOStreams.git venaryo
@@ -21,10 +21,13 @@ openssl rand -hex 32
 In `.env`, set `SECRET_KEY` to the generated 64-character hex value and `BASE_URL=http://localhost:3000`. Keep the default `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install. Save the key privately: changing it makes existing encrypted configurations unreadable.
 
 ```sh
-docker build --target venaryo-local -t venaryo:local .
-docker compose up -d --no-build --pull never --wait
+node scripts/generateMetadata.cjs &&
+docker build --target venaryo-local -t venaryo:local . &&
+docker compose up -d --no-build --pull never --wait &&
 curl --fail --silent --show-error http://localhost:3000/api/v1/status > /dev/null
 ```
+
+Generate the metadata again before building a different revision. An untagged checkout identifies itself as `unreleased` and records its commit.
 
 1. Open <http://localhost:3000/stremio/configure>. Add a catalog and a source you are allowed to use. Set filters and source order, then save your configuration with a password.
 2. Use **Save & Install** to open the player or copy the connection details for Stremio or a compatible Jellyfin client. Keep configuration links and provider credentials private.
