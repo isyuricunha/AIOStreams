@@ -57,6 +57,7 @@ import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory, StatsRow } from '@/lib/playback/engine';
 import { videoEngine } from '@/lib/playback/video';
 import { venaryoBrowserPlayback } from '@/lib/playback/venaryo-hls-browser';
+import { allowsVenaryoBrowserFallback } from '@/lib/playback/venaryo-hls';
 import { playsWithWebGpu } from '@/lib/playback/player-choice';
 import { webGpuEngine } from '@/lib/playback/webgpu';
 import {
@@ -871,6 +872,7 @@ function Player({
   const video = React.useRef<HTMLVideoElement>(null);
   const [hostPlayer] = React.useState(() => currentHost().player);
   const maxBitrate = useMaxBitrate();
+  const [quality] = useSetting(settings.player.quality);
   // A version the server converts plays its conversion; one the page's
   // engines can't read goes to it last.
   const [engines] = React.useState((): EngineFactory[] => {
@@ -883,11 +885,11 @@ function Player({
     if (hostPlayer) return [hostPlayer];
     const browser = pageEngines(video);
     if (
-      currentHost().name === 'browser' &&
-      chosenPlayer().kind === 'app' &&
-      !launched &&
-      !maxBitrate &&
-      mayConvert(user)
+      allowsVenaryoBrowserFallback({
+        host: currentHost().name,
+        appPlayer: chosenPlayer().kind === 'app' && !launched,
+        quality,
+      })
     ) {
       const own = browser.length - 1;
       browser[own] = venaryoBrowserPlayback(
@@ -957,7 +959,6 @@ function Player({
     },
     [local]
   );
-  const [quality] = useSetting(settings.player.quality);
   const convertible =
     !!onQuality &&
     !!source.SupportsTranscoding &&

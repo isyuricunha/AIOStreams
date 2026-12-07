@@ -55,6 +55,22 @@ const CONTROL_TIMEOUT_MS = 12_000;
 // server-side job's absolute lifetime.
 const RENEW_AFTER_MS = 60_000;
 
+/**
+ * Native remux uses its own signed-in server capability, not Jellyfin's general
+ * transcoding permission. A non-original device quality cap is still honored.
+ */
+export function allowsVenaryoBrowserFallback({
+  host,
+  appPlayer,
+  quality,
+}: {
+  host: string;
+  appPlayer: boolean;
+  quality: number;
+}): boolean {
+  return host === 'browser' && appPlayer && quality === 0;
+}
+
 function firstPartyBase(base: string, pageUrl: string): string | undefined {
   try {
     const api = new URL(base);

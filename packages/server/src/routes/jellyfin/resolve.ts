@@ -233,6 +233,21 @@ export async function resolvePlayback(
   return (await resolveByItem(ctx.uuid, scope, itemId)) ?? null;
 }
 
+/** Resolve a selected version in the authenticated snapshot, without publishing legacy pointers. */
+export async function resolveVenaryoSource(
+  ctx: JellyfinRequestContext,
+  descriptor: ContentDescriptor,
+  itemId: string,
+  sourceId: string,
+  signal: AbortSignal
+): Promise<MediaSourceRecord | undefined> {
+  signal.throwIfAborted();
+  if (encodeItemId(descriptor) !== itemId) return undefined;
+  const resolved = await resolveUncached(ctx, descriptor, itemId, undefined, true);
+  signal.throwIfAborted();
+  return resolved?.sources.find((source) => source.msid === sourceId && !source.notice);
+}
+
 /**
  * A version kept by a new run keeps the subtitles a lookup for its file added:
  * a player still showing it asks for them by their position in that list.
@@ -258,7 +273,8 @@ async function resolveUncached(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor,
   itemId: string,
-  scope: string,
+  /** Only legacy resolution supplies a scope and publishes its playback memo. */
+  scope: string | undefined,
   everyVersion: boolean
 ): Promise<PlaybackMemo | null> {
   const target = await playTargetFor(ctx, d);
@@ -401,15 +417,18 @@ async function resolveUncached(
     type: target.type,
     videoId: target.videoId,
     psid: newPlaySessionId(),
-    sources,
-    more: rest.length || undefined,
+    sources: scope === undefined ? [...sources, ...moreSources] : sources,
+    more: scope === undefined ? undefined : rest.length || undefined,
     addonSubtitles,
-    titleMetadata: streamContext
+    titleMetadata: scope !== undefined && streamContext
       ? await requestTitleMetadata(streamContext).catch(() => undefined)
       : undefined,
     runtimeMs: target.runtimeMs,
     createdAt: Date.now(),
   };
+  // The strict opt-in caller needs only the exact source in local memory. It
+  // must not read shared playback state or publish item, session or msid keys.
+  if (scope === undefined) return memo;
   keepEnrichedSubtitles(memo, await resolveByItem(ctx.uuid, scope, itemId));
   if (moreSources.length) await writeMoreSources(memo.psid, moreSources);
   await writePlaybackMemo(memo, scope, ctx.profile.id || undefined);

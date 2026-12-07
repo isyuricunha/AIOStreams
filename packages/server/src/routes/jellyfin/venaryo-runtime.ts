@@ -18,7 +18,11 @@ export interface VenaryoOpenSource {
   /** Read metadata from the same exact authorized representation used for packaging. */
   observe(signal?: AbortSignal): Promise<ExactSourceObservation>;
   /** A successful observation is required. No caller-supplied file metadata. */
-  start(plan: HlsPlaybackPlan, signal?: AbortSignal): HlsJob;
+  start(
+    plan: HlsPlaybackPlan,
+    signal?: AbortSignal,
+    lease?: { readonly expiresAt: number }
+  ): HlsJob;
 }
 
 export interface VenaryoRuntime {
@@ -207,7 +211,7 @@ export function createVenaryoRuntime(
             probes.delete(task);
           }
         },
-        start(plan, jobSignal) {
+        start(plan, jobSignal, lease) {
           assertLeaseOpen(jobSignal);
           if (started) throw new VenaryoRuntimeError('source-in-use');
           if (!observation) throw new VenaryoRuntimeError('unobserved-source');
@@ -215,7 +219,8 @@ export function createVenaryoRuntime(
           const job = worker.start(
             { reader, format, durationSeconds },
             plan,
-            leaseSignal(jobSignal)
+            leaseSignal(jobSignal),
+            lease
           );
           started = true;
           return job;

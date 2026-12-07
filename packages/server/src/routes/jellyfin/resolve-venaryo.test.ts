@@ -1,0 +1,159 @@
+import type { ContentDescriptor } from '@aiostreams/core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { JellyfinRequestContext } from './context.js';
+
+const fixture = vi.hoisted(() => {
+  const itemId = 'a1'.repeat(16);
+  const chosen = 'a6'.repeat(16);
+  const extra = 'a6' + '8'.repeat(30);
+  const legacyPointers = new Map<string, string>();
+  return {
+    itemId,
+    chosen,
+    extra,
+    legacyPointers,
+    readLegacy: vi.fn(async () => undefined),
+    writeMore: vi.fn(async () => {}),
+    writeLegacy: vi.fn(async (memo: { sources: Array<{ msid: string }> }) => {
+      for (const source of memo.sources)
+        legacyPointers.set(source.msid, 'new legacy memo');
+    }),
+  };
+});
+
+vi.mock('@aiostreams/core', () => ({
+  config: {
+    jellyfin: { maxVersions: 1, maxAppVersions: 10 },
+    userLimits: { timeouts: { maxTimeout: 1000 } },
+  },
+  constants: { EXTERNAL_STREAM_TYPE: 'external', INFO_STREAM_TYPE: 'info' },
+  createLogger: () => ({ info: vi.fn(), debug: vi.fn() }),
+  DistributedLock: {
+    getInstance: () => ({
+      async withLock(_id: string, action: () => Promise<void>) {
+        await action();
+        return { cached: false };
+      },
+    }),
+  },
+  requestLockType: () => 'fixture',
+  encodeItemId: () => fixture.itemId,
+  isChannel: () => false,
+  isPlayable: () => true,
+  playableSources: (sources: unknown[]) => sources,
+  FULL_SUPPORT: {},
+  parseRuntimeMs: () => undefined,
+  sourceIdentities: (_item: string, streams: unknown[]) =>
+    streams.map((_, index) => (index ? fixture.extra : fixture.chosen)),
+  sourceRecordFrom: (_uuid: string, id: string, source: { url: string }) => ({
+    msid: id,
+    url: source.url,
+  }),
+  labelFrom: () => 'Fixture',
+  generateBingeGroup: () => undefined,
+  newPlaySessionId: () => 'fixture-session',
+  resolveByItem: fixture.readLegacy,
+  writeMoreSources: fixture.writeMore,
+  writePlaybackMemo: fixture.writeLegacy,
+}));
+
+import { resolvePlayback, resolveVenaryoSource } from './resolve.js';
+
+function context() {
+  return {
+    uuid: 'fixture-config',
+    encryptedPassword: 'synthetic-only',
+    profile: { id: 'viewer' },
+    scope: () => 'revision-bound-scope',
+    metas: new Map(),
+    userData: {},
+    engine: async () => ({
+      getMeta: async () => ({ data: null }),
+      getStreamContext: () => undefined,
+      getStreams: async () => ({
+        data: {
+          streams: [
+            {
+              url: 'https://fixture.example/show-a.mp4',
+              addon: { name: 'Fixture' },
+              type: 'http',
+            },
+            {
+              url: 'https://fixture.example/show-b.mp4',
+              addon: { name: 'Fixture' },
+              type: 'http',
+            },
+          ],
+        },
+      }),
+    }),
+  } as unknown as JellyfinRequestContext;
+}
+
+const movie = {
+  k: 'movie',
+  i: 'fixture-id',
+  t: 'movie',
+} as const satisfies ContentDescriptor;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fixture.legacyPointers.clear();
+  fixture.legacyPointers.set(fixture.chosen, 'existing legacy memo');
+  fixture.legacyPointers.set(fixture.extra, 'existing older legacy version');
+});
+
+describe('private Venaryo selected-source resolution', () => {
+  it('resolves an exact extra version locally, leaving legacy pointers and caches untouched', async () => {
+    expect(
+      await resolveVenaryoSource(
+        context(),
+        movie,
+        fixture.itemId,
+        fixture.extra,
+        new AbortController().signal
+      )
+    ).toMatchObject({
+      msid: fixture.extra,
+      url: 'https://fixture.example/show-b.mp4',
+    });
+    expect(fixture.legacyPointers.get(fixture.chosen)).toBe(
+      'existing legacy memo'
+    );
+    expect(fixture.legacyPointers.get(fixture.extra)).toBe(
+      'existing older legacy version'
+    );
+    expect(fixture.readLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeMore).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute a source or modify an existing legacy pointer when private selection is declined', async () => {
+    expect(
+      await resolveVenaryoSource(
+        context(),
+        movie,
+        fixture.itemId,
+        'unlisted-version',
+        new AbortController().signal
+      )
+    ).toBeUndefined();
+    expect(fixture.legacyPointers.get(fixture.chosen)).toBe(
+      'existing legacy memo'
+    );
+    expect(fixture.legacyPointers.get(fixture.extra)).toBe(
+      'existing older legacy version'
+    );
+    expect(fixture.readLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeMore).not.toHaveBeenCalled();
+  });
+
+  it('still publishes through the unchanged ordinary legacy resolver', async () => {
+    await resolvePlayback(context(), movie, { force: true, all: true });
+    expect(fixture.readLegacy).toHaveBeenCalledOnce();
+    expect(fixture.writeLegacy).toHaveBeenCalledOnce();
+    expect(fixture.writeMore).toHaveBeenCalledOnce();
+    expect(fixture.legacyPointers.get(fixture.chosen)).toBe('new legacy memo');
+  });
+});

@@ -38,7 +38,7 @@ vi.mock('./venaryo-hls-router.js', () => ({
 }));
 vi.mock('./context.js', () => ({ venaryoFreshContext: vi.fn() }));
 vi.mock('./items.js', () => ({ decodeForRequest: vi.fn() }));
-vi.mock('./resolve.js', () => ({ resolvePlayback: vi.fn() }));
+vi.mock('./resolve.js', () => ({ resolveVenaryoSource: vi.fn() }));
 vi.mock('./venaryo-native-policy.js', () => ({
   VENARYO_PUBLIC_CREDENTIAL_SCOPE: 'public-direct',
 }));

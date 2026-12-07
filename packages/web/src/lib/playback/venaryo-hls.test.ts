@@ -1,7 +1,11 @@
 /* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openVenaryoHls, type VenaryoHlsRequest } from './venaryo-hls.js';
+import {
+  allowsVenaryoBrowserFallback,
+  openVenaryoHls,
+  type VenaryoHlsRequest,
+} from './venaryo-hls.js';
 
 const origin = 'https://video.example.test';
 const base = origin + '/jellyfin';
@@ -356,4 +360,70 @@ test('an ordinary server gets no prepare request if private discovery is unavail
       ['GET']
     );
   }
+});
+
+test('native Jellyfin users can opt into private remux without generic transcoding', async () => {
+  const nativeUser = {
+    Id: 'viewer',
+    Policy: {
+      EnableMediaPlayback: true,
+      EnableVideoPlaybackTranscoding: false,
+      EnableAudioPlaybackTranscoding: false,
+      EnablePlaybackRemuxing: false,
+    },
+  };
+  const nativeBrowser = { host: 'browser', appPlayer: true, quality: 0 };
+
+  function signedProfile(privateInfo: object) {
+    return harness((request) => {
+      assert.equal(request.headers.get('Authorization'), authorization);
+      if (request.url === base + '/Users/Me') return Response.json(nativeUser);
+      if (request.url === base + '/System/Info')
+        return Response.json(privateInfo);
+      return request.method === 'POST'
+        ? reply()
+        : new Response(null, { status: 204 });
+    });
+  }
+  for (const privateInfo of [{ VenaryoWebHls: true }, {}]) {
+    const io = signedProfile(privateInfo);
+    const user = await io
+      .fetch(base + '/Users/Me', {
+        headers: { Authorization: authorization },
+      })
+      .then((response) => response.json());
+    assert.equal(user.Policy.EnableVideoPlaybackTranscoding, false);
+    const opts = {
+      ...initial,
+      enabled: allowsVenaryoBrowserFallback(nativeBrowser),
+    };
+    delete opts.capability;
+    const handle = await openVenaryoHls(opts, io);
+    if ('VenaryoWebHls' in privateInfo) {
+      assert.equal(handle?.url, manifest);
+      await handle.close();
+      assert.deepEqual(
+        io.calls.map(({ method }) => method),
+        ['GET', 'GET', 'POST', 'DELETE']
+      );
+    } else {
+      assert.equal(handle, undefined);
+      assert.deepEqual(
+        io.calls.map(({ method }) => method),
+        ['GET', 'GET']
+      );
+    }
+  }
+  assert.equal(
+    allowsVenaryoBrowserFallback({ ...nativeBrowser, quality: 5_000_000 }),
+    false
+  );
+  assert.equal(
+    allowsVenaryoBrowserFallback({ ...nativeBrowser, appPlayer: false }),
+    false
+  );
+  assert.equal(
+    allowsVenaryoBrowserFallback({ ...nativeBrowser, host: 'desktop' }),
+    false
+  );
 });

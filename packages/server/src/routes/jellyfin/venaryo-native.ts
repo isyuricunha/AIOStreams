@@ -1,12 +1,8 @@
 import type { Request, RequestHandler } from 'express';
-import {
-  allSourcesOf,
-  config as appConfig,
-  UserRepository,
-} from '@aiostreams/core';
+import { config as appConfig, UserRepository } from '@aiostreams/core';
 import { venaryoFreshContext, type JellyfinRequestContext } from './context.js';
 import { decodeForRequest } from './items.js';
-import { resolvePlayback } from './resolve.js';
+import { resolveVenaryoSource } from './resolve.js';
 import { createVenaryoHlsRouter } from './venaryo-hls-router.js';
 import {
   createVenaryoRuntime,
@@ -75,14 +71,14 @@ export function initializeVenaryoPlayback(): void {
       )
         return undefined;
       signal.throwIfAborted();
-      const memo = await resolvePlayback(snapshot, decoded.descriptor, {
-        all: true,
-      });
-      if (!memo || memo.uuid !== snapshot.uuid || memo.itemId !== itemId)
-        return undefined;
-      const source = ((await allSourcesOf(memo)) ?? memo.sources).find(
-        (candidate) => candidate.msid === sourceId
+      const source = await resolveVenaryoSource(
+        snapshot,
+        decoded.descriptor,
+        itemId,
+        sourceId,
+        signal
       );
+      signal.throwIfAborted();
       const url = source && publicVenaryoSource(source);
       if (!url) return undefined;
       const lease = await runtime.openSource(
@@ -103,7 +99,8 @@ export function initializeVenaryoPlayback(): void {
       return {
         target: request.target,
         container: 'mpegts',
-        start: (jobSignal) => lease.start(plan, jobSignal),
+        start: (jobSignal, expiresAt) =>
+          lease.start(plan, jobSignal, { expiresAt }),
       };
     },
     isCurrent: ({ uuid, profileId, revision }) =>

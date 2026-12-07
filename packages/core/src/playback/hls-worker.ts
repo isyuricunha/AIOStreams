@@ -82,11 +82,25 @@ export interface HlsArtifact {
   release(): Promise<void>;
 }
 
+export interface HlsJobLease {
+  /** Ends on idle or hard expiry, cancellation, job failure, or worker shutdown. */
+  readonly ended: AbortSignal;
+  /** Only call after verifying the authenticated owner of this exact job. */
+  renew(): boolean;
+}
+
+export interface HlsLeaseRequest {
+  /** Immutable route deadline on the local performance.now() clock. */
+  readonly expiresAt: number;
+}
+
 export interface HlsJob {
   /** The first playable playlist. May contain only the produced portion of the timeline. */
   ready: Promise<HlsArtifact>;
   done: Promise<void>;
   release(): Promise<void>;
+  /** Exact-job capability, present only for callers explicitly opting in. */
+  lease?: HlsJobLease;
 }
 
 type Limits = Required<Omit<HlsWorkerOptions, 'ffmpegPath' | 'tempRoot'>>;
@@ -98,6 +112,7 @@ const MAX_FILES = 4096;
 const MAX_WRITES = 24;
 const MAX_READERS = 12;
 const INPUT_SHUTDOWN_MS = 1000;
+const MAX_LEASE_MS = 4 * 60 * 60 * 1000;
 const playlistName = 'index.m3u8' as const;
 
 function limit(value: number, max: number) {
@@ -643,6 +658,65 @@ const contentType = (name: string) => {
   return 'video/mp4';
 };
 
+function retentionLease(
+  ended: AbortSignal,
+  owner: AbortSignal,
+  hardEnd: number,
+  idleMs: number,
+  release: () => Promise<void>
+) {
+  let idleEnd = hardEnd;
+  let retained = false;
+  let timer: NodeJS.Timeout | undefined;
+  const stop = () => {
+    void release().catch(() => {});
+  };
+  const active = () => {
+    if (ended.aborted) return false;
+    if (owner.aborted || performance.now() >= Math.min(hardEnd, idleEnd)) {
+      stop();
+      return false;
+    }
+    return true;
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    const remaining = Math.min(hardEnd, idleEnd) - performance.now();
+    timer = setTimeout(
+      () => {
+        if (active()) schedule();
+      },
+      Math.max(1, Math.ceil(remaining))
+    ).unref();
+  };
+  const renew = () => {
+    if (!active()) return false;
+    if (retained) {
+      idleEnd = Math.min(performance.now() + idleMs, hardEnd);
+      schedule();
+    }
+    return true;
+  };
+  ended.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+      owner.removeEventListener('abort', stop);
+    },
+    { once: true }
+  );
+  owner.addEventListener('abort', stop, { once: true });
+  schedule();
+  return {
+    capability: Object.freeze({ ended, renew }),
+    active,
+    retain() {
+      retained = true;
+      return renew();
+    },
+  };
+}
+
 class Artifact implements HlsArtifact {
   readonly playlistName = playlistName;
   private readonly readers = new Set<Readable>();
@@ -654,11 +728,17 @@ class Artifact implements HlsArtifact {
 
   constructor(
     private readonly directory: string,
-    readonly release: () => Promise<void>
+    readonly release: () => Promise<void>,
+    private readonly leaseActive?: () => boolean
   ) {}
 
   async open(name: string): Promise<HlsFile | undefined> {
-    if (this.released || !this.files.has(name)) return;
+    if (
+      this.released ||
+      this.leaseActive?.() === false ||
+      !this.files.has(name)
+    )
+      return;
     if (this.readerSlots >= MAX_READERS) throw new HlsWorkerError('busy');
     this.readerSlots++;
     let handedOff = false;
@@ -666,7 +746,7 @@ class Artifact implements HlsArtifact {
       const file = await open(join(this.directory, name), 'r');
       try {
         const { size } = await file.stat();
-        if (this.released) {
+        if (this.released || this.leaseActive?.() === false) {
           await file.close();
           return;
         }
@@ -738,10 +818,19 @@ export class HlsWorker {
   start(
     input: HlsInput,
     plan: HlsPlaybackPlan,
-    external?: AbortSignal
+    external?: AbortSignal,
+    leaseRequest?: HlsLeaseRequest
   ): HlsJob {
     if (this.closed) throw new HlsWorkerError('closed');
     if (external?.aborted) throw new HlsWorkerError('cancelled');
+    const now = performance.now();
+    const hardEnd = leaseRequest?.expiresAt;
+    if (leaseRequest && (!external || !Number.isFinite(hardEnd))) {
+      throw new HlsWorkerError('invalid-options');
+    }
+    if (hardEnd !== undefined && hardEnd <= now) {
+      throw new HlsWorkerError('cancelled');
+    }
     const reader = input.reader;
     input = {
       ...input,
@@ -769,25 +858,42 @@ export class HlsWorker {
     this.jobs.add(job);
 
     const release = () => this.release(job);
+    const lease =
+      hardEnd === undefined
+        ? undefined
+        : retentionLease(
+            controller.signal,
+            external!,
+            Math.min(hardEnd, now + MAX_LEASE_MS),
+            this.limits.retainMs,
+            release
+          );
     job.done = this.run(
       input,
       plan,
       job,
       release,
       deferred.resolve,
-      external
+      lease ? undefined : external,
+      lease
     ).catch((error: unknown) => {
       const safe =
         error instanceof HlsWorkerError
           ? error
           : new HlsWorkerError('storage-failed');
+      if (lease) controller.abort(safe);
       deferred.reject(safe);
       throw safe;
     });
     // Either promise may be consumed separately; failures remain available to their caller.
     void deferred.promise.catch(() => {});
     void job.done.catch(() => {});
-    return { ready: deferred.promise, done: job.done, release };
+    return {
+      ready: deferred.promise,
+      done: job.done,
+      release,
+      ...(lease ? { lease: lease.capability } : {}),
+    };
   }
 
   private async release(job: JobState): Promise<void> {
@@ -816,7 +922,8 @@ export class HlsWorker {
     job: JobState,
     release: () => Promise<void>,
     ready: (artifact: HlsArtifact) => void,
-    external?: AbortSignal
+    external?: AbortSignal,
+    lease?: ReturnType<typeof retentionLease>
   ) {
     const { controller } = job;
     const { signal } = controller;
@@ -833,7 +940,7 @@ export class HlsWorker {
     if (external?.aborted) cancel();
     try {
       const directory = await mkdtemp(join(this.tempRoot, 'venaryo-hls-'));
-      const artifact = new Artifact(directory, release);
+      const artifact = new Artifact(directory, release, lease?.active);
       job.artifact = artifact;
       const sink = new Sink(
         directory,
@@ -879,9 +986,13 @@ export class HlsWorker {
           }
         }
       }
-      artifact.timer = setTimeout(() => {
-        void release().catch(() => {});
-      }, this.limits.retainMs).unref();
+      if (lease) {
+        if (!lease.retain()) throw failure(signal);
+      } else {
+        artifact.timer = setTimeout(() => {
+          void release().catch(() => {});
+        }, this.limits.retainMs).unref();
+      }
     } catch (error) {
       // Join process and HTTP shutdown before removing staging or freeing a slot.
       await job.artifact?.clean();

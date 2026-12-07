@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -152,9 +153,122 @@ test('strict request, plan and whole-job limits reject unsupported input before 
       } as HlsPlaybackPlan),
     expects('unsupported-plan')
   );
+  assert.throws(
+    () =>
+      worker.start(input, plan, undefined, {
+        expiresAt: performance.now() + 1000,
+      }),
+    expects('invalid-options')
+  );
+  assert.throws(
+    () =>
+      worker.start(input, plan, new AbortController().signal, { expiresAt: 0 }),
+    expects('cancelled')
+  );
   await worker.close();
   assert.throws(() => worker.start(input, plan), expects('closed'));
 });
+
+async function waitForStagingCleanup(staging: string) {
+  const limit = performance.now() + 2000;
+  while ((await readdir(staging)).length !== 0 && performance.now() < limit)
+    await delay(10);
+  assert.deepEqual(await readdir(staging), []);
+}
+
+test(
+  'authenticated artifact renewals keep only the exact job alive until its hard deadline',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const retainMs = 1100;
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: staging,
+      retainMs,
+      maxArtifacts: 1,
+    });
+    let heartbeat: NodeJS.Timeout | undefined;
+    try {
+      const path = join(root, 'media.mkv');
+      makeFixture(path, 'libx264', 'aac');
+      const input = await localInput(path);
+      const plan = negotiate('mpegts');
+      const owner = new AbortController();
+      const expiresAt = performance.now() + 4500;
+      const job = worker.start(input, plan, owner.signal, { expiresAt });
+      assert(job.lease);
+      const { ended, renew } = job.lease;
+      const expiration = once(ended, 'abort');
+      const artifact = await job.ready;
+      await job.done;
+      assert.equal(renew(), true);
+      heartbeat = setInterval(renew, 250);
+      await delay(retainMs + 75);
+      assert.equal(ended.aborted, false);
+      assert.match(await text(artifact), /#EXT-X-ENDLIST/);
+      assert.throws(() => worker.start(input, plan), expects('busy'));
+      await expiration;
+      assert(performance.now() >= expiresAt);
+      assert.equal(renew(), false);
+      assert.equal(await artifact.open('index.m3u8'), undefined);
+      await waitForStagingCleanup(staging);
+    } finally {
+      clearInterval(heartbeat);
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'auth abort and fixed legacy retention independently retire only their own artifacts',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: staging,
+      retainMs: 800,
+    });
+    try {
+      const path = join(root, 'media.mkv');
+      makeFixture(path, 'libx264', 'aac');
+      const input = await localInput(path);
+      const plan = negotiate('mpegts');
+      const owner = new AbortController();
+      const active = worker.start(input, plan, owner.signal, {
+        expiresAt: performance.now() + 10_000,
+      });
+      const activeArtifact = await active.ready;
+      await active.done;
+      const legacy = worker.start(input, plan);
+      const legacyArtifact = await legacy.ready;
+      await legacy.done;
+      assert.equal(legacy.lease, undefined);
+      assert.equal(active.lease?.renew(), true);
+      owner.abort();
+      assert.equal(active.lease?.ended.aborted, true);
+      assert.equal(await activeArtifact.open('index.m3u8'), undefined);
+      assert.match(await text(legacyArtifact), /#EXT-X-ENDLIST/);
+      await waitForStagingCleanup(staging);
+      assert.equal(await legacyArtifact.open('index.m3u8'), undefined);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
 
 test(
   'real FFmpeg generates, exposes and decodes MPEG-TS/fMP4 in all four selective modes',

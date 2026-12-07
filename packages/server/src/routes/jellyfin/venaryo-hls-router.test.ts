@@ -34,10 +34,14 @@ async function harness({
   exact = true,
   selectedId = sourceId,
   maxSessions = 2,
+  cleanupTimeoutMs,
+  beforeResolve,
 }: {
   exact?: boolean;
   selectedId?: string;
   maxSessions?: number;
+  cleanupTimeoutMs?: number;
+  beforeResolve?: (signal: AbortSignal) => Promise<void>;
 } = {}) {
   const app = express();
   // Controlled local fixture for the production deployment's trusted HTTPS proxy.
@@ -54,30 +58,52 @@ async function harness({
       })
   );
   const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const done = Promise.withResolvers<void>();
-  const release = vi.fn(async () => {
-    done.resolve();
-  });
-  const start = vi.fn(async (_signal?: AbortSignal) => ({
-    ready: Promise.resolve({
-      async open(asset: string) {
-        const content =
-          asset === 'index.m3u8'
-            ? manifest
-            : asset === segmentName
-              ? 'test segment'
-              : undefined;
-        return content
-          ? {
-              stream: Readable.from([content]),
-              size: Buffer.byteLength(content),
-            }
-          : undefined;
+  const release = vi.fn();
+  let now = 0;
+  let tickLease = () => {};
+  const renew = vi.fn();
+  const start = vi.fn(async (_signal?: AbortSignal, _expiresAt?: number) => {
+    const done = Promise.withResolvers<void>();
+    const ended = new AbortController();
+    let idleExpires = now + 50;
+    tickLease = () => {
+      if (now >= idleExpires) ended.abort();
+    };
+    return {
+      ready: Promise.resolve({
+        async open(asset: string) {
+          const content =
+            asset === 'index.m3u8'
+              ? manifest
+              : asset === segmentName
+                ? 'test segment'
+                : undefined;
+          return content
+            ? {
+                stream: Readable.from([content]),
+                size: Buffer.byteLength(content),
+              }
+            : undefined;
+        },
+      }),
+      done: done.promise,
+      lease: {
+        ended: ended.signal,
+        renew() {
+          tickLease();
+          if (ended.signal.aborted) return false;
+          renew();
+          idleExpires = now + 50;
+          return true;
+        },
       },
-    }),
-    done: done.promise,
-    release,
-  }));
+      async release() {
+        release();
+        ended.abort();
+        done.resolve();
+      },
+    };
+  });
   let current = true;
   const authenticate = vi.fn(async (req: express.Request) => {
     const authorization = req.get('Authorization');
@@ -88,25 +114,28 @@ async function harness({
     return undefined;
   });
   const prepareExactSource = vi.fn(
-    async (_proof: unknown, _play: unknown, _signal: AbortSignal) =>
-      exact
+    async (_proof: unknown, _play: unknown, signal: AbortSignal) => {
+      await beforeResolve?.(signal);
+      return exact
         ? {
             target: { itemId, sourceId: selectedId },
             container: 'mpegts' as const,
             start,
           }
-        : undefined
+        : undefined;
+    }
   );
   const options = {
     serverOrigin: `https://${address}`,
     maxSessions,
     sessionTtlMs: 30_000,
+    cleanupTimeoutMs,
     authenticate,
     prepareExactSource,
     isCurrent: async () => current,
   };
   const hls = createVenaryoHlsRouter(options);
-  cleanups.push(() => hls.close());
+  cleanups.push(() => hls.close().catch(() => {}));
   app.use('/jellyfin', express.json(), hls.router);
   app.get(`/jellyfin/Items/${itemId}/PlaybackInfo`, (_req, res) =>
     res.json({ legacy: true })
@@ -148,6 +177,11 @@ async function harness({
     prepareExactSource,
     authenticate,
     hls,
+    renew,
+    advanceWorkerClock(ms: number) {
+      now += ms;
+      tickLease();
+    },
     denyRevision: () => {
       current = false;
     },
@@ -216,7 +250,7 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
       web(path, { headers: { Cookie: cookie } }),
     ]);
     expect(start).toHaveBeenCalledOnce();
-    expect(start).toHaveBeenCalledWith(acquiredSignal);
+    expect(start).toHaveBeenCalledWith(acquiredSignal, expect.any(Number));
     for (const response of requests) {
       expect(response.status).toBe(200);
       expect(response.headers.get('Content-Type')).toBe(
@@ -315,5 +349,115 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
     expect(
       await (await web(next.path, { headers: { Cookie: next.cookie } })).text()
     ).toBe(manifest);
+  });
+
+  it('continues serving segments past initial worker idle time only after an authorized renewal', async () => {
+    const { web, grant, renew, release, start, advanceWorkerClock } =
+      await harness({ maxSessions: 1 });
+    const { path, cookie } = await grant();
+    const lease = path.replace('/index.m3u8', '/Lease');
+    const renewAs = (Authorization: string) =>
+      web(lease, { method: 'POST', headers: { Authorization } });
+    const beforeStartup = await renewAs('Fixture owner');
+    expect(beforeStartup.status).toBe(204);
+    expect(start).not.toHaveBeenCalled();
+    expect(renew).not.toHaveBeenCalled();
+    expect(
+      await (await web(path, { headers: { Cookie: cookie } })).text()
+    ).toBe(manifest);
+    expect(renew).toHaveBeenCalledTimes(1);
+    advanceWorkerClock(40);
+    expect((await renewAs('Fixture other')).status).toBe(404);
+    expect(renew).toHaveBeenCalledTimes(1);
+    const next = await renewAs('Fixture owner');
+    expect(next.status).toBe(204);
+    const newCookie = next.headers.get('Set-Cookie')!.split(';', 1)[0];
+    expect(renew).toHaveBeenCalledTimes(2);
+    advanceWorkerClock(30);
+    const segment = path.replace('index.m3u8', segmentName);
+    expect(
+      await (await web(segment, { headers: { Cookie: newCookie } })).text()
+    ).toBe('test segment');
+    advanceWorkerClock(50);
+    // Lease ending retires admission without waiting for another asset request.
+    const replacement = await grant();
+    expect(replacement.path).not.toBe(path);
+    expect(
+      (await web(segment, { headers: { Cookie: newCookie } })).status
+    ).toBe(404);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('does not extend the worker through Lease POST after the authorization row changes', async () => {
+    const { web, grant, denyRevision, renew } = await harness();
+    const { path, cookie } = await grant();
+    expect(
+      await (await web(path, { headers: { Cookie: cookie } })).text()
+    ).toBe(manifest);
+    denyRevision();
+    expect(
+      (
+        await web(path.replace('/index.m3u8', '/Lease'), {
+          method: 'POST',
+          headers: { Authorization: 'Fixture owner' },
+        })
+      ).status
+    ).toBe(404);
+    expect(renew).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins a cancelled prepare and does not admit a new request after close', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const proceed = Promise.withResolvers<void>();
+    const { prepare, hls, start } = await harness({
+      beforeResolve: (signal) => {
+        entered.resolve(signal);
+        return proceed.promise;
+      },
+    });
+    const pending = prepare();
+    const signal = await entered.promise;
+    let drained = false;
+    const closing = hls.close().then(() => {
+      drained = true;
+    });
+    try {
+      expect(signal.aborted).toBe(true);
+      expect((await prepare()).status).toBe(404);
+      expect(drained).toBe(false);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      proceed.resolve();
+    }
+    await expect(closing).resolves.toBeUndefined();
+    const response = await pending;
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('reports incomplete cleanup within a bounded deadline if an upstream prepare ignores cancellation', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const proceed = Promise.withResolvers<void>();
+    const { prepare, hls, start } = await harness({
+      cleanupTimeoutMs: 20,
+      beforeResolve: (signal) => {
+        entered.resolve(signal);
+        return proceed.promise;
+      },
+    });
+    const pending = prepare();
+    const signal = await entered.promise;
+    try {
+      await expect(hls.close()).rejects.toMatchObject({
+        code: 'cleanup-incomplete',
+      });
+      expect(signal.aborted).toBe(true);
+    } finally {
+      proceed.resolve();
+    }
+    const response = await pending;
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(response.status).toBe(404);
+    expect(start).not.toHaveBeenCalled();
   });
 });

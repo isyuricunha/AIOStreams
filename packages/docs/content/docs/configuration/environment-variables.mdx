@@ -78,47 +78,77 @@ These configure the logger.
 
 ### Venaryo HTTP playback
 
-These operator-only variables are **preparatory**. They do not enable processing
-until the server and client integrate the authenticated playback path. Leaving
-both the flag and the list unset preserves existing direct playback. Changing
-these values requires a process restart; invalid values are rejected at startup.
-They cannot be edited from the dashboard or supplied by a player or an addon.
+Venaryo provides an experimental fallback in the built-in AIOStreams web player.
+It tries a single MPEG-TS HLS remux of the **same source** if the browser rejects
+original playback before it starts. Remuxing repackages the media without encoding
+it again. If the source is ineligible or the remux fails, the player keeps its
+existing playback and source fallback behavior. This does not enable transcoding
+or add support for external Jellyfin, Stremio, or native app clients.
 
-| Variable | Default | Purpose |
-| -------- | ------- | ------- |
-| `VENARYO_HTTP_PLAYBACK_ENABLED` | `false` | Opt in to the authenticated processing path when available. The flag alone grants access to no source. |
-| `VENARYO_HTTP_PLAYBACK_ORIGINS` | `[]` | JSON list of at most 32 exact grants. Leave it empty until verified scope IDs are available. |
-| `VENARYO_FFMPEG_PATH` | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted FFmpeg executable in the application runtime. The standard image includes FFprobe, not FFmpeg. |
-| `VENARYO_FFMPEG_MAX_CONCURRENT` | `1` | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value. |
-| `VENARYO_FFMPEG_MAX_INPUT_BYTES` | `2147483648` (2 GiB) | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges. |
-| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB) | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite. |
+The feature is off by default. It requires the Jellyfin-compatible server, a
+signed-in viewer using the same HTTPS origin as the server, and a `BASE_URL` set
+to the **exact** HTTPS origin (for example, `https://player.example.com`; no path,
+query, or fragment). A trusted reverse proxy must preserve the public host and
+HTTPS scheme as seen by the application. Changing these settings requires a
+process restart. The `VENARYO_*` settings are operator-only and cannot be set by
+an addon, a player, or the dashboard.
+
+| Variable                          | Default                 | Purpose                                                                                                                                                                                                     |
+| --------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VENARYO_HTTP_PLAYBACK_ENABLED`   | `false`                 | Turn on the browser fallback for viewers and origins explicitly granted below. The flag alone grants access to no source.                                                                                   |
+| `VENARYO_HTTP_PLAYBACK_ORIGINS`   | `[]`                    | JSON list of up to 32 viewer-and-origin grants. An empty list leaves original playback unchanged.                                                                                                           |
+| `VENARYO_FFMPEG_PATH`             | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted executable in the application runtime. The stock image ships FFprobe, not FFmpeg. The metadata probe uses the existing `FFPROBE_PATH`. Both executables must be available. |
+| `VENARYO_FFMPEG_MAX_CONCURRENT`   | `1`                     | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value.                                                                        |
+| `VENARYO_FFMPEG_MAX_INPUT_BYTES`  | `2147483648` (2 GiB)    | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges.                                                                              |
+| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB)   | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite.                                                                                                                    |
+
+**Grant one viewer access to one origin.** Sign into the built-in web app as that
+viewer and use the `Id` from the authenticated `GET /Users/Me` response for that
+Jellyfin connection as `principalScope`. Use only that ID, not the display name,
+password, token, or cookies. Set `credentialScope` to `public-direct` and `origin`
+to the media server's exact HTTPS origin, including its port if nondefault. The
+following values are illustrative; replace the ID and hostname with verified
+ones:
+
+```json
+[
+  {
+    "principalScope": "0123456789abcdef0123456789abcdef",
+    "credentialScope": "public-direct",
+    "origin": "https://media.example.com"
+  }
+]
+```
+
+**Source and media restrictions.** The server resolves the selected movie or
+episode source as the viewer. The source URL must be a public, direct HTTPS file
+with no custom headers, user credentials, query parameters, or fragment. It must
+provide seekable byte ranges (`206 Partial Content`) and a stable strong `ETag`
+for the same bytes throughout probing and remuxing. Redirects must stay on the
+original exact origin, even if another origin has a separate grant. TLS and
+public-address checks still apply. Grants cannot contain paths, query strings,
+headers, wildcards, IP literals, or private-network exceptions. Proxied and
+service-backed streams, torrents, Usenet, and live/playlist sources do not use
+this path.
+
+The browser must support MPEG-TS HLS playback with the emitted codecs. The server
+accepts only independently measured H.264 SDR video (8-bit 4:2:0, BT.709,
+up to 1080p and level 4.1) and AAC-LC mono or stereo audio when audio is selected.
+It does not encode incompatible tracks, burn subtitles, or relax unresolved
+client constraints. Original direct playback and legacy routes still work as before.
 
 A repeated range counts again against the input budget. A range reservation is
-not refunded if FFmpeg closes the read early. A job may therefore exhaust its
-budget even when the source file itself fits. The output budget measures bytes
-received for staging, not the size of the latest playlist and segments still on
-disk. Size the scratch volume for all reserved, active, and retained artifacts.
+not refunded if FFmpeg closes the read early, so a job can exhaust its budget
+even when the source file fits. The output budget measures all bytes received for
+staging, not just the playlist and segments remaining on disk. Size the scratch
+volume for all reserved, active, and retained artifacts. Sessions and staged
+segments have bounded lifetimes and can be released early; they are not durable
+storage or a promise of uninterrupted playback.
 
-The worker's default hard retention is 10 minutes from successful packaging
-completion, not from the last playlist or segment request. The artifact may be
-released earlier; a longer playback lease is not integrated.
-
-When processing is available, **both** the flag and an exact matching grant will
-be required. Each list entry has exactly three fields, `principalScope`,
-`credentialScope` and `origin`. The first two are opaque identifiers verified by
-the authenticated server for the selected source. They are not passwords, bearer
-tokens, or values copied out of a stream URL. An origin is HTTPS and contains only
-a DNS hostname and optional port, not a full media URL. Redirects must stay on
-the original exact origin, even if another origin has a separate grant. Do not
-put tokens, headers, cookies, paths, URL queries, wildcards, HTTP origins, literal
-IPs or private-address exceptions in the list. The scoped transport verifies TLS
-certificates and checks the resolved address at connection time. An approved
-domain is not a waiver of those checks.
-
-Stop the instance using its normal shutdown flow before removing or replacing the
-binary. To roll back, turn off the flag and restart cleanly; no settings database
-migration is required. Before enabling processing anywhere, verify that the
-exact FFmpeg build supports the chosen encoders, muxers and client segment format.
+Before enabling this in an installation, verify both binaries and a representative
+eligible file through the intended browser and proxy. A feature flag or successful
+build does not establish end-to-end or production compatibility. To roll back,
+turn off the flag and restart cleanly. No settings database migration is required.
 
 ---
 

@@ -30,19 +30,24 @@ interface Artifact {
 interface HlsJob {
   readonly ready: Promise<Artifact>;
   readonly done: Promise<void>;
+  readonly lease?: {
+    readonly ended: AbortSignal;
+    renew(): boolean;
+  };
   release(): Promise<void>;
 }
 
 interface PreparedSource {
   readonly target: Target;
   readonly container: 'mpegts';
-  start(signal: AbortSignal): Promise<HlsJob> | HlsJob;
+  start(signal: AbortSignal, expiresAt: number): Promise<HlsJob> | HlsJob;
 }
 
 interface Options<Snapshot> {
   readonly serverOrigin: string;
   readonly maxSessions: number;
   readonly sessionTtlMs: number;
+  readonly cleanupTimeoutMs?: number;
   /** Authenticates the signed token and mount against a fresh native read. */
   authenticate(req: Request): Promise<PlaybackProof<Snapshot> | undefined>;
   /** Resolves only this exact selected source under proof.snapshot. Must not launch a job. */
@@ -59,16 +64,21 @@ interface Entry {
   readonly retireGrant: () => boolean;
   readonly prepared: PreparedSource;
   readonly mountPath: string;
+  readonly revision: string;
   readonly controller: AbortController;
   readonly expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   job?: Promise<HlsJob>;
+  workerLease?: NonNullable<HlsJob['lease']>;
   artifact?: Artifact;
 }
 
 const ID = /^[0-9a-f]{32}$/;
 const TS_ASSET = /^(?:index\.m3u8|segment-\d{6}\.ts)$/;
 const PREPARED_IDLE_MS = 120_000;
+// Shutdown joins cooperative work, without letting a dependency that ignores
+// cancellation hold the server open indefinitely.
+const DEFAULT_CLEANUP_TIMEOUT_MS = 5000;
 const FIRST_PARTY_MOUNT =
   /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/;
 const PREPARE_FIELDS = new Set([
@@ -79,6 +89,14 @@ const PREPARE_FIELDS = new Set([
   'AudioStreamIndex',
   'SubtitleStreamIndex',
 ]);
+
+class VenaryoCleanupError extends Error {
+  readonly code = 'cleanup-incomplete';
+
+  constructor() {
+    super('Venaryo playback cleanup did not finish');
+  }
+}
 
 function readPlayRequest(req: Request): PlayRequest | undefined {
   const itemId = req.params.itemId;
@@ -166,8 +184,18 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     maxSessions: options.maxSessions,
     ttlMs: options.sessionTtlMs,
   });
+  const cleanupTimeoutMs =
+    options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
+  if (
+    !Number.isSafeInteger(cleanupTimeoutMs) ||
+    cleanupTimeoutMs < 1 ||
+    cleanupTimeoutMs > DEFAULT_CLEANUP_TIMEOUT_MS
+  )
+    throw new RangeError('Invalid Venaryo cleanup deadline');
   const entries = new Map<string, Entry>();
-  const prepares = new Set<AbortController>();
+  const prepares = new Map<AbortController, Promise<void>>();
+  const retirements = new Set<Promise<void>>();
+  let incompleteCleanup = false;
   let closed = false;
   let closePromise: Promise<void> | undefined;
 
@@ -214,8 +242,21 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     entries.delete(entry.resource.playSessionId);
     entry.retireGrant();
     clearTimeout(entry.timer);
-    entry.controller.abort();
-    if (entry.job) await entry.job.then((job) => job.release()).catch(() => {});
+    const settled = Promise.withResolvers<void>();
+    retirements.add(settled.promise);
+    try {
+      entry.controller.abort();
+      if (entry.job)
+        await entry.job.then(
+          (job) => job.release(),
+          () => undefined
+        );
+    } catch {
+      incompleteCleanup = true;
+    } finally {
+      retirements.delete(settled.promise);
+      settled.resolve();
+    }
   }
 
   const preparePath = '/Items/:itemId/Venaryo/Prepare';
@@ -227,12 +268,16 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.status(404).end();
       return;
     }
-    if (entries.size + prepares.size >= options.maxSessions) {
+    if (
+      entries.size + prepares.size + retirements.size >=
+      options.maxSessions
+    ) {
       res.status(503).end();
       return;
     }
     const controller = controllerFor(res);
-    prepares.add(controller);
+    const settled = Promise.withResolvers<void>();
+    prepares.set(controller, settled.promise);
     let retained: Entry | undefined;
     try {
       const verified = await proof(req);
@@ -296,6 +341,7 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         retireGrant: resource.retire,
         prepared,
         mountPath: req.baseUrl,
+        revision: verified.revision,
         controller,
         expiresAt: performance.now() + options.sessionTtlMs,
         timer: setTimeout(
@@ -317,8 +363,9 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       if (!res.headersSent) res.status(503).end();
       else res.destroy();
     } finally {
-      prepares.delete(controller);
       if (!retained) controller.abort();
+      prepares.delete(controller);
+      settled.resolve();
     }
   });
 
@@ -331,8 +378,36 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       return;
     }
     const verified = await proof(req);
+    if (
+      !verified ||
+      verified.revision !== entry.revision ||
+      !sessions.permits(verified.owner, resource)
+    ) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      const current = await options.isCurrent({
+        uuid: verified.owner.uuid,
+        profileId: verified.owner.profile.id,
+        revision: entry.revision,
+      });
+      if (current !== true || entries.get(resource.playSessionId) !== entry) {
+        res.status(404).end();
+        return;
+      }
+      // Renewing access to a prepared grant is never permission to start a job.
+      const job = entry.job ? await entry.job : undefined;
+      if (job && (!job.lease || !job.lease.renew())) {
+        await remove(entry);
+        res.status(404).end();
+        return;
+      }
+    } catch {
+      res.status(404).end();
+      return;
+    }
     const web =
-      verified &&
       entries.get(resource.playSessionId) === entry &&
       sessions.issueWebAccess(
         verified.owner,
@@ -411,10 +486,30 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
             () => void remove(entry),
             Math.max(0, entry.expiresAt - performance.now())
           ).unref();
-          entry.job = Promise.resolve().then(() => {
+          entry.job = Promise.resolve().then(async () => {
             if (entry.controller.signal.aborted)
               throw new Error('Playback ended');
-            return entry.prepared.start(entry.controller.signal);
+            const job = await entry.prepared.start(
+              entry.controller.signal,
+              entry.expiresAt
+            );
+            const lease = job.lease;
+            if (
+              !lease ||
+              lease.ended.aborted ||
+              entry.controller.signal.aborted
+            ) {
+              // Every prepared route job must carry the worker-side hard cap.
+              void job.ready.catch(() => {});
+              void job.done.catch(() => {});
+              await job.release();
+              throw new Error('Playback lease unavailable');
+            }
+            entry.workerLease = lease;
+            lease.ended.addEventListener('abort', () => void remove(entry), {
+              once: true,
+            });
+            return job;
           });
           void entry.job
             .then((job) => {
@@ -440,9 +535,17 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         !file ||
         !Number.isSafeInteger(file.size) ||
         file.size < 1 ||
-        entry.controller.signal.aborted
+        entry.controller.signal.aborted ||
+        !entry.workerLease ||
+        entry.workerLease.ended.aborted
       ) {
         file?.stream.destroy();
+        res.status(404).end();
+        return;
+      }
+      if (req.method !== 'HEAD' && !entry.workerLease.renew()) {
+        file.stream.destroy();
+        await remove(entry);
         res.status(404).end();
         return;
       }
@@ -477,10 +580,24 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
     close(): Promise<void> {
       if (closePromise) return closePromise;
       closed = true;
-      for (const prepare of prepares) prepare.abort();
-      closePromise = Promise.all([...entries.values()].map(remove)).then(
-        () => undefined
-      );
+      const pending = [...prepares.values(), ...retirements];
+      for (const prepare of prepares.keys()) prepare.abort();
+      const drained = Promise.all([
+        ...pending,
+        ...[...entries.values()].map(remove),
+      ]);
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new VenaryoCleanupError()),
+          cleanupTimeoutMs
+        );
+      });
+      closePromise = Promise.race([drained, deadline])
+        .then(() => {
+          if (incompleteCleanup) throw new VenaryoCleanupError();
+        })
+        .finally(() => clearTimeout(timer));
       return closePromise;
     },
   };
