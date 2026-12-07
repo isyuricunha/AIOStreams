@@ -13,12 +13,6 @@ on:
 
 permissions: {}
 
-# Serialize publication. The deploy job also checks the current paths because
-# concurrency cannot order reruns by the age of the checkout.
-concurrency:
-  group: venaryo-demo-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'review' || 'publish' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   authorize:
     name: Check exact Pages publishing identity
@@ -51,6 +45,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      artifact_name: ${{ steps.artifact_source.outputs.name }}
       artifact_commit: ${{ steps.artifact_source.outputs.commit }}
       artifact_demo_tree: ${{ steps.artifact_source.outputs.demo_tree }}
       artifact_workflow_blob: ${{ steps.artifact_source.outputs.workflow_blob }}
@@ -78,18 +73,25 @@ jobs:
           workflow_blob="$(git rev-parse --verify "$GITHUB_SHA:$workflow")"
           [[ "$(git cat-file -t "$demo_tree")" == tree ]]
           [[ "$(git cat-file -t "$workflow_blob")" == blob ]]
-          printf 'commit=%s\ndemo_tree=%s\nworkflow_blob=%s\n' \
-            "$GITHUB_SHA" "$demo_tree" "$workflow_blob" >> "$GITHUB_OUTPUT"
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          printf 'commit=%s\ndemo_tree=%s\nworkflow_blob=%s\nname=github-pages-%s\n' \
+            "$GITHUB_SHA" "$demo_tree" "$workflow_blob" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Package only the validated public files
         if: needs.authorize.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: ${{ steps.artifact_source.outputs.name }}
           path: demo/public
 
   deploy:
     name: Deploy public demo to Pages
     needs: [authorize, validate]
     if: needs.authorize.outputs.publish == 'true'
+    # Queue the freshness check and deployment together. An outdated rerun
+    # must not replace a newer pending deployment; PRs never enter this queue.
+    concurrency:
+      group: venaryo-demo-pages
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -102,6 +104,7 @@ jobs:
       - name: Reject artifacts older than the current demo
         shell: bash
         env:
+          ARTIFACT_NAME: ${{ needs.validate.outputs.artifact_name }}
           ARTIFACT_COMMIT: ${{ needs.validate.outputs.artifact_commit }}
           ARTIFACT_DEMO_TREE: ${{ needs.validate.outputs.artifact_demo_tree }}
           ARTIFACT_WORKFLOW_BLOB: ${{ needs.validate.outputs.artifact_workflow_blob }}
@@ -116,7 +119,8 @@ jobs:
             fi
           }
           sha='^[0-9a-f]{40}$'
-          [[ "$ARTIFACT_COMMIT" =~ $sha && "$ARTIFACT_COMMIT" == "$GITHUB_SHA" &&
+          [[ "$ARTIFACT_NAME" =~ ^github-pages-[1-9][0-9]*$ &&
+             "$ARTIFACT_COMMIT" =~ $sha && "$ARTIFACT_COMMIT" == "$GITHUB_SHA" &&
              "$ARTIFACT_DEMO_TREE" =~ $sha && "$ARTIFACT_WORKFLOW_BLOB" =~ $sha ]]
           repo='https://api.github.com/repos/isyuricunha/Venaryo'
           identity="$(read_metadata "$repo")"
@@ -143,3 +147,6 @@ jobs:
       - name: Publish verified artifact
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          # A deploy-only retry reuses the successful validation job's artifact.
+          artifact_name: ${{ needs.validate.outputs.artifact_name }}
