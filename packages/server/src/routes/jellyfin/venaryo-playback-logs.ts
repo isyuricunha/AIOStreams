@@ -60,7 +60,8 @@ interface PlaybackLogOptions {
   now?: () => number;
   id?: () => string;
   maxPlans?: number;
-  ttlMs?: number;
+  offerTtlMs?: number;
+  memoTtlMs: number;
 }
 const WORKER_CODES = new Set([
   'invalid-options',
@@ -92,14 +93,17 @@ export function createPlaybackLogs(
     now = Date.now,
     id = randomUUID,
     maxPlans = 512,
-    ttlMs = 5 * 60_000,
-  }: PlaybackLogOptions = {}
+    offerTtlMs = 5 * 60_000,
+    memoTtlMs,
+  }: PlaybackLogOptions
 ) {
   if (
     !Number.isSafeInteger(maxPlans) ||
     maxPlans < 1 ||
-    !Number.isSafeInteger(ttlMs) ||
-    ttlMs < 1
+    !Number.isSafeInteger(offerTtlMs) ||
+    offerTtlMs < 1 ||
+    !Number.isSafeInteger(memoTtlMs) ||
+    memoTtlMs < 1
   )
     throw new RangeError('Invalid playback log cache limits');
   const digest = (kind: string, ...parts: string[]) =>
@@ -193,12 +197,22 @@ export function createPlaybackLogs(
   // cached PlaybackInfo without ever fetching its external URL here again.
   interface Plan {
     expiresAt: number;
-    state: 'pending' | 'reported' | 'stopped';
+    state: 'offered' | 'active' | 'stopped';
+    reported: boolean;
     delivered: boolean;
     labels: ReturnType<typeof sourceLabels>;
     attempt: ReturnType<typeof makeAttempt>;
   }
   const plans = new Map<string, Plan>();
+  function keep(k: string, entry: Plan) {
+    // Only unconfirmed offers have a short deadline. Active delivery and stop
+    // markers follow the memo's sliding validity on verified server activity.
+    entry.expiresAt =
+      now() +
+      (entry.state === 'offered' ? Math.min(offerTtlMs, memoTtlMs) : memoTtlMs);
+    plans.delete(k);
+    plans.set(k, entry);
+  }
   function add(
     k: string,
     labels: Plan['labels'],
@@ -210,20 +224,32 @@ export function createPlaybackLogs(
       if (value.expiresAt <= current) plans.delete(stored);
     }
     if (plans.size >= maxPlans) {
+      // Prefer evicting an unconfirmed offer; otherwise evict the least
+      // recently renewed entry. All three states share one hard entry cap.
       const first = plans.keys().next();
-      if (!first.done) plans.delete(first.value);
+      if (!first.done) {
+        let victim = first.value;
+        for (const [stored, value] of plans) {
+          if (value.state === 'offered') {
+            victim = stored;
+            break;
+          }
+        }
+        plans.delete(victim);
+      }
     }
     const entry: Plan = {
-      expiresAt: current + ttlMs,
-      state: 'pending',
+      expiresAt: current,
+      state: reason === 'direct-plan' ? 'offered' : 'active',
+      reported: false,
       delivered: false,
       labels,
       attempt: makeAttempt('direct', reason, labels),
     };
-    plans.set(k, entry);
+    keep(k, entry);
     return entry;
   }
-  function pending(k: string | undefined) {
+  function lookup(k: string | undefined) {
     if (!k) return;
     const entry = plans.get(k);
     if (!entry) return;
@@ -237,19 +263,21 @@ export function createPlaybackLogs(
     const k = planKey(scope);
     if (!k) return;
     const labels = sourceLabels(source);
-    const previous = pending(k);
+    const previous = lookup(k);
     if (
       previous &&
       previous.state !== 'stopped' &&
       previous.labels.source === labels.source
-    )
+    ) {
+      if (previous.state === 'active') keep(k, previous);
       return;
+    }
     add(k, labels, 'direct-plan').attempt.log('selected');
   }
   function reported(scope: PlanKey) {
     const k = planKey(scope);
-    const entry = pending(k);
-    if (!k || !entry || entry.state === 'reported') return;
+    const entry = lookup(k);
+    if (!k || !entry || (entry.state === 'active' && entry.reported)) return;
     if (entry.state === 'stopped') {
       // Replays through a cached direct URL are only known by the client report.
       // Give them a new attempt ID, without inventing selection or delivery.
@@ -259,16 +287,18 @@ export function createPlaybackLogs(
         entry.labels
       );
       entry.delivered = false;
-      entry.expiresAt = now() + ttlMs;
     }
-    entry.state = 'reported';
+    entry.state = 'active';
+    entry.reported = true;
+    keep(k, entry);
     entry.attempt.reportStart();
   }
   function stopped(scope: PlanKey) {
-    const entry = pending(planKey(scope));
-    if (!entry || entry.state === 'stopped') return;
+    const k = planKey(scope);
+    const entry = lookup(k);
+    if (!k || !entry || entry.state === 'stopped') return;
     entry.state = 'stopped';
-    entry.expiresAt = now() + ttlMs;
+    keep(k, entry);
   }
   function redirected(
     source: SourceRef,
@@ -277,7 +307,7 @@ export function createPlaybackLogs(
     range = false
   ) {
     const k = scope && !placeholder ? planKey(scope) : undefined;
-    const matching = pending(k);
+    const matching = lookup(k);
     const labels = sourceLabels(source);
     const entry =
       matching?.labels.source === labels.source
@@ -285,7 +315,9 @@ export function createPlaybackLogs(
         : k && !matching
           ? add(k, labels, 'direct-request')
           : undefined;
-    if (entry) {
+    if (k && entry) {
+      if (entry.state === 'offered') entry.state = 'active';
+      keep(k, entry);
       if (entry.state !== 'stopped' && !entry.delivered) {
         entry.delivered = true;
         // On a cached replay the first observed redirect is direct, even

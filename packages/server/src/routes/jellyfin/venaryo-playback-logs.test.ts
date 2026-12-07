@@ -19,9 +19,16 @@ const source = {
 const secret = 'https://fixture.invalid/signed.ts?signature=origin-secret';
 const signal = () => new AbortController().signal;
 
-function recorder(options: Parameters<typeof createPlaybackLogs>[1] = {}) {
+const MINUTE = 60_000;
+const MEMO_TTL = 4 * 60 * MINUTE;
+function recorder(
+  options: Partial<Parameters<typeof createPlaybackLogs>[1]> = {}
+) {
   const records: PlaybackLog[] = [];
-  const log = createPlaybackLogs((record) => records.push(record), options);
+  const log = createPlaybackLogs((record) => records.push(record), {
+    memoTtlMs: MEMO_TTL,
+    ...options,
+  });
   return { records, log };
 }
 
@@ -175,12 +182,122 @@ describe('server playback logs', () => {
     expect(records[1].attemptId).toBe(records[0].attemptId);
   });
 
+  it('logs a distinct cached replay after a stop beyond the short offer deadline', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.plan(scope, source);
+    log.reported(scope);
+    time = 5 * MINUTE + 1_000;
+    log.stopped(scope);
+    time = 15 * MINUTE;
+    log.redirected(source, false, scope, true);
+    expect(records).toHaveLength(2);
+    time = 20 * MINUTE;
+    log.reported(scope);
+    expect(records).toHaveLength(3);
+    expect(records[2]).toMatchObject({
+      mode: 'unknown',
+      result: 'client-reported-start',
+    });
+    expect(records[2].attemptId).not.toBe(records[1].attemptId);
+  });
+
+  it('keeps one ID across fifteen minutes of Range requests without a client start', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    for (let minute = 0; minute <= 15; minute++) {
+      time = minute * MINUTE;
+      log.redirected(source, false, scope, true);
+    }
+    expect(records).toHaveLength(1);
+    expect(records[0].result).toBe('redirected');
+    log.reported(scope);
+    expect(records[1].attemptId).toBe(records[0].attemptId);
+  });
+
+  it.each([false, true])(
+    'mirrors the sliding memo deadline on authenticated delivery (stopped: %s)',
+    (stopped) => {
+      let time = 0;
+      const { records, log } = recorder({ now: () => time });
+      log.redirected(source, false, scope, true);
+      if (stopped) log.stopped(scope);
+      time = MEMO_TTL - MINUTE;
+      log.redirected(source, false, scope, true);
+      time = MEMO_TTL + MINUTE;
+      log.redirected(source, false, scope, true);
+      expect(records).toHaveLength(1);
+      time += MEMO_TTL;
+      log.reported(scope);
+      expect(records).toHaveLength(1);
+      log.redirected(source, false, scope, true);
+      expect(records).toHaveLength(2);
+      expect(records[1].attemptId).not.toBe(records[0].attemptId);
+    }
+  );
+
+  it('expires an unconfirmed offer rather than attributing a late client report to it', () => {
+    let time = 0;
+    const { records, log } = recorder({ now: () => time });
+    log.plan(scope, source);
+    time = 4 * MINUTE;
+    log.plan(scope, source);
+    time = 5 * MINUTE + 1_000;
+    log.reported(scope);
+    expect(records).toHaveLength(1);
+    log.plan(scope, source);
+    expect(records).toHaveLength(2);
+    expect(records[1].attemptId).not.toBe(records[0].attemptId);
+  });
+
+  it('evicts an unconfirmed offer before active or stopped data within the shared cap', () => {
+    const { records, log } = recorder({ maxPlans: 3 });
+    const active = { ...scope, itemId: 'active' };
+    const ended = { ...scope, itemId: 'stopped' };
+    const offer = { ...scope, itemId: 'short-lived' };
+    const incoming = { ...scope, itemId: 'next' };
+    log.redirected(source, false, active, true);
+    log.redirected(source, false, ended, true);
+    log.stopped(ended);
+    log.plan(offer, source);
+    log.plan(incoming, source);
+    expect(records).toHaveLength(4);
+    log.reported(offer);
+    expect(records).toHaveLength(4);
+    log.reported(active);
+    log.reported(ended);
+    log.reported(incoming);
+    expect(records).toHaveLength(7);
+    expect(records[4].attemptId).toBe(records[0].attemptId);
+    expect(records[5].attemptId).not.toBe(records[1].attemptId);
+    expect(records[6].attemptId).toBe(records[3].attemptId);
+  });
+
+  it('bounds the active and stopped states even when no short-lived offer can be evicted', () => {
+    const { records, log } = recorder({ maxPlans: 2 });
+    const recent = { ...scope, itemId: 'active' };
+    const ended = { ...scope, itemId: 'stopped' };
+    const incoming = { ...scope, itemId: 'next' };
+    log.redirected(source, false, recent, true);
+    log.redirected(source, false, ended, true);
+    log.stopped(ended);
+    log.redirected(source, false, recent, true);
+    log.redirected(source, false, incoming, true);
+    log.reported(ended);
+    expect(records).toHaveLength(3);
+    log.reported(recent);
+    log.reported(incoming);
+    expect(records).toHaveLength(5);
+    expect(records[3].attemptId).toBe(records[0].attemptId);
+    expect(records[4].attemptId).toBe(records[2].attemptId);
+  });
+
   it('expires old selections, bounds memory and ignores oversized inputs', () => {
     let time = 0;
     const { records, log } = recorder({
       now: () => time,
       maxPlans: 1,
-      ttlMs: 5_000,
+      offerTtlMs: 5_000,
     });
     const second = { ...scope, itemId: 'another-item' };
     log.plan(scope, source);
@@ -263,9 +380,12 @@ describe('server playback logs', () => {
     ).toThrow(err);
     expect(records[1]).toMatchObject({ result: 'failed' });
     expect(JSON.stringify(records)).not.toContain('origin-secret');
-    const broken = createPlaybackLogs(() => {
-      throw err;
-    });
+    const broken = createPlaybackLogs(
+      () => {
+        throw err;
+      },
+      { memoTtlMs: MEMO_TTL }
+    );
     expect(() => broken.redirected(source, false)).not.toThrow();
   });
 });

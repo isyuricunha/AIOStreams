@@ -42,6 +42,7 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
+  PLAYBACK_MEMO_TTL: 4 * 60 * 60,
   createLogger: () => ({
     info: harness.playbackLog,
     warn: harness.playbackLog,
