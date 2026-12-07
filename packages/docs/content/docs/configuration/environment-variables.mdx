@@ -78,12 +78,14 @@ These configure the logger.
 
 ### Venaryo HTTP playback
 
-Venaryo provides an experimental fallback in the built-in AIOStreams web player.
-It tries a single MPEG-TS HLS remux of the **same source** if the browser rejects
-original playback before it starts. Remuxing repackages the media without encoding
-it again. If the source is ineligible or the remux fails, the player keeps its
-existing playback and source fallback behavior. This does not enable transcoding
-or add support for external Jellyfin, Stremio, or native app clients.
+Venaryo provides an experimental MPEG-TS HLS fallback in the built-in AIOStreams
+web player. If the browser rejects original playback before it starts, the
+fallback tries the same source once. It first tries to repackage compatible
+tracks without re-encoding them (remux). With the separate `audio-only` opt-in,
+it can also convert eligible audio while copying the H.264 video unchanged. If
+the source is ineligible or the fallback fails, the player keeps its normal
+playback and source fallback behavior. This does not add support for external
+Jellyfin, Stremio, or native app clients.
 
 The feature is off by default. It requires the Jellyfin-compatible server, a
 signed-in viewer using the same HTTPS origin as the server, and a `BASE_URL` set
@@ -124,47 +126,36 @@ ones:
 episode source as the viewer. The source URL must be a public, direct HTTPS file
 with no custom headers, user credentials, query parameters, or fragment. It must
 provide seekable byte ranges (`206 Partial Content`) and a stable strong `ETag`
-for the same bytes throughout probing and remuxing. Redirects must stay on the
+for the same bytes throughout probing and playback. Redirects must stay on the
 original exact origin, even if another origin has a separate grant. TLS and
 public-address checks still apply. Grants cannot contain paths, query strings,
 headers, wildcards, IP literals, or private-network exceptions. Proxied and
 service-backed streams, torrents, Usenet, and live/playlist sources do not use
 this path.
 
-The browser must support MPEG-TS HLS playback with the emitted codecs. The server
-accepts only independently measured H.264 SDR video (8-bit 4:2:0, BT.709,
-up to 1080p and level 4.1) and AAC-LC mono or stereo audio when audio is selected.
-It does not encode incompatible tracks, burn subtitles, or relax unresolved
-client constraints. Original direct playback and legacy routes still work as before.
+The browser must support MPEG-TS HLS playback with the emitted codecs. Both
+fallbacks require independently measured H.264 SDR video (8-bit 4:2:0,
+BT.709, up to 1080p and level 4.1). Remuxing can copy compatible AAC-LC mono or
+stereo audio when audio is selected. Original direct playback and legacy routes
+still work as before.
 
-#### Software conversion allowlist
+#### Optional audio-only conversion
 
-`VENARYO_SOFTWARE_TRANSCODE_MODES` is a restart-only operator setting. Unset or
-empty means no encoding. It is **preparatory**: setting it does not enable
-conversion through the current browser fallback, which remains remux-only.
-When a separately supported route consumes this setting, only its exact selected
-mode may run:
+To opt in, set `VENARYO_SOFTWARE_TRANSCODE_MODES=audio-only` and restart. Unset
+or clear the list to disable encoding while keeping remux available when the
+separate HTTP playback flag and viewer grant allow it. The browser route supports
+only `audio-only`; `video-only` and `full` are reserved and do not enable video
+encoding or any other mode.
 
-- `audio-only`: encode the selected audio and copy the video.
-- `video-only`: encode the selected video and copy compatible audio, if present.
-- `full`: encode both selected tracks. It is not implied by enabling the other
-  two modes.
-
-Separate multiple entries with commas, for example `audio-only,video-only`.
-Enable only the mode needed. This does not turn on HTTP playback, relax the
-viewer and source grant, allow hardware acceleration, or authorize external
-clients. The software path must share the normal worker, byte, and time budgets
-and is designed to admit no more than one active encoding job per process,
-including when more remux jobs are allowed. This is a concurrency bound, not a
-machine-wide CPU percentage limit.
-
-Before offering a conversion mode, verify the exact probed tracks and client
-limits, including codec, video dimensions/profile/color, and audio channels.
-Unsupported HDR, subtitle handling, or track selections must not be converted
-or dropped silently. Test actual output on the intended runtime; executable or
-codec listings alone do not establish working playback. To disable software
-conversion, clear the list and restart. The separate HTTP setting still controls
-the remux fallback.
+The server converts only the selected, independently measured mono or stereo
+AC-3 or E-AC-3 track to AAC-LC, leaving the H.264 video unchanged. The exact
+source representation, viewer/origin authorization, client limits, and local
+FFmpeg support must all be established. It does not guess channel counts, downmix
+surround sound, substitute another audio track, tone-map HDR, or burn subtitles.
+Unsupported or unknown media and client constraints stay on the existing
+playback path. There is no hardware acceleration. The process permits at most
+one active audio conversion within its existing worker and byte/time budgets,
+even if more remux jobs are allowed; that is not a machine-wide CPU limit.
 
 A repeated range counts again against the input budget. A range reservation is
 not refunded if FFmpeg closes the read early, so a job can exhaust its budget

@@ -10,8 +10,8 @@ import {
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { addAbortSignal, Readable, Transform } from 'node:stream';
-import { finished, pipeline } from 'node:stream/promises';
+import { addAbortSignal, Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { withLoopbackUrl, type FileReader } from '../media-info/loopback.js';
 import type { HlsContainer, PlaybackPlan } from './plan.js';
 
@@ -110,6 +110,7 @@ const WINDOW = MIB;
 const MANIFEST_LIMIT = MIB;
 const MAX_FILES = 4096;
 const MAX_WRITES = 24;
+const MAX_QUEUED_UPLOAD_BYTES = 16 * MIB;
 const MAX_READERS = 12;
 const INPUT_SHUTDOWN_MS = 1000;
 const MAX_LEASE_MS = 4 * 60 * 60 * 1000;
@@ -372,6 +373,7 @@ class Sink {
   private writes: Promise<void> = Promise.resolve();
   private readonly saved = new Set<string>();
   private bytes = 0;
+  private queuedUploadBytes = 0;
   private uploaded = 0;
   private finalManifest = Promise.withResolvers<void>();
   private host?: string;
@@ -444,28 +446,82 @@ class Sink {
   private async stage(req: IncomingMessage, name: string, partial: string) {
     const signal = this.controller.signal;
     if (signal.aborted) throw failure(signal);
+
+    const output = createWriteStream(partial, { mode: 0o600, flags: 'wx' });
+    const persisted = finished(output, { cleanup: true });
+    const drained = Promise.withResolvers<void>();
+    let complete = false;
+    let stopped = false;
     let fileBytes = 0;
-    const meter = new Transform({
-      transform: (chunk: Buffer, _encoding, callback) => {
-        if (
-          this.bytes + chunk.length > this.limits.maxOutputBytes ||
-          (name === playlistName && fileBytes + chunk.length > MANIFEST_LIMIT)
-        ) {
-          callback(new HlsWorkerError('output-limit'));
-          return;
-        }
-        this.bytes += chunk.length;
-        fileBytes += chunk.length;
-        callback(null, chunk);
-      },
-    });
-    await pipeline(
-      req,
-      meter,
-      createWriteStream(partial, { mode: 0o600, flags: 'wx' }),
-      { signal }
-    );
-    if (fileBytes === 0) throw new HlsWorkerError('output-invalid');
+    const contentLength = req.headers['content-length'];
+    const stop = (error: Error) => {
+      if (stopped) return;
+      stopped = true;
+      drained.reject(error);
+      output.destroy(error);
+      // Writing can fail before upload completes. Stop reading immediately.
+      if (!complete && !req.destroyed) req.destroy();
+    };
+    const cancelled = () => stop(failure(signal));
+    const disconnected = () => {
+      if (!complete) stop(new HlsWorkerError('output-invalid'));
+    };
+    const chunk = (data: Buffer) => {
+      if (stopped) return;
+      if (
+        this.bytes + data.length > this.limits.maxOutputBytes ||
+        this.queuedUploadBytes + data.length > MAX_QUEUED_UPLOAD_BYTES ||
+        (name === playlistName && fileBytes + data.length > MANIFEST_LIMIT)
+      ) {
+        stop(new HlsWorkerError('output-limit'));
+        return;
+      }
+      this.bytes += data.length;
+      fileBytes += data.length;
+      this.queuedUploadBytes += data.length;
+      output.write(data, () => {
+        this.queuedUploadBytes -= data.length;
+      });
+    };
+    const end = () => {
+      if (stopped) return;
+      if (
+        !req.complete ||
+        fileBytes === 0 ||
+        (contentLength !== undefined && Number(contentLength) !== fileBytes)
+      ) {
+        stop(new HlsWorkerError('output-invalid'));
+        return;
+      }
+      complete = true;
+      output.end();
+      drained.resolve();
+    };
+
+    // FFmpeg may close its final PUT connection after sending the terminator,
+    // before a slow disk stream has drained. Keep the HTTP request flowing
+    // independently with a shared memory ceiling. Only a normal request end
+    // and successful writer close are proof of a complete upload.
+    req.once('end', end);
+    req.once('close', disconnected);
+    req.on('error', disconnected);
+    req.on('data', chunk);
+    signal.addEventListener('abort', cancelled, { once: true });
+    try {
+      await Promise.all([drained.promise, persisted]);
+    } catch (error) {
+      stop(
+        error instanceof Error ? error : new HlsWorkerError('storage-failed')
+      );
+      // Join disk shutdown before clearing staging or accepting a new job.
+      await persisted.catch(() => {});
+      throw error;
+    } finally {
+      req.removeListener('data', chunk);
+      req.removeListener('end', end);
+      req.removeListener('close', disconnected);
+      signal.removeEventListener('abort', cancelled);
+    }
   }
 
   private async put(res: ServerResponse, name: string, partial: string) {

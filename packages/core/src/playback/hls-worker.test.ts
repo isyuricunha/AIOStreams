@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -638,6 +638,138 @@ test(
       await resumed.release();
     } finally {
       reader.finish.resolve();
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'rapid final native PUT is fully written and the last 720p segment decodes both tracks',
+  { timeout: 30_000, skip: !ffmpeg },
+  async () => {
+    const root = await newTemp();
+    const workspace = join(root, 'staging');
+    await mkdir(workspace);
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: workspace });
+    try {
+      const path = join(root, 'source.mkv');
+      run(ffmpeg!, [
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=1280x720:rate=24',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000',
+        '-t',
+        '6',
+        '-threads:v',
+        '1',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-g',
+        '48',
+        '-keyint_min',
+        '48',
+        '-sc_threshold',
+        '0',
+        '-c:a',
+        'ac3',
+        '-ac',
+        '2',
+        path,
+      ]);
+      const input = { ...(await localInput(path)), durationSeconds: 6 };
+      const plan = negotiate('mpegts', 'h264', 'ac3');
+      assert.equal(plan.mode, 'audio-only');
+      for (let i = 0; i < 5; i++) {
+        const artifact = await worker.package(input, plan);
+        const final = await text(artifact);
+        assert.match(final, /#EXT-X-ENDLIST/);
+        const names = final
+          .split('\n')
+          .filter((line) => /^segment-\d{6}\.ts$/.test(line));
+        assert.equal(names.length, 3);
+        const tail = await artifact.open(names.at(-1)!);
+        assert.ok(tail && tail.size > 64 * 1024);
+        const segment = join(root, `tail-${i}.ts`);
+        await pipeline(tail.stream, createWriteStream(segment));
+        // Check decoded output rather than only a successful FFmpeg process.
+        const checksums = run(ffmpeg!, [
+          '-nostdin',
+          '-xerror',
+          '-v',
+          'error',
+          '-i',
+          segment,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          '-f',
+          'framecrc',
+          '-',
+        ]);
+        assert.match(checksums, /^0,/m);
+        assert.match(checksums, /^1,/m);
+        await artifact.release();
+        assert.deepEqual(await readdir(workspace), []);
+      }
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'a closed upload with only part of its declared body never publishes',
+  { timeout: 5000 },
+  async () => {
+    const root = await newTemp();
+    const executable = join(root, 'interrupted-owned-fixture');
+    await writeFile(
+      executable,
+      `#!${process.execPath}
+const { request } = require('node:http');
+const segment = new URL('segment-000000.ts', process.argv.at(-1));
+const upload = request(segment, {
+  method: 'PUT',
+  headers: { 'Content-Length': 8192 },
+});
+upload.on('error', () => {});
+upload.write(Buffer.alloc(1024), () => {
+  // Deliver a known prefix over the local connection, but no request end.
+  setTimeout(() => upload.destroy(), 100);
+});
+`,
+      { mode: 0o700 }
+    );
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({ ffmpegPath: executable, tempRoot: staging });
+    try {
+      const reader = {
+        size: 1,
+        async open() {
+          return Readable.from([Buffer.alloc(1)]);
+        },
+      };
+      const job = worker.start(
+        { reader, format: 'matroska', durationSeconds: 1 },
+        negotiate('mpegts')
+      );
+      await assert.rejects(job.ready, expects('output-invalid'));
+      await assert.rejects(job.done, expects('output-invalid'));
+      assert.deepEqual(await readdir(staging), []);
+    } finally {
       await worker.close();
       await rm(root, { recursive: true, force: true });
     }
