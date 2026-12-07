@@ -1,4 +1,5 @@
-﻿import { UserData, isProfileLockHash } from '../schemas.js';
+﻿import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { UserData, isProfileLockHash } from '../schemas.js';
 import { getDb } from '../db.js';
 import { sql } from '../sql.js';
 import { config as appConfig } from '../../config/index.js';
@@ -23,6 +24,8 @@ import { ConfigProfileRepository } from './config-profiles.js';
 import { ConfigSessionRepository } from './config-sessions.js';
 import { JellyfinAddressRepository } from './jellyfin-addresses.js';
 import { LinkedAccountRepository } from './linked-accounts.js';
+import { isConfigUuid } from '../../utils/config-alias.js';
+import { profileById } from '../../utils/profiles.js';
 
 const APIError = constants.APIError;
 const logger = createLogger('users');
@@ -54,6 +57,30 @@ interface ConfigKeyEntry {
   configSalt: string;
   /** Hex, so the entry survives serialisation as a plain value. */
   key: string;
+}
+
+type AuthorizationRow = Pick<UserRow, 'config' | 'config_salt' | 'password_hash'>;
+
+const AUTHORIZATION_PROFILE_ID = /^(?:[a-z0-9][a-z0-9_-]{0,31})?$/;
+const AUTHORIZATION_REVISION = /^[a-f0-9]{64}$/;
+let authorizationRevisionKey: Buffer | undefined;
+
+function authorizationRevision(
+  uuid: string,
+  profileId: string,
+  row: AuthorizationRow
+): string | undefined {
+  const fields = [row.config, row.config_salt, row.password_hash];
+  if (fields.some((field) => typeof field !== 'string' || field.length === 0))
+    return undefined;
+  const digest = createHmac(
+    'sha256',
+    (authorizationRevisionKey ??= randomBytes(32))
+  ).update('venaryo-authorization-row-v1\0');
+  for (const field of [uuid, profileId, ...fields]) {
+    digest.update(`${Buffer.byteLength(field)}:`).update(field);
+  }
+  return digest.digest('hex');
 }
 
 const CONFIG_KEY_CACHE_TTL = 24 * 60 * 60;
@@ -234,6 +261,74 @@ export class UserRepository {
     }
   }
 
+  /**
+   * Read-only snapshot for short-lived Jellyfin media grants. The caller must
+   * verify the signed user token before supplying its credential and claims.
+   * No witness is issued while inherited rows cannot be validated together.
+   */
+  static async getUserWithAuthorizationRevision(
+    uuid: string,
+    password: string,
+    profileId: string,
+    lockClaim: string
+  ): Promise<Readonly<{ userData: UserData; revision: string }> | null> {
+    if (!isConfigUuid(uuid) || !AUTHORIZATION_PROFILE_ID.test(profileId))
+      return null;
+    try {
+      const row = await this.readAuthorizationRow(uuid);
+      if (!row || !(await verifyHash(password, row.password_hash))) return null;
+      const decrypted = await this.decryptConfig(
+        row.config,
+        password,
+        row.config_salt
+      );
+      const userData = this.prepareLoadedConfig(decrypted, uuid);
+      if (userData.parentConfig != null) return null;
+      const profile = profileById(userData, profileId);
+      if (!profile) return null;
+      const loadedLock = profile.lock
+        ? getSimpleTextHash(profile.lock).slice(0, 12)
+        : '';
+      if (lockClaim !== loadedLock) return null;
+      const revision = authorizationRevision(uuid, profileId, row);
+      return revision === undefined ? null : { userData, revision };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Re-read durable authorization state; a coarse updated_at is not a witness. */
+  static async isAuthorizationRevisionCurrent(
+    uuid: string,
+    profileId: string,
+    revision: string
+  ): Promise<boolean> {
+    if (
+      !isConfigUuid(uuid) ||
+      !AUTHORIZATION_PROFILE_ID.test(profileId) ||
+      !AUTHORIZATION_REVISION.test(revision)
+    )
+      return false;
+    try {
+      const row = await this.readAuthorizationRow(uuid);
+      const current = row && authorizationRevision(uuid, profileId, row);
+      return (
+        !!current &&
+        timingSafeEqual(Buffer.from(current, 'hex'), Buffer.from(revision, 'hex'))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private static readAuthorizationRow(
+    uuid: string
+  ): Promise<AuthorizationRow | null> {
+    return getDb().maybeOne<AuthorizationRow>(
+      sql`SELECT config, config_salt, password_hash FROM users WHERE uuid = ${uuid}`
+    );
+  }
+
   private static async loadRawUser(
     uuid: string,
     password: string
@@ -255,8 +350,16 @@ export class UserRepository {
              AND (accessed_at IS NULL OR accessed_at < ${db.intervalAgo(1, 'hours')})`
     );
 
-    const decryptedConfig = this.decryptConfigWithKey(row.config, key);
+    return this.prepareLoadedConfig(
+      this.decryptConfigWithKey(row.config, key),
+      uuid
+    );
+  }
 
+  private static prepareLoadedConfig(
+    decryptedConfig: UserData,
+    uuid: string
+  ): UserData {
     decryptedConfig.trusted = isTrustedUuid(uuid);
     decryptedConfig.uuid = uuid;
     decryptedConfig.ip = undefined;

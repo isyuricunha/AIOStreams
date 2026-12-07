@@ -90,18 +90,29 @@ They cannot be edited from the dashboard or supplied by a player or an addon.
 | `VENARYO_HTTP_PLAYBACK_ORIGINS` | `[]` | JSON list of at most 32 exact grants. Leave it empty until verified scope IDs are available. |
 | `VENARYO_FFMPEG_PATH` | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted FFmpeg executable in the application runtime. The standard image includes FFprobe, not FFmpeg. |
 | `VENARYO_FFMPEG_MAX_CONCURRENT` | `1` | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value. |
-| `VENARYO_FFMPEG_MAX_INPUT_BYTES` | `2147483648` (2 GiB) | Maximum source bytes per worker, from 1 byte to 32 GiB. |
-| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB) | Maximum staged output bytes per artifact, from 1 byte to 8 GiB. Size the scratch volume for every retained artifact, not just active ones. |
+| `VENARYO_FFMPEG_MAX_INPUT_BYTES` | `2147483648` (2 GiB) | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges. |
+| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB) | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite. |
+
+A repeated range counts again against the input budget. A range reservation is
+not refunded if FFmpeg closes the read early. A job may therefore exhaust its
+budget even when the source file itself fits. The output budget measures bytes
+received for staging, not the size of the latest playlist and segments still on
+disk. Size the scratch volume for all reserved, active, and retained artifacts.
+
+The worker's default hard retention is 10 minutes from successful packaging
+completion, not from the last playlist or segment request. The artifact may be
+released earlier; a longer playback lease is not integrated.
 
 When processing is available, **both** the flag and an exact matching grant will
 be required. Each list entry has exactly three fields, `principalScope`,
 `credentialScope` and `origin`. The first two are opaque identifiers verified by
 the authenticated server for the selected source. They are not passwords, bearer
 tokens, or values copied out of a stream URL. An origin is HTTPS and contains only
-a DNS hostname and optional port, not a full media URL; each redirect hop needs
-its own matching grant. Do not put tokens, headers, cookies, paths, URL queries,
-wildcards, HTTP origins, literal IPs or private-address exceptions in the list.
-The scoped transport checks the resolved address at connection time. An approved
+a DNS hostname and optional port, not a full media URL. Redirects must stay on
+the original exact origin, even if another origin has a separate grant. Do not
+put tokens, headers, cookies, paths, URL queries, wildcards, HTTP origins, literal
+IPs or private-address exceptions in the list. The scoped transport verifies TLS
+certificates and checks the resolved address at connection time. An approved
 domain is not a waiver of those checks.
 
 Stop the instance using its normal shutdown flow before removing or replacing the

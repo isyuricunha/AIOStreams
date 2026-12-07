@@ -431,3 +431,101 @@ test(
     }
   }
 );
+
+function pendingReader() {
+  const stopping = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let cleaned = false;
+  const input = {
+    format: 'matroska' as const,
+    durationSeconds: 5,
+    reader: {
+      size: 5000,
+      async open() {
+        const body = new Readable({
+          read() {
+            started.resolve();
+          },
+          destroy(error, callback) {
+            stopping.resolve();
+            void finish.promise.then(() => {
+              cleaned = true;
+              callback(error);
+            });
+          },
+        });
+        return body;
+      },
+    },
+  };
+  return { input, started, stopping, finish, cleaned: () => cleaned };
+}
+
+test(
+  'cancel waits for cooperative asynchronous provider cleanup before releasing its slot',
+  {
+    timeout: 5000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: root });
+    const reader = pendingReader();
+    try {
+      const controller = new AbortController();
+      const plan = negotiate('mpegts');
+      const job = worker.start(reader.input, plan, controller.signal);
+      await reader.started.promise;
+      controller.abort();
+      await reader.stopping.promise;
+      assert.equal(reader.cleaned(), false);
+      assert.throws(() => worker.start(reader.input, plan), expects('busy'));
+      reader.finish.resolve();
+      await assert.rejects(job.done, expects('cancelled'));
+      assert.equal(reader.cleaned(), true);
+      await job.release();
+      assert.deepEqual(await readdir(root), []);
+    } finally {
+      reader.finish.resolve();
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'a delayed provider cleanup reports a timeout and keeps the slot until cleanup really finishes',
+  {
+    timeout: 5000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: root });
+    const reader = pendingReader();
+    try {
+      const controller = new AbortController();
+      const plan = negotiate('fmp4');
+      const job = worker.start(reader.input, plan, controller.signal);
+      await reader.started.promise;
+      controller.abort();
+      await reader.stopping.promise;
+      await assert.rejects(job.done, expects('input-cleanup-timeout'));
+      await assert.rejects(job.release(), expects('input-cleanup-timeout'));
+      assert.throws(() => worker.start(reader.input, plan), expects('busy'));
+      assert.equal(reader.cleaned(), false);
+      assert.deepEqual(await readdir(root), []);
+      reader.finish.resolve();
+      for (let i = 0; i < 20 && !reader.cleaned(); i++) await delay(5);
+      assert.equal(reader.cleaned(), true);
+      await job.release();
+      const resumed = worker.start(reader.input, plan);
+      await resumed.release();
+    } finally {
+      reader.finish.resolve();
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);

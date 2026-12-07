@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { addAbortSignal, Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 import { withLoopbackUrl, type FileReader } from '../media-info/loopback.js';
 import type { HlsContainer, PlaybackPlan } from './plan.js';
 
@@ -51,6 +51,7 @@ type HlsFailure =
   | 'closed'
   | 'cancelled'
   | 'input-read'
+  | 'input-cleanup-timeout'
   | 'input-limit'
   | 'output-invalid'
   | 'output-limit'
@@ -96,6 +97,7 @@ const MANIFEST_LIMIT = MIB;
 const MAX_FILES = 4096;
 const MAX_WRITES = 24;
 const MAX_READERS = 12;
+const INPUT_SHUTDOWN_MS = 1000;
 const playlistName = 'index.m3u8' as const;
 
 function limit(value: number, max: number) {
@@ -167,66 +169,107 @@ function failure(signal: AbortSignal) {
     : new HlsWorkerError('cancelled');
 }
 
+/** Join opened range promises and the underlying streams, not just loopback sockets. */
 function boundedReader(
   reader: FileReader,
   controller: AbortController,
   limitBytes: number
-): FileReader {
+): FileReader & { stop(): Promise<void> } {
   let reserved = 0;
+  const readShutdown = new AbortController();
+  const ranges = new Set<Promise<void>>();
+
+  async function* read(start: number, end: number, signal: AbortSignal) {
+    try {
+      for (let offset = start; offset < end;) {
+        signal.throwIfAborted();
+        const count = Math.min(end - offset, WINDOW, limitBytes - reserved);
+        if (count <= 0) throw new HlsWorkerError('input-limit');
+        // An early seek can leave bytes buffered upstream: don't refund a reservation.
+        reserved += count;
+        const next = offset + count;
+        const settled = Promise.withResolvers<void>();
+        ranges.add(settled.promise);
+        let source: Readable | undefined;
+        let cleanup: Promise<void> | undefined;
+        try {
+          source = await reader.open(offset, next, signal);
+          cleanup = finished(source, { cleanup: true }).catch(() => {});
+          addAbortSignal(signal, source);
+          let received = 0;
+          for await (const chunk of source) {
+            if (
+              !(chunk instanceof Uint8Array) ||
+              received + chunk.byteLength > next - offset
+            )
+              throw new HlsWorkerError('input-read');
+            received += chunk.byteLength;
+            reader.onRead?.(chunk.byteLength);
+            yield chunk;
+          }
+          if (received !== next - offset)
+            throw new HlsWorkerError('input-read');
+          offset = next;
+        } finally {
+          // Some streams finish asynchronously after destroy(). Do not release
+          // this reservation while the upstream stream is still shutting down.
+          source?.destroy();
+          await cleanup;
+          ranges.delete(settled.promise);
+          settled.resolve();
+        }
+      }
+    } catch (error) {
+      // FFmpeg can close a range early and seek elsewhere normally.
+      if (!signal.aborted) {
+        controller.abort(
+          error instanceof HlsWorkerError
+            ? error
+            : new HlsWorkerError('input-read')
+        );
+      }
+      throw new HlsWorkerError('input-read');
+    }
+  }
+
   return {
     size: reader.size,
     async open(start, end, connection) {
-      const signal = AbortSignal.any([connection, controller.signal]);
-      return Readable.from(
-        (async function* () {
-          try {
-            for (let offset = start; offset < end;) {
-              signal.throwIfAborted();
-              const count = Math.min(
-                end - offset,
-                WINDOW,
-                limitBytes - reserved
-              );
-              if (count <= 0) throw new HlsWorkerError('input-limit');
-              // An early seek can leave bytes buffered upstream: don't refund a reservation.
-              reserved += count;
-              const next = offset + count;
-              const source = addAbortSignal(
-                signal,
-                await reader.open(offset, next, signal)
-              );
-              let received = 0;
-              for await (const chunk of source) {
-                if (
-                  !(chunk instanceof Uint8Array) ||
-                  received + chunk.byteLength > next - offset
-                ) {
-                  throw new HlsWorkerError('input-read');
-                }
-                received += chunk.byteLength;
-                reader.onRead?.(chunk.byteLength);
-                yield chunk;
-              }
-              if (received !== next - offset)
-                throw new HlsWorkerError('input-read');
-              offset = next;
-            }
-          } catch (error) {
-            // FFmpeg can close a range early and seek elsewhere normally.
-            if (!signal.aborted) {
-              controller.abort(
-                error instanceof HlsWorkerError
-                  ? error
-                  : new HlsWorkerError('input-read')
-              );
-            }
-            throw new HlsWorkerError('input-read');
-          }
-        })(),
-        { objectMode: false }
-      );
+      const signal = AbortSignal.any([
+        connection,
+        controller.signal,
+        readShutdown.signal,
+      ]);
+      const body = Readable.from(read(start, end, signal), {
+        objectMode: false,
+      });
+      // The response pipe does not own the source: explicitly close the generator
+      // even if it is paused at a yield when the consumer socket is closed.
+      body.on('error', () => {});
+      return addAbortSignal(signal, body);
+    },
+    async stop() {
+      readShutdown.abort();
+      await Promise.all([...ranges]);
     },
   };
+}
+
+async function joinInput(cleanup: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      cleanup,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new HlsWorkerError('input-cleanup-timeout')),
+          INPUT_SHUTDOWN_MS
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const segmentExtension = (container: HlsContainer) =>
@@ -666,6 +709,8 @@ interface JobState {
   controller: AbortController;
   artifact?: Artifact;
   done: Promise<void>;
+  pendingReadCleanup?: Promise<void>;
+  stagingCleaned?: boolean;
 }
 
 /** One bounded local worker per service instance. No credentials, routes, or auth decisions. */
@@ -723,12 +768,7 @@ export class HlsWorker {
     this.active++;
     this.jobs.add(job);
 
-    const release = async () => {
-      controller.abort(new HlsWorkerError('cancelled'));
-      await job.done.catch(() => {});
-      await job.artifact?.clean();
-      this.jobs.delete(job);
-    };
+    const release = () => this.release(job);
     job.done = this.run(
       input,
       plan,
@@ -748,6 +788,16 @@ export class HlsWorker {
     void deferred.promise.catch(() => {});
     void job.done.catch(() => {});
     return { ready: deferred.promise, done: job.done, release };
+  }
+
+  private async release(job: JobState): Promise<void> {
+    job.controller.abort(new HlsWorkerError('cancelled'));
+    await job.done.catch(() => {});
+    await job.artifact?.clean();
+    job.stagingCleaned = true;
+    if (job.pendingReadCleanup)
+      throw new HlsWorkerError('input-cleanup-timeout');
+    this.jobs.delete(job);
   }
 
   async package(
@@ -798,13 +848,13 @@ export class HlsWorker {
           ready(artifact);
         }
       );
+      const reader = boundedReader(
+        input.reader,
+        controller,
+        this.limits.maxInputBytes
+      );
       try {
         const destination = await sink.listen();
-        const reader = boundedReader(
-          input.reader,
-          controller,
-          this.limits.maxInputBytes
-        );
         await withLoopbackUrl(reader, async (url) => {
           await runFfmpeg(
             this.ffmpegPath,
@@ -817,7 +867,17 @@ export class HlsWorker {
         if (signal.aborted) throw failure(signal);
         if (!sink.last?.complete) throw new HlsWorkerError('output-invalid');
       } finally {
-        await sink.close();
+        const cleanup = reader.stop();
+        try {
+          await sink.close();
+        } finally {
+          try {
+            await joinInput(cleanup);
+          } catch (error) {
+            job.pendingReadCleanup = cleanup;
+            throw error;
+          }
+        }
       }
       artifact.timer = setTimeout(() => {
         void release().catch(() => {});
@@ -825,10 +885,21 @@ export class HlsWorker {
     } catch (error) {
       // Join process and HTTP shutdown before removing staging or freeing a slot.
       await job.artifact?.clean();
-      this.jobs.delete(job);
+      job.stagingCleaned = true;
+      if (!job.pendingReadCleanup) this.jobs.delete(job);
       throw error;
     } finally {
-      this.active--;
+      if (job.pendingReadCleanup) {
+        // Do not declare cleanup complete, or exceed concurrency by replacing a
+        // job whose cooperative reader has not released its resources yet.
+        void job.pendingReadCleanup.then(() => {
+          job.pendingReadCleanup = undefined;
+          this.active--;
+          if (job.stagingCleaned) this.jobs.delete(job);
+        });
+      } else {
+        this.active--;
+      }
       external?.removeEventListener('abort', cancel);
       clearTimeout(startup);
       clearTimeout(timeout);
@@ -838,13 +909,6 @@ export class HlsWorker {
   /** Drain and reap all active jobs, then remove retained artifacts. */
   async close(): Promise<void> {
     this.closed = true;
-    await Promise.all(
-      [...this.jobs].map(async (job) => {
-        job.controller.abort(new HlsWorkerError('cancelled'));
-        await job.done.catch(() => {});
-        await job.artifact?.clean();
-        this.jobs.delete(job);
-      })
-    );
+    await Promise.all([...this.jobs].map((job) => this.release(job)));
   }
 }

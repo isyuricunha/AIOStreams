@@ -657,6 +657,7 @@ export function createHttpSourceReader(
           maxHeaderSize: 8192,
           connect: {
             lookup: restrictedLookup(grant.origin, grant.pinned),
+            rejectUnauthorized: true,
             timeout: 5000,
             allowH2: false,
           },
