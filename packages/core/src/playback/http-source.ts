@@ -1,0 +1,682 @@
+import { lookup, type LookupAddress } from 'node:dns';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { Readable } from 'node:stream';
+import { Pool, type Dispatcher } from 'undici';
+import type { AuthorizedProbeTransport, HealthSource } from './health.js';
+
+/** Operator-owned configuration. Never construct a grant from a discovered source. */
+export interface HttpSourceGrant {
+  principalScope: string;
+  credentialScope: string;
+  /** Exact origin, not a URL prefix, wildcard, or hostname suffix. */
+  origin: string;
+  /** Optional exact unicast address, required for private routing. TLS still verifies the origin. */
+  pinnedAddress?: string;
+  allowInsecureHttp?: boolean;
+  /** Source headers allowed to travel to this origin, for this principal and credential set. */
+  headers?: readonly string[];
+}
+
+export interface HttpSourceOptions {
+  timeoutMs?: number;
+  maxConcurrent?: number;
+  maxRangeBytes?: number;
+}
+
+export interface ProgressiveHttpReader {
+  readonly size: number;
+  open(start: number, end: number, signal: AbortSignal): Promise<Readable>;
+}
+
+export interface HttpSourceReader {
+  probeTransport: AuthorizedProbeTransport;
+  openProgressiveReader(
+    source: HealthSource,
+    signal: AbortSignal
+  ): Promise<ProgressiveHttpReader>;
+  close(): Promise<void>;
+}
+
+export class HttpSourceError extends Error {
+  constructor(
+    readonly reason:
+      | 'not-authorized'
+      | 'busy'
+      | 'cancelled'
+      | 'timeout'
+      | 'transport'
+      | 'invalid-range'
+      | 'changed'
+      | 'unsupported-media'
+  ) {
+    super(`HTTP media source: ${reason}`);
+    this.name = 'HttpSourceError';
+  }
+}
+
+const HEADER_ALLOWLIST = new Set([
+  'authorization',
+  'cookie',
+  'referer',
+  'origin',
+  'user-agent',
+  'x-api-key',
+]);
+const MAX_GRANTS = 32;
+const PROBE_LIMIT = 4096;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const PUBLIC_V6 = new BlockList();
+PUBLIC_V6.addSubnet('2000::', 3, 'ipv6');
+const RESERVED_V6 = new BlockList();
+for (const [address, prefix] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+] as const) {
+  RESERVED_V6.addSubnet(address, prefix, 'ipv6');
+}
+const RESERVED_V4 = new BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+] as const) {
+  RESERVED_V4.addSubnet(address, prefix, 'ipv4');
+}
+const PRIVATE_UNICAST = new BlockList();
+for (const [address, prefix] of [
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+] as const) {
+  PRIVATE_UNICAST.addSubnet(address, prefix, 'ipv4');
+}
+PRIVATE_UNICAST.addSubnet('fc00::', 7, 'ipv6');
+
+function isPublicAddress(address: string): boolean {
+  switch (isIP(address)) {
+    case 4:
+      return !RESERVED_V4.check(address, 'ipv4');
+    case 6:
+      return (
+        PUBLIC_V6.check(address, 'ipv6') && !RESERVED_V6.check(address, 'ipv6')
+      );
+    default:
+      return false;
+  }
+}
+
+function parsedAddress(address: string): LookupAddress | undefined {
+  const family = isIP(address);
+  if (family === 0 || address.includes('%')) return undefined;
+  if (
+    !isPublicAddress(address) &&
+    !PRIVATE_UNICAST.check(address, family === 4 ? 'ipv4' : 'ipv6')
+  )
+    return undefined;
+  // Preserve ordinary literals; Node's URL gives one canonical form for IPv6.
+  // The public policy does not allow IPv4-mapped IPv6 aliases.
+  if (family === 6 && /^(::ffff:|::\d)/i.test(address)) return undefined;
+  const canonical =
+    family === 4
+      ? address
+      : new URL(`http://[${address}]`).hostname.slice(1, -1);
+  if (canonical.startsWith('::ffff:')) return undefined;
+  return { address: canonical, family };
+}
+
+function limit(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const number = value ?? fallback;
+  if (!Number.isSafeInteger(number) || number < min || number > max)
+    throw new RangeError('Invalid HTTP media limit');
+  return number;
+}
+
+function mediaUrl(value: string, base?: URL): URL {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 16384)
+    throw new HttpSourceError('not-authorized');
+  let url: URL;
+  try {
+    url = new URL(value, base);
+  } catch {
+    throw new HttpSourceError('not-authorized');
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    host === 'localhost' ||
+    host.endsWith('.localhost')
+  )
+    throw new HttpSourceError('not-authorized');
+  return url;
+}
+
+function sameWireHost(a: string, b: string): boolean {
+  return (
+    a.replace(/^\[|\]$/g, '').toLowerCase() ===
+    b.replace(/^\[|\]$/g, '').toLowerCase()
+  );
+}
+
+function restrictedLookup(origin: URL, pinned?: LookupAddress): LookupFunction {
+  return (hostname, options, resolve) => {
+    const refuse = () => resolve(new HttpSourceError('not-authorized'), '', 0);
+    if (!sameWireHost(hostname, origin.hostname)) return refuse();
+    const deliver = (addresses: LookupAddress[]) => {
+      const compatible = options.family
+        ? addresses.filter((a) => a.family === options.family)
+        : addresses;
+      if (!compatible.length) return refuse();
+      if (options.all) resolve(null, compatible);
+      else resolve(null, compatible[0].address, compatible[0].family);
+    };
+    if (pinned) return deliver([pinned]);
+    // Check every result in the lookup consumed by the socket, not a separate preflight DNS query.
+    lookup(hostname, { all: true }, (error, addresses) => {
+      if (
+        error ||
+        !addresses.length ||
+        addresses.some((a) => !isPublicAddress(a.address))
+      )
+        return refuse();
+      deliver(addresses);
+    });
+  };
+}
+
+interface Grant {
+  origin: URL;
+  principalScope: string;
+  credentialScope: string;
+  headers: Set<string>;
+  pinned?: LookupAddress;
+}
+
+function approvedGrant(input: HttpSourceGrant): Grant {
+  const origin = mediaUrl(input.origin);
+  const pinned =
+    input.pinnedAddress === undefined
+      ? undefined
+      : parsedAddress(input.pinnedAddress);
+  const address = origin.hostname.replace(/^\[|\]$/g, '');
+  if (
+    origin.pathname !== '/' ||
+    origin.search ||
+    (input.pinnedAddress !== undefined && !pinned) ||
+    (origin.protocol === 'http:' &&
+      (input.allowInsecureHttp !== true || !pinned)) ||
+    (isIP(address) !== 0 &&
+      (pinned ? pinned.address !== address : !isPublicAddress(address))) ||
+    !input.principalScope ||
+    input.principalScope.length > 256 ||
+    !input.credentialScope ||
+    input.credentialScope.length > 256
+  ) {
+    throw new HttpSourceError('not-authorized');
+  }
+  const names = input.headers ?? [];
+  if (names.length > HEADER_ALLOWLIST.size)
+    throw new HttpSourceError('not-authorized');
+  const headers = new Set(names.map((name) => name.toLowerCase()));
+  if ([...headers].some((name) => !HEADER_ALLOWLIST.has(name)))
+    throw new HttpSourceError('not-authorized');
+  return {
+    origin,
+    pinned,
+    principalScope: input.principalScope,
+    credentialScope: input.credentialScope,
+    headers,
+  };
+}
+
+type WireBody = AsyncIterable<Buffer> & {
+  destroy(): unknown;
+  on(event: 'error', listener: (error: unknown) => void): unknown;
+};
+interface WireResponse {
+  statusCode: number;
+  headers: Dispatcher.ResponseData['headers'];
+  body: WireBody;
+}
+type Send = (
+  grant: Grant,
+  url: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal
+) => Promise<WireResponse>;
+
+function discard(body: WireBody): void {
+  body.on('error', () => {});
+  body.destroy();
+}
+
+function singleHeader(
+  response: WireResponse,
+  name: string
+): string | undefined {
+  const value = response.headers[name];
+  if (Array.isArray(value)) throw new HttpSourceError('invalid-range');
+  return value;
+}
+
+type MediaRange = { size: number; length: number; etag?: string };
+function validRange(
+  response: WireResponse,
+  start: number,
+  end: number
+): MediaRange {
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(
+    singleHeader(response, 'content-range') ?? ''
+  );
+  const size = Number(range?.[3]);
+  const length = Math.min(end, size) - start;
+  const advertisedLength = singleHeader(response, 'content-length');
+  if (
+    response.statusCode !== 206 ||
+    !range ||
+    !Number.isSafeInteger(size) ||
+    size <= start ||
+    Number(range[1]) !== start ||
+    Number(range[2]) !== start + length - 1 ||
+    (advertisedLength !== undefined &&
+      (!/^\d+$/.test(advertisedLength) || Number(advertisedLength) !== length))
+  ) {
+    throw new HttpSourceError('invalid-range');
+  }
+  const rawTag = singleHeader(response, 'etag');
+  const etag =
+    rawTag && /^"[\x21\x23-\x7e]{1,254}"$/.test(rawTag) ? rawTag : undefined;
+  return { size, length, etag };
+}
+
+function mime(response: WireResponse): string | undefined {
+  return singleHeader(response, 'content-type')
+    ?.split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+function isManifest(contentType?: string): boolean {
+  return (
+    contentType === 'application/vnd.apple.mpegurl' ||
+    contentType === 'application/x-mpegurl' ||
+    contentType === 'audio/mpegurl' ||
+    contentType === 'audio/x-mpegurl' ||
+    contentType === 'application/dash+xml'
+  );
+}
+function isProgressive(prefix: Buffer): boolean {
+  return (
+    (prefix.length >= 16 &&
+      prefix.toString('latin1', 4, 8) === 'ftyp' &&
+      prefix.readUInt32BE(0) >= 16) ||
+    (prefix.length >= 8 && prefix.readUInt32BE(0) === 0x1a45dfa3) ||
+    (prefix[0] === 0x47 && prefix[188] === 0x47 && prefix[376] === 0x47)
+  );
+}
+
+type Authorized = { grant: Grant; url: URL; headers: Record<string, string> };
+type Connection = { response: WireResponse; finalUrl: string };
+type Scope = { signal: AbortSignal; release(): void };
+
+function safeError(
+  error: unknown,
+  signal: AbortSignal,
+  deadline: AbortSignal
+): HttpSourceError {
+  if (deadline.aborted) return new HttpSourceError('timeout');
+  if (signal.aborted) return new HttpSourceError('cancelled');
+  return error instanceof HttpSourceError
+    ? error
+    : new HttpSourceError('transport');
+}
+
+/** Internal test seam for the single outbound hop. Production always uses the pool below. */
+export function createHttpSourceOperations(
+  grants: readonly HttpSourceGrant[],
+  options: HttpSourceOptions,
+  send: Send
+): Omit<HttpSourceReader, 'close'> {
+  if (grants.length > MAX_GRANTS)
+    throw new RangeError('Too many HTTP media grants');
+  const approved = grants.map(approvedGrant);
+  if (
+    new Set(
+      approved.map((g) =>
+        JSON.stringify([g.principalScope, g.credentialScope, g.origin.origin])
+      )
+    ).size !== approved.length
+  )
+    throw new HttpSourceError('not-authorized');
+  const timeoutMs = limit(options.timeoutMs, 10_000, 1, 30_000);
+  const maxConcurrent = limit(options.maxConcurrent, 4, 1, 16);
+  const maxRangeBytes = limit(
+    options.maxRangeBytes,
+    4 * 1024 * 1024,
+    PROBE_LIMIT,
+    16 * 1024 * 1024
+  );
+  let active = 0;
+  function authorize(source: HealthSource): Authorized {
+    const url = mediaUrl(source.url);
+    const grant = approved.find(
+      (g) =>
+        g.principalScope === source.principalScope &&
+        g.credentialScope === source.credentialScope &&
+        g.origin.origin === url.origin
+    );
+    if (!grant) throw new HttpSourceError('not-authorized');
+    const headers: Record<string, string> = Object.create(null);
+    const supplied = Object.entries(source.headers ?? {});
+    if (supplied.length > HEADER_ALLOWLIST.size)
+      throw new HttpSourceError('not-authorized');
+    for (const [key, value] of supplied) {
+      const name = key.toLowerCase();
+      if (
+        !grant.headers.has(name) ||
+        headers[name] !== undefined ||
+        typeof value !== 'string' ||
+        value.length > 8192 ||
+        /[\x00-\x1f\x7f]/.test(value)
+      )
+        throw new HttpSourceError('not-authorized');
+      headers[name] = value;
+    }
+    return { grant, url, headers };
+  }
+  function scope(parent: AbortSignal): Scope & { deadline: AbortSignal } {
+    if (parent.aborted) throw new HttpSourceError('cancelled');
+    if (active >= maxConcurrent) throw new HttpSourceError('busy');
+    active++;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    let released = false;
+    return {
+      deadline,
+      signal: AbortSignal.any([parent, deadline]),
+      release() {
+        if (!released) {
+          released = true;
+          active--;
+        }
+      },
+    };
+  }
+  async function connect(
+    source: Authorized,
+    start: number,
+    end: number,
+    signal: AbortSignal,
+    etag?: string
+  ): Promise<Connection> {
+    let current = source.url;
+    const headers = {
+      ...source.headers,
+      'accept-encoding': 'identity',
+      range: `bytes=${start}-${end - 1}`,
+      ...(etag ? { 'if-match': etag } : {}),
+    };
+    for (let hop = 0; ; hop++) {
+      signal.throwIfAborted();
+      const response = await send(source.grant, current, headers, signal);
+      if (!REDIRECTS.has(response.statusCode))
+        return { response, finalUrl: current.href };
+      discard(response.body);
+      const location = singleHeader(response, 'location');
+      if (!location || hop >= 2) throw new HttpSourceError('not-authorized');
+      const next = mediaUrl(location, current);
+      if (next.origin !== source.grant.origin.origin)
+        throw new HttpSourceError('not-authorized');
+      current = next;
+    }
+  }
+
+  async function collect(
+    source: Authorized,
+    bytes: number,
+    signal: AbortSignal,
+    requireRange: boolean
+  ) {
+    const lifetime = scope(signal);
+    let body: WireBody | undefined;
+    try {
+      const { response, finalUrl } = await connect(
+        source,
+        0,
+        bytes,
+        lifetime.signal
+      );
+      body = response.body;
+      if (response.statusCode !== 200 && response.statusCode !== 206) {
+        if (requireRange) throw new HttpSourceError('invalid-range');
+        if (response.statusCode < 200 || response.statusCode > 599)
+          throw new HttpSourceError('transport');
+        return { status: response.statusCode, prefix: undefined };
+      }
+      const encoding = singleHeader(response, 'content-encoding');
+      if (encoding && encoding.toLowerCase() !== 'identity')
+        throw new HttpSourceError('unsupported-media');
+      const contentType = mime(response);
+      if (isManifest(contentType))
+        throw new HttpSourceError('unsupported-media');
+      const range =
+        response.statusCode === 206
+          ? validRange(response, 0, bytes)
+          : undefined;
+      if (requireRange && !range?.etag)
+        throw new HttpSourceError('invalid-range');
+      const prefix = Buffer.alloc(range?.length ?? bytes);
+      let written = 0;
+      for await (const chunk of body) {
+        lifetime.signal.throwIfAborted();
+        const take = Math.min(prefix.length - written, chunk.length);
+        if (range && take !== chunk.length)
+          throw new HttpSourceError('invalid-range');
+        prefix.set(chunk.subarray(0, take), written);
+        written += take;
+        if (written === prefix.length) break;
+      }
+      if (range && written !== range.length)
+        throw new HttpSourceError('invalid-range');
+      const sample = prefix.subarray(0, written);
+      // This first path deliberately supports only progressive sources. Do not return playlist content for probing.
+      if (/^\s*#EXTM3U\b/i.test(sample.toString('utf8')))
+        throw new HttpSourceError('unsupported-media');
+      return {
+        status: response.statusCode,
+        prefix: sample,
+        range,
+        contentType,
+        finalUrl,
+      };
+    } catch (error) {
+      throw safeError(error, lifetime.signal, lifetime.deadline);
+    } finally {
+      if (body) discard(body);
+      lifetime.release();
+    }
+  }
+
+  return {
+    probeTransport: async (source, options) => {
+      const byteLimit = limit(options.byteLimit, PROBE_LIMIT, 16, 16_384);
+      const result = await collect(
+        authorize(source),
+        byteLimit,
+        options.signal,
+        false
+      );
+      return new Response(
+        result.prefix ? new Uint8Array(result.prefix) : null,
+        {
+          status: result.status,
+          headers: {
+            ...(result.range
+              ? {
+                  'content-range': `bytes 0-${result.range.length - 1}/${result.range.size}`,
+                }
+              : {}),
+            ...(result.contentType
+              ? { 'content-type': result.contentType }
+              : {}),
+          },
+        }
+      );
+    },
+    openProgressiveReader: async (source, signal) => {
+      const authorized = authorize(source);
+      const result = await collect(authorized, PROBE_LIMIT, signal, true);
+      if (
+        !result.prefix ||
+        !isProgressive(result.prefix) ||
+        !result.range?.etag ||
+        !result.finalUrl
+      )
+        throw new HttpSourceError('unsupported-media');
+      const { size, etag } = result.range;
+      const expectedUrl = result.finalUrl;
+      return Object.freeze({
+        size,
+        async open(start: number, end: number, rangeSignal: AbortSignal) {
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            end <= start ||
+            end > size ||
+            end - start > maxRangeBytes
+          )
+            throw new HttpSourceError('invalid-range');
+          const lifetime = scope(AbortSignal.any([signal, rangeSignal]));
+          let body: WireBody | undefined;
+          try {
+            const connection = await connect(
+              authorized,
+              start,
+              end,
+              lifetime.signal,
+              etag
+            );
+            const response = connection.response;
+            body = response.body;
+            if (
+              response.statusCode === 412 ||
+              connection.finalUrl !== expectedUrl
+            )
+              throw new HttpSourceError('changed');
+            const observed = validRange(response, start, end);
+            if (observed.size !== size || observed.etag !== etag)
+              throw new HttpSourceError('changed');
+            const encoding = singleHeader(response, 'content-encoding');
+            if (
+              (encoding && encoding.toLowerCase() !== 'identity') ||
+              isManifest(mime(response))
+            )
+              throw new HttpSourceError('unsupported-media');
+            const bytes = body;
+            async function* bounded() {
+              let written = 0;
+              try {
+                for await (const chunk of bytes) {
+                  lifetime.signal.throwIfAborted();
+                  written += chunk.length;
+                  if (written > end - start)
+                    throw new HttpSourceError('invalid-range');
+                  yield chunk;
+                }
+                if (written !== end - start)
+                  throw new HttpSourceError('invalid-range');
+              } catch (error) {
+                throw safeError(error, lifetime.signal, lifetime.deadline);
+              }
+            }
+            const stream = Readable.from(bounded(), { objectMode: false });
+            // Covers consumers that cancel (or never start pulling), not just a generator that completes.
+            const release = () => {
+              discard(bytes);
+              lifetime.release();
+              lifetime.signal.removeEventListener('abort', abort);
+            };
+            const abort = () =>
+              stream.destroy(
+                safeError(undefined, lifetime.signal, lifetime.deadline)
+              );
+            stream.once('close', release);
+            stream.on('error', () => {});
+            lifetime.signal.addEventListener('abort', abort, { once: true });
+            if (lifetime.signal.aborted) abort();
+            return stream;
+          } catch (error) {
+            if (body) discard(body);
+            lifetime.release();
+            throw safeError(error, lifetime.signal, lifetime.deadline);
+          }
+        },
+      });
+    },
+  };
+}
+
+/** An empty grant list makes no request, regardless of candidate URL. */
+export function createHttpSourceReader(
+  grants: readonly HttpSourceGrant[],
+  options: HttpSourceOptions = {}
+): HttpSourceReader {
+  const pools = new Map<Grant, Pool>();
+  let closed = false;
+  const reader = createHttpSourceOperations(
+    grants,
+    options,
+    (grant, url, headers, signal) => {
+      if (closed) throw new HttpSourceError('cancelled');
+      // Do not use global dispatchers, proxy routing, internal auth injection or URL rewrites.
+      let pool = pools.get(grant);
+      if (!pool) {
+        pool = new Pool(grant.origin, {
+          connections: 2,
+          pipelining: 1,
+          maxHeaderSize: 8192,
+          connect: {
+            lookup: restrictedLookup(grant.origin, grant.pinned),
+            timeout: 5000,
+            allowH2: false,
+          },
+        });
+        pools.set(grant, pool);
+      }
+      return pool.request({
+        path: url.href.slice(url.origin.length),
+        method: 'GET',
+        headers,
+        signal,
+      });
+    }
+  );
+  return {
+    ...reader,
+    async close() {
+      closed = true;
+      await Promise.all(Array.from(pools.values(), (pool) => pool.destroy()));
+      pools.clear();
+    },
+  };
+}

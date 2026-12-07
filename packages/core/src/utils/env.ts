@@ -15,6 +15,13 @@ import {
 import { randomBytes } from 'crypto';
 import fs from 'fs';
 import { PERMISSION_NAMES } from './permissions.js';
+import {
+  venaryoConcurrentWorkers,
+  venaryoFfmpegPath,
+  venaryoInputLimit,
+  venaryoOriginGrants,
+  venaryoOutputLimit,
+} from '../config/schema/venaryo-bootstrap.js';
 
 /**
  * Bootstrap environment validation.
@@ -274,6 +281,30 @@ export const Env = cleanEnv(process.env, {
   AIOSTREAMS_AUTH_PERMISSIONS: permissionsMap({
     default: new Map<string, Set<string>>(),
     desc: 'Per-user permissions. Comma-separated `username=perm1|perm2` entries (valid permissions: admin, proxy, service, sabnzbd, qbittorrent, webdav; or `none` for login-only with no permissions). Users not listed default to admin (a superset of all permissions). Supersedes the deprecated AIOSTREAMS_AUTH_ADMINS / AIOSTREAMS_AUTH_PROXY for any user listed here.',
+  }),
+  VENARYO_HTTP_PLAYBACK_ENABLED: bool({
+    default: false,
+    desc: 'Opt in to authorized Venaryo HTTP playback processing.',
+  }),
+  VENARYO_HTTP_PLAYBACK_ORIGINS: venaryoOriginGrants({
+    default: Object.freeze([]),
+    desc: 'Exact per-principal and per-credential HTTPS origins for Venaryo HTTP playback.',
+  }),
+  VENARYO_FFMPEG_PATH: venaryoFfmpegPath({
+    default: '/usr/local/bin/ffmpeg',
+    desc: 'Absolute location of the operator-supplied FFmpeg binary for Venaryo.',
+  }),
+  VENARYO_FFMPEG_MAX_CONCURRENT: venaryoConcurrentWorkers({
+    default: 1,
+    desc: 'Maximum simultaneous Venaryo FFmpeg workers.',
+  }),
+  VENARYO_FFMPEG_MAX_INPUT_BYTES: venaryoInputLimit({
+    default: 2 * 1024 ** 3,
+    desc: 'Maximum bytes in a Venaryo FFmpeg source.',
+  }),
+  VENARYO_FFMPEG_MAX_OUTPUT_BYTES: venaryoOutputLimit({
+    default: 512 * 1024 ** 2,
+    desc: 'Maximum bytes staged for one Venaryo FFmpeg session.',
   }),
   SYSTEM_LIFECYCLE_ENABLED: bool({
     default: false,

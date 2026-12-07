@@ -31,6 +31,16 @@ export const bootstrap = {
   buildTime: Env.BUILD_TIME,
   buildCommitTime: Env.BUILD_COMMIT_TIME,
   systemLifecycleEnabled: Env.SYSTEM_LIFECYCLE_ENABLED,
+  // Operator-only: no values are read from or exposed through SettingsStore.
+  venaryoPlayback: Object.freeze({
+    enabled: Env.VENARYO_HTTP_PLAYBACK_ENABLED,
+    origins: Env.VENARYO_HTTP_PLAYBACK_ORIGINS,
+    ffmpegPath: Env.VENARYO_FFMPEG_PATH,
+    maxConcurrent: Env.VENARYO_FFMPEG_MAX_CONCURRENT,
+    maxArtifacts: 2 * Env.VENARYO_FFMPEG_MAX_CONCURRENT,
+    maxInputBytes: Env.VENARYO_FFMPEG_MAX_INPUT_BYTES,
+    maxOutputBytes: Env.VENARYO_FFMPEG_MAX_OUTPUT_BYTES,
+  }),
 } as const;
 
 export type BootstrapConfig = typeof bootstrap;

@@ -1,0 +1,433 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createWriteStream } from 'node:fs';
+import { test } from 'node:test';
+import {
+  HlsWorker,
+  HlsWorkerError,
+  type HlsArtifact,
+  type HlsInput,
+  type HlsPlaybackPlan,
+} from './hls-worker.js';
+import { planPlayback, type HlsContainer } from './plan.js';
+
+const executable = (name: string) => {
+  const result = spawnSync(name, ['-version'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  return result.status === 0 ? name : null;
+};
+const ffmpeg = executable('/usr/bin/ffmpeg');
+const ffprobe = executable('/usr/bin/ffprobe');
+
+function run(path: string, args: string[]) {
+  const result = spawnSync(path, args, { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+const makeFixture = (
+  path: string,
+  video: 'libx264' | 'ffv1',
+  audio: 'aac' | 'flac'
+) =>
+  run(ffmpeg!, [
+    '-v',
+    'error',
+    '-nostdin',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=160x96:rate=12',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=frequency=440:sample_rate=48000',
+    '-t',
+    '5',
+    '-c:v',
+    video,
+    '-g',
+    '12',
+    '-threads:v',
+    '1',
+    '-c:a',
+    audio,
+    path,
+  ]);
+
+const laneSupport = {
+  videoCopy: ['h264'],
+  audioCopy: ['aac'],
+  videoEncode: ['h264'],
+  audioEncode: ['aac'],
+};
+
+function negotiate(
+  container: HlsContainer,
+  video = 'h264',
+  audio = 'aac'
+): HlsPlaybackPlan {
+  const candidate = planPlayback(
+    {
+      container: 'mkv',
+      video: { index: 0, codec: video },
+      audio: { index: 1, codec: audio },
+    },
+    { direct: [], hls: [{ container, video: ['h264'], audio: ['aac'] }] },
+    { [container]: laneSupport }
+  );
+  assert(candidate.mode !== 'direct' && candidate.mode !== 'inconclusive');
+  return candidate;
+}
+
+async function newTemp() {
+  return mkdtemp(join(tmpdir(), 'venaryo-hls-test-'));
+}
+
+async function localInput(path: string): Promise<HlsInput> {
+  return {
+    format: 'matroska',
+    durationSeconds: 5,
+    reader: {
+      size: (await stat(path)).size,
+      async open(start, end, signal) {
+        assert(end - start <= 1024 * 1024);
+        return createReadStream(path, { start, end: end - 1, signal });
+      },
+    },
+  };
+}
+
+async function text(artifact: HlsArtifact) {
+  const playlist = await artifact.open('index.m3u8');
+  assert(playlist);
+  assert.equal(playlist.contentType, 'application/vnd.apple.mpegurl');
+  const data = await playlist.stream.toArray();
+  return Buffer.concat(data).toString();
+}
+
+const expects = (code: HlsWorkerError['code']) => (error: unknown) =>
+  error instanceof HlsWorkerError && error.code === code;
+
+test('strict request, plan and whole-job limits reject unsupported input before spawning', async () => {
+  assert.throws(
+    () => new HlsWorker({ ffmpegPath: 'relative/ffmpeg' }),
+    expects('invalid-options')
+  );
+  const worker = new HlsWorker({
+    ffmpegPath: '/absolute/ffmpeg',
+    maxInputBytes: 10,
+    maxDurationSeconds: 2,
+  });
+  const reader = {
+    size: 5,
+    async open() {
+      return Readable.from([]);
+    },
+  };
+  const input = { reader, format: 'matroska' as const, durationSeconds: 1 };
+  const plan = negotiate('mpegts');
+  assert.throws(
+    () => worker.start({ ...input, durationSeconds: 3 }, plan),
+    expects('invalid-input')
+  );
+  assert.throws(
+    () => worker.start({ ...input, reader: { ...reader, size: 11 } }, plan),
+    expects('input-limit')
+  );
+  assert.throws(
+    () =>
+      worker.start(input, {
+        ...plan,
+        video: { ...plan.video, codec: 'unknown' },
+      } as HlsPlaybackPlan),
+    expects('unsupported-plan')
+  );
+  await worker.close();
+  assert.throws(() => worker.start(input, plan), expects('closed'));
+});
+
+test(
+  'real FFmpeg generates, exposes and decodes MPEG-TS/fMP4 in all four selective modes',
+  {
+    timeout: 30_000,
+    skip: !ffmpeg || !ffprobe,
+  },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: staging });
+    try {
+      for (const [video, audio, mode] of [
+        ['libx264', 'aac', 'remux'],
+        ['libx264', 'flac', 'audio-only'],
+        ['ffv1', 'aac', 'video-only'],
+        ['ffv1', 'flac', 'full'],
+      ] as const) {
+        const path = join(root, `${mode}.mkv`);
+        makeFixture(path, video, audio);
+        const input = await localInput(path);
+        for (const container of ['mpegts', 'fmp4'] as const) {
+          const plan = negotiate(
+            container,
+            video === 'libx264' ? 'h264' : video,
+            audio
+          );
+          assert.equal(plan.mode, mode);
+          const job = worker.start(input, plan);
+          const artifact = await job.ready;
+          const first = await text(artifact);
+          assert.match(first, /#EXTINF:/);
+          assert.ok((await artifact.open('not-a-segment')) === undefined);
+          assert.ok((await artifact.open('../index.m3u8')) === undefined);
+          await job.done;
+          const final = await text(artifact);
+          assert.match(final, /#EXT-X-ENDLIST/);
+          assert.equal(
+            final.includes('#EXT-X-MAP:URI="init.mp4"'),
+            container === 'fmp4'
+          );
+
+          const destination = join(root, `${mode}-${container}`);
+          await mkdir(destination);
+          const files = [
+            'index.m3u8',
+            ...(container === 'fmp4' ? ['init.mp4'] : []),
+            ...final.split('\n').filter((line) => line.startsWith('segment-')),
+          ];
+          assert(files.length >= 3);
+          for (const name of files) {
+            const file = await artifact.open(name);
+            assert(file && file.size > 0);
+            await pipeline(
+              file.stream,
+              createWriteStream(join(destination, name))
+            );
+          }
+          const playlist = join(destination, 'index.m3u8');
+          const output = run(ffprobe!, [
+            '-v',
+            'error',
+            '-show_entries',
+            'stream=codec_type,codec_name',
+            '-of',
+            'json',
+            playlist,
+          ]);
+          const streams: Array<{ codec_name: string; codec_type: string }> =
+            JSON.parse(output).streams;
+          assert.deepEqual(
+            streams.map((s) => [s.codec_type, s.codec_name]),
+            [
+              ['video', 'h264'],
+              ['audio', 'aac'],
+            ]
+          );
+          run(ffmpeg!, [
+            '-nostdin',
+            '-xerror',
+            '-v',
+            'error',
+            '-i',
+            playlist,
+            '-map',
+            '0:v:0',
+            '-map',
+            '0:a:0',
+            '-f',
+            'null',
+            '-',
+          ]);
+          await artifact.release();
+          assert.equal(await artifact.open('index.m3u8'), undefined);
+          assert.deepEqual(await readdir(staging), []);
+        }
+      }
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'hard output byte bound aborts before exposing incomplete content and reaps the worker',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const path = join(root, 'media.mkv');
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: root,
+      maxOutputBytes: 512,
+    });
+    try {
+      makeFixture(path, 'libx264', 'aac');
+      const job = worker.start(await localInput(path), negotiate('mpegts'));
+      await assert.rejects(job.ready, expects('output-limit'));
+      await assert.rejects(job.done, expects('output-limit'));
+      assert.deepEqual(await readdir(root), ['media.mkv']);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'cancellation and startup timeout clean reservations, subprocess and staging',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: root,
+      startupTimeoutMs: 250,
+    });
+    const input = {
+      format: 'matroska' as const,
+      durationSeconds: 5,
+      reader: {
+        size: 5000,
+        async open(_start: number, _end: number, signal: AbortSignal) {
+          await delay(3000, undefined, { signal });
+          return Readable.from([]);
+        },
+      },
+    };
+    try {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const job = worker.start(input, negotiate('mpegts'), signal);
+      assert.throws(
+        () => worker.start(input, negotiate('fmp4')),
+        expects('busy')
+      );
+      controller.abort('sensitive cancellation reason');
+      await assert.rejects(job.done, expects('cancelled'));
+      assert.deepEqual(await readdir(root), []);
+      const timed = worker.start(input, negotiate('mpegts'));
+      await assert.rejects(timed.ready, expects('startup-timeout'));
+      await assert.rejects(timed.done, expects('startup-timeout'));
+      assert.deepEqual(await readdir(root), []);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'binary errors do not reveal the local filename or input details',
+  { timeout: 5000 },
+  async () => {
+    const root = await newTemp();
+    const worker = new HlsWorker({
+      ffmpegPath: join(root, 'sensitive'),
+      tempRoot: root,
+    });
+    try {
+      const reader = {
+        size: 2,
+        async open() {
+          return Readable.from([]);
+        },
+      };
+      const job = worker.start(
+        { reader, format: 'matroska', durationSeconds: 5 },
+        negotiate('mpegts')
+      );
+      await assert.rejects(job.done, expects('backend-unavailable'));
+      assert.deepEqual(await readdir(root), []);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'rejects an inconsistent duration without advertising a truncated package',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const path = join(root, 'media.mkv');
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: root });
+    try {
+      makeFixture(path, 'libx264', 'aac');
+      const input = await localInput(path);
+      const job = worker.start(
+        { ...input, durationSeconds: 1 },
+        negotiate('mpegts')
+      );
+      await assert.rejects(job.ready, expects('output-invalid'));
+      await assert.rejects(job.done, expects('output-invalid'));
+      assert.deepEqual(await readdir(root), ['media.mkv']);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'retention expiry closes active readers, cleans the package and frees capacity',
+  {
+    timeout: 15_000,
+    skip: !ffmpeg,
+  },
+  async () => {
+    const root = await newTemp();
+    const path = join(root, 'media.mkv');
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: root,
+      maxArtifacts: 1,
+      retainMs: 1000,
+    });
+    try {
+      makeFixture(path, 'libx264', 'aac');
+      const input = await localInput(path);
+      const plan = negotiate('fmp4');
+      const artifact = await worker.package(input, plan);
+      assert.throws(() => worker.start(input, plan), expects('busy'));
+      const held = await Promise.all(
+        Array.from({ length: 12 }, () => artifact.open('index.m3u8'))
+      );
+      assert(held.every((file) => file !== undefined));
+      await assert.rejects(artifact.open('index.m3u8'), expects('busy'));
+      for (
+        let tries = 0;
+        tries < 100 && (await readdir(root)).length !== 1;
+        tries++
+      )
+        await delay(25);
+      assert.deepEqual(await readdir(root), ['media.mkv']);
+      assert(held.every((file) => file?.stream.destroyed));
+      assert.equal(await artifact.open('index.m3u8'), undefined);
+      assert(await worker.package(input, plan));
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);

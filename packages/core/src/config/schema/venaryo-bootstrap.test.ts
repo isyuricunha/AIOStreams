@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { cleanEnv, type RequiredValidatorSpec } from 'envalid';
+import {
+  venaryoConcurrentWorkers,
+  venaryoFfmpegPath,
+  venaryoInputLimit,
+  venaryoOriginGrants,
+  venaryoOutputLimit,
+} from './venaryo-bootstrap.js';
+
+function parse<T>(raw: string, validator: RequiredValidatorSpec<T>): T {
+  return cleanEnv(
+    { TEST: raw },
+    { TEST: validator },
+    {
+      reporter: ({ errors }) => {
+        if (errors.TEST) throw errors.TEST;
+      },
+    }
+  ).TEST;
+}
+
+const valid = {
+  principalScope: 'JF-profile_1',
+  credentialScope: 'origin-account:2',
+  origin: 'HTTPS://MEDIA.Example.com:443/',
+};
+
+const grants = (items: unknown[]) =>
+  parse(JSON.stringify(items), venaryoOriginGrants());
+
+test('accepts bounded exact grants, canonicalizes origin, and freezes results', () => {
+  assert.deepEqual(parse('', venaryoOriginGrants()), []);
+  const result = grants([
+    valid,
+    { ...valid, origin: 'https://media.example.com:8443' },
+  ]);
+  assert.deepEqual(result, [
+    { ...valid, origin: 'https://media.example.com' },
+    { ...valid, origin: 'https://media.example.com:8443' },
+  ]);
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result[0]));
+  assert.throws(() =>
+    grants([valid, { ...valid, origin: 'https://media.example.com' }])
+  );
+  assert.throws(() =>
+    grants(
+      Array.from({ length: 33 }, (_, i) => ({
+        ...valid,
+        principalScope: `profile-${i}`,
+      }))
+    )
+  );
+});
+
+test('rejects grants containing credential fields, non-exact destinations or unsafe identifiers', () => {
+  for (const origin of [
+    'http://media.example.com',
+    'https://media.example.com:0',
+    'https://media.example.com/asset',
+    'https://media.example.com/?token=do-not-show',
+    'https://media.example.com?',
+    'https://media.example.com/#',
+    'https://media.example.com\n',
+    'https://user:do-not-show@media.example.com',
+    'https://*.example.com',
+    'https://media.example.com.',
+    'https://media%2Eexample.com',
+    'https://localhost',
+    'https://inside.localhost',
+    'https://inside.local',
+    'https://127.0.0.1',
+    'https://[::1]',
+  ]) {
+    assert.throws(
+      () => grants([{ ...valid, origin }]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(
+          error.message,
+          /Expected at most 32 unique HTTPS origin grants/
+        );
+        assert.doesNotMatch(error.message, /do-not-show/);
+        return true;
+      },
+      origin
+    );
+  }
+  for (const grant of [
+    { ...valid, headers: { Authorization: 'do-not-show' } },
+    { ...valid, pinnedAddress: '127.0.0.1' },
+    { ...valid, allowInsecureHttp: true },
+    { ...valid, principalScope: '*' },
+    { ...valid, principalScope: 'JF-profile_1\n' },
+    { ...valid, credentialScope: 'token&access=do-not-show' },
+    { ...valid, credentialScope: '' },
+    { ...valid, credentialScope: 'x'.repeat(129) },
+  ])
+    assert.throws(() => grants([grant]));
+  assert.throws(() => parse(`${' '.repeat(24577)}[]`, venaryoOriginGrants()));
+  assert.throws(
+    () => parse('do-not-show', venaryoOriginGrants()),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /do-not-show/);
+      return true;
+    }
+  );
+});
+
+test('enforces absolute worker executable path and typed hard limits', () => {
+  assert.equal(
+    parse('/opt/ffmpeg/bin/ffmpeg', venaryoFfmpegPath()),
+    '/opt/ffmpeg/bin/ffmpeg'
+  );
+  for (const path of [
+    'ffmpeg',
+    './ffmpeg',
+    '/',
+    '//bin/ffmpeg',
+    '/opt/../bin/ffmpeg',
+    '/usr/bin/ffmpeg\n',
+    '/tmp/ffmpeg\u0000',
+  ])
+    assert.throws(() => parse(path, venaryoFfmpegPath()));
+  assert.equal(parse('4', venaryoConcurrentWorkers()), 4);
+  assert.equal(parse('34359738368', venaryoInputLimit()), 34359738368);
+  assert.equal(parse('8589934592', venaryoOutputLimit()), 8589934592);
+  for (const limit of ['0', '5', '-1', '1.5', '1e0', '1\n'])
+    assert.throws(() => parse(limit, venaryoConcurrentWorkers()));
+  assert.throws(() => parse('34359738369', venaryoInputLimit()));
+  assert.throws(() => parse('8589934593', venaryoOutputLimit()));
+});
+
+test('bootstrap forwards disabled, empty and bounded settings without changing units', () => {
+  const env = {
+    ...process.env,
+    VENARYO_HTTP_PLAYBACK_ENABLED: 'false',
+    VENARYO_HTTP_PLAYBACK_ORIGINS: '',
+    VENARYO_FFMPEG_PATH: '/usr/local/bin/ffmpeg',
+    VENARYO_FFMPEG_MAX_CONCURRENT: '1',
+    VENARYO_FFMPEG_MAX_INPUT_BYTES: '2147483648',
+    VENARYO_FFMPEG_MAX_OUTPUT_BYTES: '536870912',
+  };
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--import',
+      './test/setup.ts',
+      '--input-type=module',
+      '-e',
+      'import { bootstrap } from "./src/config/bootstrap.ts"; console.log(JSON.stringify(bootstrap.venaryoPlayback));',
+    ],
+    { env, encoding: 'utf8', timeout: 10000 }
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)!), {
+    enabled: false,
+    origins: [],
+    ffmpegPath: '/usr/local/bin/ffmpeg',
+    maxConcurrent: 1,
+    maxArtifacts: 2,
+    maxInputBytes: 2 * 1024 ** 3,
+    maxOutputBytes: 512 * 1024 ** 2,
+  });
+});

@@ -76,6 +76,39 @@ These configure the logger.
 | `NODE_ENV`                 | `production` | `production`, `development`, or `test`.                                 |
 | `SYSTEM_LIFECYCLE_ENABLED` | `false`      | Allow the dashboard System page to restart/stop the AIOStreams process. |
 
+### Venaryo HTTP playback
+
+These operator-only variables are **preparatory**. They do not enable processing
+until the server and client integrate the authenticated playback path. Leaving
+both the flag and the list unset preserves existing direct playback. Changing
+these values requires a process restart; invalid values are rejected at startup.
+They cannot be edited from the dashboard or supplied by a player or an addon.
+
+| Variable | Default | Purpose |
+| -------- | ------- | ------- |
+| `VENARYO_HTTP_PLAYBACK_ENABLED` | `false` | Opt in to the authenticated processing path when available. The flag alone grants access to no source. |
+| `VENARYO_HTTP_PLAYBACK_ORIGINS` | `[]` | JSON list of at most 32 exact grants. Leave it empty until verified scope IDs are available. |
+| `VENARYO_FFMPEG_PATH` | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted FFmpeg executable in the application runtime. The standard image includes FFprobe, not FFmpeg. |
+| `VENARYO_FFMPEG_MAX_CONCURRENT` | `1` | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value. |
+| `VENARYO_FFMPEG_MAX_INPUT_BYTES` | `2147483648` (2 GiB) | Maximum source bytes per worker, from 1 byte to 32 GiB. |
+| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB) | Maximum staged output bytes per artifact, from 1 byte to 8 GiB. Size the scratch volume for every retained artifact, not just active ones. |
+
+When processing is available, **both** the flag and an exact matching grant will
+be required. Each list entry has exactly three fields, `principalScope`,
+`credentialScope` and `origin`. The first two are opaque identifiers verified by
+the authenticated server for the selected source. They are not passwords, bearer
+tokens, or values copied out of a stream URL. An origin is HTTPS and contains only
+a DNS hostname and optional port, not a full media URL; each redirect hop needs
+its own matching grant. Do not put tokens, headers, cookies, paths, URL queries,
+wildcards, HTTP origins, literal IPs or private-address exceptions in the list.
+The scoped transport checks the resolved address at connection time. An approved
+domain is not a waiver of those checks.
+
+Stop the instance using its normal shutdown flow before removing or replacing the
+binary. To roll back, turn off the flag and restart cleanly; no settings database
+migration is required. Before enabling processing anywhere, verify that the
+exact FFmpeg build supports the chosen encoders, muxers and client segment format.
+
 ---
 
 # Runtime Settings
