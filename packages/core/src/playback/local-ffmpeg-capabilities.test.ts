@@ -129,6 +129,59 @@ test('maps only discovered software codecs despite hardware listings', async () 
   }
 });
 
+test('accepts FFmpeg 6.1 two-column formats without granting decode-only or device rows as muxers', async () => {
+  const legacyFormats = [
+    'File formats:',
+    ' D. = Demuxing supported',
+    ' .E = Muxing supported',
+    ' --',
+    '  E hls Apple HTTP Live Streaming',
+    '  E matroska Matroska',
+    ' D  matroska,webm Matroska / WebM',
+    ' D  mov,mp4,m4a,3gp,3g2,mj2 QuickTime / MOV',
+    '  E mp4 MP4',
+    ' DE mpegts MPEG-TS',
+  ].join('\n');
+  const root = await sandbox();
+  try {
+    const older = await nativeFixture(root, { '-formats': legacyFormats });
+    const info = await discoverLocalFfmpegCapabilities({ ffmpegPath: older });
+    assert.deepEqual(info.inputFormats, ['mov', 'matroska', 'mpegts']);
+    assert.deepEqual(info.hlsContainers, ['mpegts', 'fmp4']);
+    assert.equal(
+      planPlayback(
+        observed('h264', 'aac'),
+        wants,
+        localFfmpegOutputs(info, {
+          format: 'matroska',
+          videoCodec: 'h264',
+          audioCodec: 'aac',
+        })
+      ).mode,
+      'remux'
+    );
+
+    const demuxOnly = await nativeFixture(root, {
+      '-formats': legacyFormats.replace('  E mp4 MP4', ' D  mp4 MP4'),
+    });
+    assert.deepEqual(
+      (await discoverLocalFfmpegCapabilities({ ffmpegPath: demuxOnly }))
+        .hlsContainers,
+      ['mpegts']
+    );
+    const deviceOnly = await nativeFixture(root, {
+      '-formats': fixtureFormats.replace('  E  hls', '  Ed hls'),
+    });
+    assert.deepEqual(
+      (await discoverLocalFfmpegCapabilities({ ffmpegPath: deviceOnly }))
+        .hlsContainers,
+      []
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('requires both HTTP directions, advertised HLS options, concrete muxers and necessary bitstream filters', async () => {
   const root = await sandbox();
   try {

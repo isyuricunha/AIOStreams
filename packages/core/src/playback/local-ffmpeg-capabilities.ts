@@ -149,10 +149,14 @@ function listedFormats(text: string) {
   const inputs = new Set<string>();
   const outputs = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
+    // FFmpeg 6.1 prints D/E only. FFmpeg 7.1 can add a third device flag;
+    // a blank newer flag is indistinguishable from column spacing.
     const match =
-      /^\s([D ])([E ])[d. ]\s+([a-z0-9_-]+(?:,[a-z0-9_-]+)*)\s/.exec(line);
-    if (!match) continue;
-    for (const name of match[3].split(',')) {
+      /^[ \t]([D ])([E ])([d.]?)[ \t]+([a-z0-9_-]+(?:,[a-z0-9_-]+)*)(?:[ \t]|$)/.exec(
+        line
+      );
+    if (!match || match[3] === 'd') continue;
+    for (const name of match[4].split(',')) {
       if (match[1] === 'D') inputs.add(name);
       if (match[2] === 'E') outputs.add(name);
     }
