@@ -1,7 +1,7 @@
 {
   "name": "aiostreams",
   "version": "0.0.0",
-  "description": "AIOStreams brings your Stremio addons, debrid services and Usenet together into one list, filtered, sorted and formatted your way, and plays it in Stremio or in its own apps for every screen.",
+  "description": "Venaryo is a self-hosted media server and web player for your catalogs and stream sources.",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
