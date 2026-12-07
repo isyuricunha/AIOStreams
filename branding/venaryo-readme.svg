@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="300" viewBox="0 0 1120 300" role="img" aria-labelledby="title description">
+  <title id="title">Venaryo</title>
+  <desc id="description">A midnight green cover with four media tracks converging on a play symbol.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#0a1117"/>
+      <stop offset=".62" stop-color="#102025"/>
+      <stop offset="1" stop-color="#172d2e"/>
+    </linearGradient>
+    <linearGradient id="track" x1="0" x2="1" y1="0" y2="0">
+      <stop stop-color="#4e938b" stop-opacity=".24"/>
+      <stop offset=".72" stop-color="#91f0cd"/>
+      <stop offset="1" stop-color="#e1ffc9"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M0 0h24m0 0v24" fill="none" stroke="#86b4aa" stroke-opacity=".14"/>
+    </pattern>
+    <clipPath id="panel">
+      <rect x="1" y="1" width="1118" height="298" rx="25"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#panel)">
+    <rect width="1120" height="300" fill="url(#background)"/>
+    <path d="M503 0h617v300H452z" fill="url(#grid)"/>
+    <path d="M540 69h97c37 0 55 21 79 42s47 35 82 35h201" fill="none" stroke="#3e7773" stroke-width="1.5"/>
+    <path d="M510 108h127c42 0 63 11 91 26s48 24 77 24h200" fill="none" stroke="#72bdac" stroke-width="1.5"/>
+    <path d="M527 208h112c35 0 55-14 80-30s50-29 78-29h223" fill="none" stroke="#f6bd88" stroke-opacity=".72" stroke-width="1.5"/>
+    <path d="M486 247h152c43 0 66-29 94-58s54-39 84-39h234" fill="none" stroke="url(#track)" stroke-width="2"/>
+    <path d="M534 69h18m-56 39h17m5 100h14m-45 39h25" fill="none" stroke="#bde6d7" stroke-opacity=".65" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="672" cy="76" r="4" fill="#78c4b8"/>
+    <circle cx="674" cy="115" r="3" fill="#a0e4d1"/>
+    <circle cx="696" cy="190" r="4" fill="#f6bd88"/>
+    <circle cx="674" cy="239" r="4" fill="#9bf0d2"/>
+    <circle cx="1041" cy="150" r="4" fill="#d4fbc8"/>
+    <path d="M805 84h15m-15 0v15m167-15h-15m15 0v15M805 214h15m-15 0v-15m167 15h-15m15 0v-15" fill="none" stroke="#6aa696" stroke-opacity=".67" stroke-width="1.5"/>
+    <rect x="834" y="96" width="109" height="109" rx="29" fill="#132a2b" stroke="#76bfab" stroke-width="1.5"/>
+    <circle cx="888.5" cy="150.5" r="33" fill="#223a37" stroke="#579789"/>
+    <path d="m878 134 28 16.5-28 16.5z" fill="#a7f2d0"/>
+    <path d="M62 233h322" stroke="#719891" stroke-opacity=".43"/>
+    <text x="62" y="77" fill="#a5e0cf" font-family="monospace" font-size="14" font-weight="600" letter-spacing="2.2">SELF-HOSTED MEDIA</text>
+    <text x="56" y="162" fill="#effcf5" font-family="Verdana, DejaVu Sans, sans-serif" font-size="80" font-weight="700" letter-spacing="-4">Venaryo</text>
+    <text x="63" y="204" fill="#bad3cd" font-family="Verdana, DejaVu Sans, sans-serif" font-size="17">Your catalogs. Your sources. Your player.</text>
+    <path d="M62 257h8m7 0h8m7 0h8" stroke="#f6bd88" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <rect x="1" y="1" width="1118" height="298" rx="25" fill="none" stroke="#365952" stroke-width="2"/>
+</svg>

@@ -1,70 +1,107 @@
 # Venaryo
 
-[![Venaryo CI](https://github.com/isyuricunha/AIOStreams/actions/workflows/venaryo-ci.yml/badge.svg?branch=Venaryo)](https://github.com/isyuricunha/AIOStreams/actions/workflows/venaryo-ci.yml?query=branch%3AVenaryo)
+<p align="center">
+  <img src="branding/venaryo-readme.svg" width="920" alt="Venaryo cover art: four media tracks converge on a play symbol">
+</p>
 
-Venaryo is a self-hosted media server and web player. Connect the catalogs and sources you use, choose how to filter and rank their results, then watch in the browser or connect a compatible client. Venaryo does not include a media library, a provider subscription, or a public streaming service.
+<p align="center">
+  <strong>A self-hosted media server and web player for your catalogs and stream sources.</strong><br>
+  Connect your addons, choose which results come first, and watch in the browser or a compatible client.
+</p>
 
-Venaryo started from [AIOStreams](https://github.com/Viren070/AIOStreams). This repository maintains the application, web player, playback policies, CI, and releases independently. It still uses the [AIOStreams engine](https://github.com/AIOStreams/engine) for torrent and Usenet operations. That engine is not the video transcoder. The repository URL and some compatibility identifiers still say AIOStreams; the project and its releases are called **Venaryo**. See [which names stay compatible and why](docs/project-identity.md).
+<p align="center">
+  <a href="https://github.com/isyuricunha/Venaryo/actions/workflows/venaryo-ci.yml?query=branch%3AVenaryo"><img src="https://github.com/isyuricunha/Venaryo/actions/workflows/venaryo-ci.yml/badge.svg?branch=Venaryo" alt="Venaryo CI"></a>
+  <a href="https://github.com/isyuricunha/Venaryo/actions/workflows/venaryo-container-check.yml?query=branch%3AVenaryo"><img src="https://github.com/isyuricunha/Venaryo/actions/workflows/venaryo-container-check.yml/badge.svg?branch=Venaryo" alt="Native container checks"></a>
+  <a href="LICENSE">AGPL-3.0-only</a>
+</p>
 
-## Run it locally
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#playback">Playback</a> ·
+  <a href="#configuration-and-operations">Operations</a> ·
+  <a href="#releases-and-containers">Releases</a> ·
+  <a href="#development">Development</a>
+</p>
 
-Use a Linux amd64 or arm64 Docker host with the Compose plugin, Git, OpenSSL, and Node.js 24. Node.js generates build metadata from the Git checkout; this step does not need npm packages or production configuration. These instructions build this checkout; they do not require an already published image.
+## From browsing to playback
+
+|              | What you control                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Discover** | Connect your own catalogs and metadata sources, then browse from the web player.                                                        |
+| **Choose**   | Combine results from your stream addons, filter them, and decide which sources rank first. Manual selection stays in your hands.        |
+| **Watch**    | Start in Venaryo's browser player. You can also install its addon in Stremio or connect a compatible Jellyfin client.                   |
+| **Host**     | Keep configuration, profiles, and watch state in your own persistent storage. Use SQLite for a single instance or configure PostgreSQL. |
+
+Venaryo does not bundle a media library, a provider subscription, or a public streaming service. Bring sources you have permission to use.
+
+## Quick start
+
+Build from source on a **Linux amd64 or arm64** Docker host. You need Docker with the Compose plugin, Git, OpenSSL, and Node.js 24. No published image or pnpm dependency install is required on the host.
+
+**1. Clone and configure**
 
 ```sh
-git clone --branch Venaryo --single-branch https://github.com/isyuricunha/AIOStreams.git venaryo
+git clone --branch Venaryo --single-branch https://github.com/isyuricunha/Venaryo.git venaryo
 cd venaryo
-# New installation only. Keep an existing .env and its encryption key.
+# New installations only. Leave an existing .env and encryption key untouched.
 (umask 077; cp -n .env.sample .env)
 openssl rand -hex 32
 ```
 
-In `.env`, set `SECRET_KEY` to the generated 64-character hex value and `BASE_URL=http://localhost:3000`. Keep the default `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install. Save the key privately: changing it makes existing encrypted configurations unreadable.
+In `.env`, set `BASE_URL=http://localhost:3000` and paste the generated value into `SECRET_KEY`. Leave `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install. Back up the encryption key privately: changing it makes existing encrypted configurations unreadable.
+
+**2. Build and start**
 
 ```sh
 node scripts/generateMetadata.cjs &&
 docker build --target venaryo-local -t venaryo:local . &&
-docker compose up -d --no-build --pull never --wait &&
-curl --fail --silent --show-error http://localhost:3000/api/v1/status > /dev/null
+docker compose up -d --no-build --pull never --wait
 ```
 
-Generate the metadata again before building a different revision. An untagged checkout identifies itself as `unreleased` and records its commit.
+Generate metadata again when you build a different revision. An untagged checkout reports `unreleased` and records its commit.
 
-1. Open <http://localhost:3000/stremio/configure>. Add a catalog and a source you are allowed to use. Set filters and source order, then save your configuration with a password.
-2. Use **Save & Install** to open the player or copy the connection details for Stremio or a compatible Jellyfin client. Keep configuration links and provider credentials private.
-3. Pick a title and play it. Seek forward, stop, and reopen it to check progress on your client. A healthy container confirms the server is up, not that a particular source plays.
+**3. Connect a source and play**
 
-The example binds to **127.0.0.1**. On a remote host, localhost on your laptop is not the server: configure an authenticated or otherwise appropriately restricted HTTPS reverse proxy and set `BASE_URL` to the client-facing address. Do not expose the database or open a wildcard port just to enable remote playback. [Deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx) explains port overrides, persistent data, and rollback.
+Open [localhost:3000/stremio/configure](http://localhost:3000/stremio/configure). Add a catalog, a compatible metadata source, and a stream addon. Save with a password, then use **Save & Install** to open the player or retrieve client connection details. Keep configuration links private. Try a title, seek, then reopen it to check that your client resumes.
 
-## What happens when you press Play?
+> [!NOTE]
+> Compose binds to `127.0.0.1` by default. For remote access, use a trusted HTTPS reverse proxy with an appropriate access policy and set `BASE_URL` to the exact address your clients use. See [deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx) before exposing the service or moving its data.
 
-The server resolves streams from your configured sources. Your ranking determines their order. By default the selected client plays the original stream; the server does not start FFmpeg just because you browse a catalog. A URL can work in one client and not another: codecs, source restrictions, and browser HTTPS rules all matter.
+## Playback
 
-| Delivery | What changes | When it applies |
-| --- | --- | --- |
-| Direct Play | No server-side audio or video conversion | The client can play the source. This is the normal path, including for sources that cannot be mediated. |
-| Remux | Copies eligible tracks into MPEG-TS HLS segments | Optional first-party web fallback for an authorized progressive source with compatible H.264 video and, if present, compatible AAC audio. |
-| Software transcode | Re-encodes only the enabled, incompatible track or tracks | Opt-in cases: mono/stereo AC-3 or E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. It is not an arbitrary-codec converter. |
+Direct Play is the default. The client plays the original source when it can; browsing a catalog does not start FFmpeg.
 
-HLS describes delivery, not whether any track was encoded. Worker-based playback is off by default. It requires same-origin HTTPS, an authenticated web viewer, an explicit source-origin grant, and a compatible runtime. Automatic preparation is separately opt-in; it does not silently reorder the list or replace your manual selection. See [playback decisions, limits, and failure behavior](packages/docs/architecture/venaryo-playback.md) before enabling it. Stremio integration and Jellyfin API compatibility do not mean every third-party client can request the worker.
+| Mode                   | What happens                                                                                                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Direct Play**        | The selected client reads the original stream. No server-side audio or video conversion.                                                                                                  |
+| **Remux**              | The web fallback copies eligible H.264 video and, if present, compatible AAC audio into MPEG-TS segments delivered over HLS. Remuxing does not re-encode either track.                    |
+| **Software transcode** | Optional modes convert eligible mono or stereo AC-3/E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. These modes are not general-purpose transcoding or hardware acceleration. |
 
-### Source health and failover
+The managed fallback is off by default. It requires an authenticated first-party web session on the configured HTTPS origin, an explicit grant for the source origin, and an eligible progressive source. The Docker quick start includes FFmpeg and FFprobe; their presence does not enable the worker. External Jellyfin and Stremio clients are not guaranteed to use this fallback.
 
-A catalog lists titles. Addons return possible streams. The resolver applies your filters and preserves the resulting order. Source probes distinguish an unreadable source from one whose codecs are still unknown. The selection library can probe a bounded set in parallel; the optional automatic first-Play flow currently checks **only the leading movie source**, not the entire list. On an eligible failure the browser can try another source. It does not promise automatic recovery from every failure or silently override an explicit source choice.
+Automatic first-Play preparation is a separate opt-in for the leading movie source. It does not scan the entire list, change your ranking, or override manual selection. [Read the exact playback rules and limits](packages/docs/architecture/venaryo-playback.md).
 
-### Hardware
+## Configuration and operations
 
-The container targets **Linux amd64 and arm64**. You do not need a GPU for Direct Play or remux. Neither architecture alone guarantees enough CPU for real-time software encoding. Size a host against the codecs, resolution, concurrency, and network throughput you actually use. Provide writable disk space for the database, configured caches, and any temporary media output. Start with the default limit of one worker. A native build or an engine compatibility check does not certify GPU support, every older CPU, or playback throughput on a particular device.
+| Need                                                         | Start here                                                                                                                                                                                                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Set the URL, database, encryption key, and operator auth** | [.env.sample](.env.sample) and the [environment reference](packages/docs/content/docs/configuration/environment-variables.mdx).                                                                                                           |
+| **Change source behavior, filters, or branding**             | Use the dashboard. Environment overrides pin a setting and make it read-only there.                                                                                                                                                       |
+| **Upgrade, move, or roll back**                              | [Deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx). Preserve both the database and its matching encryption key; test a restore before allowing writes.                                                  |
+| **Check hardware and dependencies**                          | [Runtime packaging](packages/docs/architecture/venaryo-runtime-packaging.md) distinguishes native binaries, FFmpeg, and the upstream engine.                                                                                              |
+| **Investigate a playback failure**                           | [Playback verification](packages/docs/architecture/venaryo-playback.md#measure-playback). Record the client, source behavior, mode, seek/resume result, and first moving frame. A response or playlist alone does not establish playback. |
 
-## Configure your instance
+A catalog without compatible metadata can leave the library empty. A stream that works in one client can still fail in another because of codecs, provider restrictions, or browser mixed-content rules. Check the actual client path before changing security settings. Include the commit or image digest and sanitized reproduction details when you [open an issue](https://github.com/isyuricunha/Venaryo/issues). Do not post source URLs, profile links, or credentials.
 
-- **Bootstrap:** [.env.sample](.env.sample) covers the listening address, database, encryption key, operator authentication, and playback controls. Protect `.env`; never send it with a bug report.
-- **Runtime:** use the dashboard for source behavior, branding, filters, and rate limits. An environment override pins its value and makes that field read-only in the dashboard. Profiles, provider configuration, and watch state are not part of the source image; back up your own persistent data.
-- **Native tools:** FFprobe identifies tracks. FFmpeg creates eligible HLS output. The separate upstream engine handles torrents and Usenet. [Runtime packaging](packages/docs/architecture/venaryo-runtime-packaging.md) explains what is included in each target.
-- **Clients:** the first-party web player uses the server's Jellyfin-compatible API. Stremio consumes the addon manifest. Some packages and old mobile/TV downloads in the source tree are inherited clients, not releases of Venaryo. Start with the web player when checking server behavior.
+## Releases and containers
 
-## Develop and verify a change
+[Releases](https://github.com/isyuricunha/Venaryo/releases) list Venaryo's published versions and images. See the [changelog](CHANGELOG.md) for changes and the [release runbook](docs/releasing.md) for how they are published. Venaryo uses tags of the form `venaryo-vX.Y.Z`. Its container destination is `ghcr.io/isyuricunha/venaryo`. Build from source unless the release you want lists a published image; for updates, use the digest listed for that release rather than an unverified `latest`.
 
-Use Node.js 24 and the pnpm version pinned in [package.json](package.json). With Corepack available, run the following from the repository root:
+Venaryo checks the application and container builds on native Linux **amd64** and **arm64**. Release automation checks the exact commit and then uses Semantic Release and GHCR. Publishing a release or an image does not start, upgrade, or deploy your installation. Passing CI does not guarantee how every source, device, or codec behaves in actual playback.
+
+## Development
+
+Use Node.js 24 and the pnpm version pinned in [package.json](package.json).
 
 ```sh
 corepack enable
@@ -72,51 +109,27 @@ pnpm install --frozen-lockfile
 pnpm run build
 pnpm -F core test
 pnpm -F server test
+pnpm -F frontend test
 pnpm -F web test:venaryo
 ```
 
-Use `pnpm dev` for the server, core, configuration frontend, and player in watch mode. The [developer guide](packages/docs/content/docs/guides/development.mdx) explains how to connect a frontend dev server. [Core](packages/core/src/playback) owns planning and bounded probes; [server routes](packages/server/src/routes/jellyfin) authenticate requests and deliver streams; the [web player](packages/web/src/lib/playback) negotiates playback with the browser.
+See the [developer guide](packages/docs/content/docs/guides/development.mdx). [Core](packages/core/src/playback) owns planning and bounded probes, the [server routes](packages/server/src/routes/jellyfin) authenticate and deliver streams, and the [web player](packages/web/src/lib/playback) negotiates with the browser.
 
-Before reporting a playback regression, try the same source and client with direct playback and with the relevant opt-in enabled. Record the selected mode, time to first moving frame, whether seeking/resume worked, and whether the worker stopped. A status response, a stream probe, or the first playlist alone is not a playback test. For repeatable measurements, see the [benchmark procedure](packages/docs/architecture/venaryo-playback.md#measure-playback).
+## Upstream and license
 
-## Troubleshooting
+Venaryo is derived from [AIOStreams](https://github.com/Viren070/AIOStreams) by Viren070 and its contributors. Venaryo maintains its own application, player, and releases, and keeps the upstream [AIOStreams engine](https://github.com/AIOStreams/engine) as a pinned dependency for torrent and Usenet operations. The engine is not the video transcoder. Existing package names and technical identifiers are retained where changing them would break compatibility. See [project identity and compatibility](docs/project-identity.md).
 
-| Symptom | Check first |
-| --- | --- |
-| The player opens but the library is empty | Add a catalog **and** a compatible metadata source to the active profile. A stream provider alone need not supply either. |
-| One result fails but another plays | Try both in the same client. Compare source restrictions and track compatibility. Do not assume that installing FFmpeg makes every result eligible for fallback. |
-| Something plays locally but not through HTTPS | Check the client-facing `BASE_URL`, proxy host/scheme, and the browser's mixed-content error. Do not downgrade the public site or disable TLS checks. |
-| An HLS URL is returned but playback stalls | Confirm the first segment loads, the browser decodes frames, the chosen mode is allowed, and the instance has enough worker budget and disk. Do not share full source or session URLs. |
-| Profiles fail to open after moving the server | Verify the volume/database, restore the matching encryption key, and test one existing profile in isolation before allowing writes. |
+The application is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Third-party components retain their own licenses and notices.
 
-## Releases and maintenance
+<details>
+<summary>Additional upstream credits</summary>
 
-Use [Venaryo releases](https://github.com/isyuricunha/AIOStreams/releases) and the [Venaryo changelog](CHANGELOG.md), not an upstream tag or an upstream container named `latest`. An application release, a published image, and an operator's deployment are separate events. Build from source until the intended release lists its artifacts. The [release runbook](docs/releasing.md) describes versioning and publication; nothing in the quick start updates a live deployment automatically.
+- [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [libass](https://github.com/libass/libass), [Media3 ExoPlayer](https://github.com/androidx/media), [WebGPU-Player](https://github.com/alchemyyy/WebGPU-Player), and [JASSUB](https://github.com/ThaUnknown/jassub) provide playback and subtitle components.
+- [Jellyfin](https://jellyfin.org) provides the API model used by compatible clients.
+- [mediaflow-proxy](https://github.com/mhdzumair/mediaflow-proxy) and [stremthru](https://github.com/MunifTanjim/stremthru) inform upstream integrations.
+- UI components and issue templates were adapted with permission from [Seanime](https://github.com/5rahim/seanime).
+- [NzbDAV](https://github.com/nzbdav-dev/nzbdav) and [AltMount](https://github.com/javi11/altmount) support was inspired by [UsenetStreamer](https://github.com/Sanket9225/UsenetStreamer).
+- The original structure was based on [stremio-easynews-addon](https://github.com/sleeyax/stremio-easynews-addon); the formatter was adapted from [Zipline](https://github.com/diced/zipline).
+- The Stream Expression Language uses [expr-eval](https://github.com/silentmatt/expr-eval) through the patched [expr-eval fork](https://github.com/jorenbroekema/expr-eval).
 
-Upstream engine changes are evaluated as dependency updates, not merged wholesale into the application. The pin records the upstream tag, commit, and Linux artifact checksums. A proposed change goes through native builds and compatibility tests; checking for a newer engine does not change a running instance. The original project is a reference for fixes and security updates, not an automatic source of application merges.
-
-### Roadmap
-
-The next useful work is to expand playback fixtures, compare startup and seek behavior on both supported architectures, and close gaps with real clients one at a time. Keep coverage for Direct Play and saved progress as each fallback is added. A new client or codec path needs a working fixture, an integrated client test, and clear limits before it is listed as supported. Hardware transcoding, broad codec support, and parity with every native client are **not** promises of this release.
-
-For a bug, [open an issue in this repository](https://github.com/isyuricunha/AIOStreams/issues) with the commit or image digest, architecture, browser/client, and steps to reproduce. Describe the symptom and expected result. Do not include private source URLs, profiles, credentials, playback tokens, or unsanitized logs.
-
-## Credits and license
-
-Venaryo is derived from AIOStreams by Viren070 and its contributors. The application's [GNU Affero General Public License v3.0 only](LICENSE) remains in effect. Third-party software retains its own authorship, notices, and licenses, including the separately maintained engine. Only use sources you have permission to access and follow your providers' terms.
-
-The inherited application also benefits from:
-
-- [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [libass](https://github.com/libass/libass) and
-  [Media3 ExoPlayer](https://github.com/androidx/media), which the apps play video with, and
-  [WebGPU-Player](https://github.com/alchemyyy/WebGPU-Player) and [JASSUB](https://github.com/ThaUnknown/jassub),
-  which play video and draw subtitles in a browser.
-- [Jellyfin](https://jellyfin.org), whose API the media server speaks.
-- [mhdzumair/mediaflow-proxy](https://github.com/mhdzumair/mediaflow-proxy) and [MunifTanjim/stremthru](https://github.com/MunifTanjim/stremthru).
-- UI components and issue templates adapted with permission from [5rahim/seanime](https://github.com/5rahim/seanime).
-- [NzbDAV](https://github.com/nzbdav-dev/nzbdav) and [AltMount](https://github.com/javi11/altmount) support, inspired by
-  [Sanket9225/UsenetStreamer](https://github.com/Sanket9225/UsenetStreamer/).
-- [sleeyax/stremio-easynews-addon](https://github.com/sleeyax/stremio-easynews-addon), the project's initial structure.
-- The formatter, inspired by and adapted from [diced/zipline](https://github.com/diced/zipline).
-- The Stream Expression Language, powered by [silentmatt/expr-eval](https://github.com/silentmatt/expr-eval), via the patched
-  [jorenbroekema/expr-eval](https://github.com/jorenbroekema/expr-eval) fork.
+</details>
