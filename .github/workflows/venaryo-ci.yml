@@ -79,14 +79,14 @@ jobs:
       - uses: ./.github/actions/venaryo-node
       - name: Core, stream health, planning, probes and native media worker tests
         run: pnpm -F core test
-      - name: Browser playback and terminal failover tests
+      - name: Player policy and terminal failover unit tests
         run: pnpm -F web test:venaryo
       - name: Build the application
         run: pnpm run build
       - name: Server route and integration tests
-        run: pnpm -F server test
+        run: pnpm -F server exec vitest run
       - name: Run frontend tests
-        run: pnpm -F frontend test
+        run: pnpm -F frontend exec vitest run
       - name: Decode generated media with native FFmpeg
         run: sh .github/scripts/test-venaryo-packaged-media.sh
       - name: Verify the build did not rewrite lockfiles
