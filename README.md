@@ -1,304 +1,108 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/selfhst/icons/png/aiostreams-light.png">
-    <img alt="AIOStreams" src="https://cdn.jsdelivr.net/gh/selfhst/icons/png/aiostreams.png" width="160" height="160">
-  </picture>
-</p>
+# Venaryo
 
-<h1 align="center">AIOStreams</h1>
+[![Venaryo CI](https://github.com/isyuricunha/AIOStreams/actions/workflows/venaryo-ci.yml/badge.svg?branch=Venaryo)](https://github.com/isyuricunha/AIOStreams/actions/workflows/venaryo-ci.yml?query=branch%3AVenaryo)
 
-<p align="center">
-  <strong>One addon for all your sources, and the apps to watch them in.</strong>
-</p>
+Venaryo is a self-hosted media server and web player. Connect the catalogs and sources you use, choose how to filter and rank their results, then watch in the browser or connect a compatible client. Venaryo does not include a media library, a provider subscription, or a public streaming service.
 
-<p align="center">
-  AIOStreams brings your Stremio addons, debrid services and Usenet together into one list, filtered, sorted
-  and formatted your way, and plays it in Stremio or in its own apps for every screen.
-</p>
+Venaryo started from [AIOStreams](https://github.com/Viren070/AIOStreams). This repository maintains the application, web player, playback policies, CI, and releases independently. It still uses the [AIOStreams engine](https://github.com/AIOStreams/engine) for torrent and Usenet operations. That engine is not the video transcoder. The repository URL and some compatibility identifiers still say AIOStreams; the project and its releases are called **Venaryo**. See [which names stay compatible and why](docs/project-identity.md).
 
-<p align="center">
-  <a href="https://github.com/Viren070/AIOStreams/releases/latest"><img src="https://img.shields.io/github/v/release/viren070/aiostreams?style=for-the-badge&logo=github" alt="Latest release"></a>
-  <a href="https://hub.docker.com/r/viren070/aiostreams"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fregistry-stats.viren070.me%2Fapi%2Fdh%3Aviren070%2Faiostreams%2Cghcr%3Aviren070%2Faiostreams%2Faiostreams&query=%24.total_downloads_formatted&logo=docker&label=pulls&style=for-the-badge" alt="Docker pulls"></a>
-  <a href="https://github.com/Viren070/AIOStreams/stargazers"><img src="https://img.shields.io/github/stars/Viren070/AIOStreams?style=for-the-badge&logo=github" alt="GitHub stars"></a>
-  <a href="https://discord.viren070.me"><img src="https://img.shields.io/discord/1225024298490662974?style=for-the-badge&logo=discord&color=7289DA" alt="Discord"></a>
-  <a href="https://github.com/sponsors/Viren070"><img src="https://img.shields.io/github/sponsors/viren070?style=for-the-badge&logo=githubsponsors" alt="GitHub Sponsors"></a>
-</p>
+## Run it locally
 
-<p align="center">
-  <a href="https://aiostreams.org"><strong>Docs</strong></a> ·
-  <a href="https://aiostreams.org/getting-started/public-instances">Public instances</a> ·
-  <a href="https://aiostreams.org/download">Download the app</a> ·
-  <a href="https://aiostreams.org/changelog">Changelog</a> ·
-  <a href="https://discord.viren070.me">Discord</a>
-</p>
+Use a Linux amd64 or arm64 Docker host with the Compose plugin, Git, and OpenSSL. These instructions build this checkout; they do not require an already published image.
 
-<p align="center">
-  <img src="packages/docs/public/apps/hero.webp" alt="The AIOStreams app on a TV, a computer and a phone" width="900">
-</p>
-
----
-
-## What it does
-
-Instead of juggling a dozen addons, each with its own settings and its own way of listing results, you
-configure AIOStreams once. It asks every source you've added, removes the duplicates, filters, sorts and
-names what comes back by your rules, and hands you one clean list, wherever you watch.
-
-```mermaid
-flowchart LR
-  subgraph Sources
-    A["Stremio addons<br/>80+ in the marketplace, or any by URL"]
-    B["Built-in addons<br/>torrent and Usenet indexers, SeaDex…"]
-    C["Debrid and Usenet services<br/>Real-Debrid, TorBox, Easynews…"]
-  end
-  P{{"AIOStreams<br/>dedupe · filter · sort · format"}}
-  subgraph Watch["Where you watch"]
-    E["Stremio<br/>as an addon"]
-    F["The AIOStreams app<br/>browser, desktop, Android, TVs"]
-    G["Jellyfin apps<br/>Infuse, Swiftfin, Findroid, Kodi…"]
-  end
-  A & B & C --> P --> E & F & G
+```sh
+git clone --branch Venaryo --single-branch https://github.com/isyuricunha/AIOStreams.git venaryo
+cd venaryo
+# New installation only. Keep an existing .env and its encryption key.
+(umask 077; cp -n .env.sample .env)
+openssl rand -hex 32
 ```
 
-Everything here works on a [public instance](https://aiostreams.org/getting-started/public-instances).
-Host your own and you also get [Usenet and torrent engines and more](#-on-your-own-instance).
+In `.env`, set `SECRET_KEY` to the generated 64-character hex value and `BASE_URL=http://localhost:3000`. Keep the default `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install. Save the key privately: changing it makes existing encrypted configurations unreadable.
 
----
+```sh
+docker build --target venaryo-local -t venaryo:local .
+docker compose up -d --no-build --pull never --wait
+curl --fail --silent --show-error http://localhost:3000/api/v1/status > /dev/null
+```
 
-## 🎛️ Your rules
+1. Open <http://localhost:3000/stremio/configure>. Add a catalog and a source you are allowed to use. Set filters and source order, then save your configuration with a password.
+2. Use **Save & Install** to open the player or copy the connection details for Stremio or a compatible Jellyfin client. Keep configuration links and provider credentials private.
+3. Pick a title and play it. Seek forward, stop, and reopen it to check progress on your client. A healthy container confirms the server is up, not that a particular source plays.
 
-Because every source goes through AIOStreams, you set your rules once and they apply to every addon.
+The example binds to **127.0.0.1**. On a remote host, localhost on your laptop is not the server: configure an authenticated or otherwise appropriately restricted HTTPS reverse proxy and set `BASE_URL` to the client-facing address. Do not expose the database or open a wildcard port just to enable remote playback. [Deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx) explains port overrides, persistent data, and rollback.
 
-- **Filters** by resolution, quality, encode, HDR and Dolby Vision, audio, language, size, bitrate, seeders,
-  age, cache status, keywords and regular expressions, with matching that checks titles, years and episodes so
-  you only see the right file.
-- **Sorting** by any stack of criteria, separately for movies, series and anime and for cached and uncached
-  results, with ranked preferences and [scores](https://aiostreams.org/guides/scored-sorting).
-- **Deduplication** by file name, info hash, or a fingerprint of the file's details.
-- **[Stream expressions](https://aiostreams.org/reference/stream-expressions)** for rules that depend
-  on the whole list, such as dropping 720p only when there's enough 1080p.
-- **A [formatter](https://aiostreams.org/reference/custom-formatter)** that names each stream the way
-  you want, with a live preview and ready-made formats to start from.
-- **Catalogs** renamed, reordered, merged, shuffled or hidden, with better posters from services like RPDB.
-- **[Groups](https://aiostreams.org/guides/groups)** that ask backup addons only when the main ones
-  come up short, and **[variants](https://aiostreams.org/reference/config-expressions)** that serve
-  several differently tuned addons from one configuration.
-- **[Templates](https://aiostreams.org/reference/templates)** to start from a complete setup someone
-  shared, and **[profiles](https://aiostreams.org/guides/config-profiles)** to reopen yours by signing in.
+## What happens when you press Play?
 
-<p align="center">
-  <img src="packages/docs/public/showcase/formatter-preview.webp" alt="The formatter's live preview, naming a stream from its release's filename" width="850">
-</p>
+The server resolves streams from your configured sources. Your ranking determines their order. By default the selected client plays the original stream; the server does not start FFmpeg just because you browse a catalog. A URL can work in one client and not another: codecs, source restrictions, and browser HTTPS rules all matter.
 
----
-
-## 🔌 Sources
-
-- **Addon marketplace**: 80+ community addons (Torrentio, Comet, MediaFusion and many more) to enable in a
-  click, or add any Stremio addon by URL. Streams, catalogs, metadata and subtitles are all supported.
-- **Built-in addons** that run inside AIOStreams: torrent and Usenet indexers, Prowlarr, Jackett, NZBHydra2,
-  Newznab and Torznab, SeaDex for anime, Xtream for your IPTV provider's channels, Google Drive, and your
-  debrid or Usenet library.
-- **Services** entered once and applied to every addon that can use them: Real-Debrid, AllDebrid, TorBox,
-  Premiumize, Debrid-Link, put.io, Offcloud, PikPak, EasyDebrid and more for debrid; Easynews, NzbDAV, AltMount,
-  NNTP and StremThru Newz for Usenet; and your own qBittorrent.
-
-<details>
-<summary><strong>The built-in addons</strong></summary>
-
-| Addon | What it finds |
-| --- | --- |
-| **Knaben** | A meta-search across The Pirate Bay, 1337x, Nyaa and more |
-| **The Pirate Bay** | The Pirate Bay, by title and IMDb ID |
-| **TheRARBG** | TheRARBG, by title and IMDb ID |
-| **Torrent Galaxy** | Torrent Galaxy |
-| **EZTV** | TV shows on EZTV |
-| **Zilean** | A Zilean DMM hashlist instance |
-| **Bitmagnet** | Your self-hosted Bitmagnet DHT crawler |
-| **SeaDex** | The community's best releases for anime |
-| **AnimeTosho** | Most Nyaa and TokyoTosho anime releases |
-| **NekoBT** | Anime releases on nekoBT |
-| **Tsukihime** | Anime releases, matched by MAL and AniDB ID |
-| **Prowlarr**, **Jackett** | Your indexer manager |
-| **NZBHydra2** | Your Usenet indexers, through NZBHydra2 |
-| **Newznab**, **Torznab** | Any Newznab (Usenet) or Torznab (torrent) indexer |
-| **Easynews Search** | Easynews' Usenet index |
-| **Xtream** | Your IPTV provider's channels, programme guide and catch-up, from your Xtream login |
-| **Stremio GDrive** | Your Google Drive |
-| **Library** | What's already in your debrid or Usenet library |
-
-Built-in addons that search torrents need a debrid service, or the torrent engine on your own instance. Every
-built-in addon that searches supports
-anime and Kitsu and MAL catalogs.
-
-</details>
-
----
-
-## 📺 Watch anywhere
-
-### In Stremio
-
-Install AIOStreams as one addon in place of the rest, in Stremio or any app that supports Stremio addons.
-Link your Stremio account and changes you save reinstall themselves.
-
-### In the AIOStreams app
-
-Your catalogs become a streaming app of AIOStreams' own, and your streams become versions of each title,
-sorted and named by your rules. There's nothing extra to host: every configuration is also a media server, so
-the app signs in to it, and so does any Jellyfin app. **[Download it](https://aiostreams.org/download)**
-for your computer, phone or TV.
-
-<p align="center">
-  <img src="packages/docs/public/showcase/home.webp" alt="The app's home page on a computer, with a film featured at the top above rows of posters" width="850">
-</p>
-
-| Where | App | Plays with |
+| Delivery | What changes | When it applies |
 | --- | --- | --- |
-| Any browser | Nothing to install: your instance's `/web` or [web.aiostreams.org](https://web.aiostreams.org), which a phone can add to its home screen | A WebGPU engine: HEVC, Dolby Vision, TrueHD and DTS, audio tracks, styled subtitles |
-| Windows, macOS, Linux | [Desktop app](https://aiostreams.org/apps/desktop) | mpv: nearly any format, HDR, surround passthrough, styled subtitles |
-| Android phones and tablets | [Android app](https://aiostreams.org/apps/android) | ExoPlayer or mpv: HDR and Dolby Vision, passthrough, styled subtitles |
-| Android TV, Google TV, Fire TV | [Android app](https://aiostreams.org/apps/android#on-a-tv), with a layout made for the remote | ExoPlayer or mpv |
-| LG and Samsung TVs (beta) | [TV apps](https://aiostreams.org/apps/smart-tv), installed from a file | The TV's own player |
-| iPhone, iPad, Apple TV, Kodi… | A browser, or any [Jellyfin app](https://aiostreams.org/apps/jellyfin) such as Infuse or Swiftfin | The app's own player |
+| Direct Play | No server-side audio or video conversion | The client can play the source. This is the normal path, including for sources that cannot be mediated. |
+| Remux | Copies eligible tracks into MPEG-TS HLS segments | Optional first-party web fallback for an authorized progressive source with compatible H.264 video and, if present, compatible AAC audio. |
+| Software transcode | Re-encodes only the enabled, incompatible track or tracks | Opt-in cases: mono/stereo AC-3 or E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. It is not an arbitrary-codec converter. |
 
-The apps play streams with a link, such as debrid and Usenet ones, and the desktop and Android apps also stream
-[torrents and Usenet releases themselves](https://aiostreams.org/apps#torrents-and-usenet-on-the-device).
+HLS describes delivery, not whether any track was encoded. Worker-based playback is off by default. It requires same-origin HTTPS, an authenticated web viewer, an explicit source-origin grant, and a compatible runtime. Automatic preparation is separately opt-in; it does not silently reorder the list or replace your manual selection. See [playback decisions, limits, and failure behavior](packages/docs/architecture/venaryo-playback.md) before enabling it. Stremio integration and Jellyfin API compatibility do not mean every third-party client can request the worker.
 
-**It works as it comes.** The player needs no setting up:
+### Source health and failover
 
-- Styled subtitles, such as most anime releases, drawn by libass in every app, signs and all, in a browser and on
-  TVs too.
-- Dolby Vision and HDR, with profile 7 converted where a device only plays profile 8.
-- Surround sound passed through to your receiver format by format, or turned into Dolby Digital for an
-  optical or ARC link, and the TV switched to each video's frame rate.
-- Subtitles from your addons synced to the video by themselves, or by ear, or by picking the spoken line.
-- Seek previews, skipped intros and credits, and the next episode on its own.
-- **Anime upscaling** in the desktop and Android apps and the browser's WebGPU engine, which sharpens older and
-  lower-resolution anime as it plays.
+A catalog lists titles. Addons return possible streams. The resolver applies your filters and preserves the resulting order. Source probes distinguish an unreadable source from one whose codecs are still unknown. The selection library can probe a bounded set in parallel; the optional automatic first-Play flow currently checks **only the leading movie source**, not the entire list. On an eligible failure the browser can try another source. It does not promise automatic recovery from every failure or silently override an explicit source choice.
 
-**It runs on your addons.** Catalogs, details, ratings, streams, subtitles and Live TV all come from addons.
-Tracker addons that support [Watch State](https://aiostreams.org/reference/addon-protocol/watch-state)
-bring in your history, watchlist and ratings, and get your progress, ratings and drops back as you watch.
+### Hardware
 
-- **Browse** a home page with a featured title, rows for Continue Watching, Next Up and each catalog,
-  Discover, search, collections, favourites, a calendar of airing episodes, trailers, and a page for every
-  title and person.
-- **[Live TV](https://aiostreams.org/apps/live-tv)** from IPTV addons or your Xtream login, with
-  channel groups and numbers, a programme guide with the channel playing above it, catch-up and reminders.
-- **Versions** are your streams. Search them, save quick filters, label them with badges, switch mid-play, or
-  open one in VLC, Infuse or another player.
-- **Households** get a user each, with their own Continue Watching and an optional PIN; TVs sign in with a
-  Quick Connect code.
-- **Watch together** in sync with friends, on your server or across servers, with chat and reactions.
-- **Play on another device** turns the app into a remote for a TV or computer running it.
-- **Playlists**, a **mini player** that keeps playing while you browse, and **downloads** for offline viewing
-  on desktop and Android.
-- **Make it yours**: navigation along the top, down the side or in a corner on solid, frosted or liquid glass,
-  themes and your own colours, and [custom CSS](https://aiostreams.org/reference/web-app-css)
-  with hooks on every part of the app. The apps are in your language too, translated on
-  [Weblate](https://hosted.weblate.org/engage/aiostreams/).
+The container targets **Linux amd64 and arm64**. You do not need a GPU for Direct Play or remux. Neither architecture alone guarantees enough CPU for real-time software encoding. Size a host against the codecs, resolution, concurrency, and network throughput you actually use. Provide writable disk space for the database, configured caches, and any temporary media output. Start with the default limit of one worker. A native build or an engine compatibility check does not certify GPU support, every older CPU, or playback throughput on a particular device.
 
-<p align="center">
-  <img src="packages/docs/public/apps/live-tv/guide.webp" alt="Live TV's programme guide, with a channel playing in a preview above the grid" width="49%">
-  <img src="packages/docs/public/showcase/title.webp" alt="Severance's page in the app, with Resume, Trailer and the watched, favourite, drop and rate actions" width="49%">
-</p>
+## Configure your instance
 
-### Elsewhere
+- **Bootstrap:** [.env.sample](.env.sample) covers the listening address, database, encryption key, operator authentication, and playback controls. Protect `.env`; never send it with a bug report.
+- **Runtime:** use the dashboard for source behavior, branding, filters, and rate limits. An environment override pins its value and makes that field read-only in the dashboard. Profiles, provider configuration, and watch state are not part of the source image; back up your own persistent data.
+- **Native tools:** FFprobe identifies tracks. FFmpeg creates eligible HLS output. The separate upstream engine handles torrents and Usenet. [Runtime packaging](packages/docs/architecture/venaryo-runtime-packaging.md) explains what is included in each target.
+- **Clients:** the first-party web player uses the server's Jellyfin-compatible API. Stremio consumes the addon manifest. Some packages and old mobile/TV downloads in the source tree are inherited clients, not releases of Venaryo. Start with the web player when checking server behavior.
 
-From the same page you can also add AIOStreams to [Seanime](https://aiostreams.org/guides/seanime),
-Chillio and Aniyomi, or query it through the [search API](https://aiostreams.org/apis/search).
+## Develop and verify a change
 
----
+Use Node.js 24 and the pnpm version pinned in [package.json](package.json). With Corepack available, run the following from the repository root:
 
-## 🏠 On your own instance
+```sh
+corepack enable
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm -F core test
+pnpm -F server test
+pnpm -F web test:venaryo
+```
 
-[Hosting AIOStreams yourself](https://aiostreams.org/getting-started/deployment) (or on a private
-ElfHosted instance) adds what a public instance can't offer.
+Use `pnpm dev` for the server, core, configuration frontend, and player in watch mode. The [developer guide](packages/docs/content/docs/guides/development.mdx) explains how to connect a frontend dev server. [Core](packages/core/src/playback) owns planning and bounded probes; [server routes](packages/server/src/routes/jellyfin) authenticate requests and deliver streams; the [web player](packages/web/src/lib/playback) negotiates playback with the browser.
 
-- **A built-in Usenet engine.** Give it your NNTP provider and it streams releases straight from Usenet,
-  archives included, with no NzbDAV, AltMount or SABnzbd in between. In the public
-  [Usenet streaming benchmark](https://github.com/Viren070/nzb-streaming-benchmarks), which runs nine
-  applications over the same releases, it is first to the first byte and first to finish a seek.
-  [Usenet guide](https://aiostreams.org/guides/usenet).
-- **A built-in torrent engine.** It joins a torrent's swarm when you press play and serves the file as an
-  ordinary stream any device can play, through a WireGuard tunnel or SOCKS5 proxy of its own if you like, and
-  can play private torrents, seeding them back. [Torrents guide](https://aiostreams.org/guides/torrents). Both engines are
-  [aiostreams-engine](https://github.com/AIOStreams/engine), which the Docker image includes.
-- **[Sonarr and Radarr](https://aiostreams.org/guides/sonarr-radarr)** can use the engines as their
-  SABnzbd and qBittorrent download clients: they grab as usual, and Plex, Jellyfin or Emby stream the release
-  from Usenet or its swarm on demand, a library that takes no disk space. AIOStreams can also be their Newznab
-  and Torznab indexer.
-- **A [release blocklist](https://aiostreams.org/guides/release-blocklist)** that remembers dead and
-  fake releases, drops them before they're tried, and can be shared between instances.
-- **A dashboard** for the instance: live streams and bandwidth, analytics, logs, users, the engines' library,
-  providers and swarms, cache, tasks, crash reports from the apps, and every runtime setting.
-- **Accounts** from `AIOSTREAMS_AUTH` or any OpenID Connect provider through [SSO](https://aiostreams.org/guides/sso),
-  with per-user permissions, on SQLite or PostgreSQL, with Redis for several replicas.
-- **Proxies**: the built-in proxy, MediaFlow Proxy or StremThru, for services that limit how many IPs can stream.
+Before reporting a playback regression, try the same source and client with direct playback and with the relevant opt-in enabled. Record the selected mode, time to first moving frame, whether seeking/resume worked, and whether the worker stopped. A status response, a stream probe, or the first playlist alone is not a playback test. For repeatable measurements, see the [benchmark procedure](packages/docs/architecture/venaryo-playback.md#measure-playback).
 
-<p align="center">
-  <img src="packages/docs/public/showcase/dashboard.webp" alt="The dashboard's overview, with one stream from the usenet engine and one through the built-in proxy" width="850">
-</p>
+## Troubleshooting
 
----
+| Symptom | Check first |
+| --- | --- |
+| The player opens but the library is empty | Add a catalog **and** a compatible metadata source to the active profile. A stream provider alone need not supply either. |
+| One result fails but another plays | Try both in the same client. Compare source restrictions and track compatibility. Do not assume that installing FFmpeg makes every result eligible for fallback. |
+| Something plays locally but not through HTTPS | Check the client-facing `BASE_URL`, proxy host/scheme, and the browser's mixed-content error. Do not downgrade the public site or disable TLS checks. |
+| An HLS URL is returned but playback stalls | Confirm the first segment loads, the browser decodes frames, the chosen mode is allowed, and the instance has enough worker budget and disk. Do not share full source or session URLs. |
+| Profiles fail to open after moving the server | Verify the volume/database, restore the matching encryption key, and test one existing profile in isolation before allowing writes. |
 
-## 🚀 Getting started
+## Releases and maintenance
 
-1. **Pick an instance**
-   - A [public instance](https://aiostreams.org/getting-started/public-instances): free, nothing to set up.
-   - [Your own](https://aiostreams.org/getting-started/deployment):
+Use [Venaryo releases](https://github.com/isyuricunha/AIOStreams/releases) and the [Venaryo changelog](CHANGELOG.md), not an upstream tag or an upstream container named `latest`. An application release, a published image, and an operator's deployment are separate events. Build from source until the intended release lists its artifacts. The [release runbook](docs/releasing.md) describes versioning and publication; nothing in the quick start updates a live deployment automatically.
 
-     ```bash
-     curl -O https://raw.githubusercontent.com/Viren070/AIOStreams/main/compose.yaml
-     curl -o .env https://raw.githubusercontent.com/Viren070/AIOStreams/main/.env.sample
-     # set SECRET_KEY in .env (a 64-character hex string), then:
-     docker compose up -d
-     ```
+Upstream engine changes are evaluated as dependency updates, not merged wholesale into the application. The pin records the upstream tag, commit, and Linux artifact checksums. A proposed change goes through native builds and compatibility tests; checking for a newer engine does not change a running instance. The original project is a reference for fixes and security updates, not an automatic source of application merges.
 
-   - Managed hosting from **[ElfHosted](https://store.elfhosted.com/product/aiostreams/?utm_source=github&utm_medium=readme&utm_campaign=aiostreams-readme)**, a project sponsor.
-2. **Configure it** at `/stremio/configure`: add your services, pick addons and set your rules, or import a
-   [template](https://aiostreams.org/configuration/setup) to start from a complete setup.
-3. **Save** with a password.
-4. **Install or open it** from **Save & Install**: in Stremio, in the AIOStreams app, in a Jellyfin app, or in
-   any of the other apps listed there.
+### Roadmap
 
-The [documentation](https://aiostreams.org) covers every option, environment variable and guide.
+The next useful work is to expand playback fixtures, compare startup and seek behavior on both supported architectures, and close gaps with real clients one at a time. Keep coverage for Direct Play and saved progress as each fallback is added. A new client or codec path needs a working fixture, an integrated client test, and clear limits before it is listed as supported. Hardware transcoding, broad codec support, and parity with every native client are **not** promises of this release.
 
----
+For a bug, [open an issue in this repository](https://github.com/isyuricunha/AIOStreams/issues) with the commit or image digest, architecture, browser/client, and steps to reproduce. Describe the symptom and expected result. Do not include private source URLs, profiles, credentials, playback tokens, or unsanitized logs.
 
-## ❤️ Support the project
+## Credits and license
 
-AIOStreams is built and maintained for free. If it's useful to you:
+Venaryo is derived from AIOStreams by Viren070 and its contributors. The application's [GNU Affero General Public License v3.0 only](LICENSE) remains in effect. Third-party software retains its own authorship, notices, and licenses, including the separately maintained engine. Only use sources you have permission to access and follow your providers' terms.
 
-- ⭐ Star the repository, and the addon in the [Stremio Community Catalog](https://stremio-addons.net/addons/aiostreams).
-- 🌍 [Translate the apps](https://hosted.weblate.org/engage/aiostreams/) into your language.
-- 🤝 Report bugs, suggest features or open a pull request.
-- ☕ Donate on [Ko-fi](https://ko-fi.com/viren070) or [GitHub Sponsors](https://github.com/sponsors/Viren070).
-
-<h2 align="center">⭐ Star history</h2>
-
-<p align="center">
-  <a href="https://star-history.com/#Viren070/AIOStreams&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Viren070/AIOStreams&type=Date&theme=dark">
-      <img src="https://api.star-history.com/svg?repos=Viren070/AIOStreams&type=Date" alt="Star history" width="750">
-    </picture>
-  </a>
-</p>
-
----
-
-## ⚠️ Disclaimer
-
-AIOStreams does not host, store or distribute any content. It connects to the sources you configure (addons,
-debrid services and Usenet providers) and plays what they return. The developer does not endorse or promote
-access to copyrighted content. You are responsible for complying with the laws that apply to you and with the
-terms of every service you use with AIOStreams.
-
-## 🙏 Credits
-
-AIOStreams builds on the work of many others, especially the developers of the addons it integrates.
+The inherited application also benefits from:
 
 - [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [libass](https://github.com/libass/libass) and
   [Media3 ExoPlayer](https://github.com/androidx/media), which the apps play video with, and

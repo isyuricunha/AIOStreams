@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: >-
-        Any Stremio addon already works in AIOStreams: add it with **Add by URL** under **Addons →
+        Any Stremio addon already works in Venaryo: add it with **Add by URL** under **Addons →
         Installed**. The **Marketplace** lists addons with a form for their options, so they're quicker to
         set up and their streams are read properly. Ask for one here if it's public, maintained, and useful
         to others, or tell us when a listed one has changed.

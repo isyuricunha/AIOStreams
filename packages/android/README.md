@@ -1,5 +1,8 @@
 # AIOStreams for Android
 
+This is the inherited AIOStreams client project. Its application and package identifiers remain unchanged for compatibility. Upstream client builds are not Venaryo server releases; see the [Venaryo README](../../README.md) to install the server.
+
+
 The AIOStreams app (`packages/web`) in a WebView over native video. The page draws every screen,
 including the player's controls; the app plays through libmpv beneath it and speaks the desktop
 app's bridge as `window.aiostreamsApp`, so `src/lib/hosts/shell` in the web app drives both.

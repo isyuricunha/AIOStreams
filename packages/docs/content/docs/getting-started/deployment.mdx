@@ -1,269 +1,71 @@
 ---
-title: Deployment
-description: How to deploy AIOStreams using Docker, ElfHosted, or from source.
+title: Self-host Venaryo
+description: Run the Venaryo server with Docker Compose, connect a client, and protect your data when updating.
 ---
-
-import { Step, Steps } from 'fumadocs-ui/components/steps';
-import { Callout } from 'fumadocs-ui/components/callout';
-import { Tabs, Tab } from 'fumadocs-ui/components/tabs';
 
 ## Docker
 
-[Docker](https://docs.docker.com/get-docker/) is the recommended way to run AIOStreams. Official images are published to both [ghcr.io](https://github.com/Viren070/AIOStreams/pkgs/container/aiostreams) and [Docker Hub](https://hub.docker.com/r/viren070/aiostreams).
-
-Use the `latest` tag for the latest stable release, or `nightly` for the latest commit build.
-
-<Callout type="info">
-  Only **`BASE_URL`** and **`SECRET_KEY`** are required environment variables -
-  these (and a few other bootstrap variables) must be set in the environment.
-  Almost everything else is a runtime setting best configured from the
-  dashboard Settings page after first start. See the full list in [Environment Variables](/configuration/environment-variables).
-</Callout>
-
-Rather than running this on a personal device, consider hosting on a server or VPS.
-You can use a [free Oracle VPS](https://guides.viren070.me/selfhosting/oracle) or find cheap options on [LowEndBox](https://lowendbox.com/).
+Use the **Venaryo** branch of [this repository](https://github.com/isyuricunha/AIOStreams/tree/Venaryo), not a Compose file from the original AIOStreams project. Install Docker with the Compose plugin. Work from a dedicated directory; reusing a live deployment's data is not a way to test a new build.
 
 ### Docker Compose (recommended)
 
-<Steps>
-  <Step>
-    Download the compose file and sample env:
+For a **new** installation, clone the project, create a private environment file, and generate a key:
 
-    ```bash
-    curl -O https://raw.githubusercontent.com/Viren070/AIOStreams/main/compose.yaml
-    curl -o .env https://raw.githubusercontent.com/Viren070/AIOStreams/main/.env.sample
-    ```
-
-  </Step>
-  <Step>
-    Edit `.env` to set at minimum a `SECRET_KEY` (64-character hex string). See [Environment Variables](/configuration/environment-variables).
-  </Step>
-  <Step>
-    Start the container:
-
-    ```bash
-    docker compose up -d
-    ```
-
-  </Step>
-  <Step>
-    Open `http://localhost:3000/stremio/configure` to complete setup.
-  </Step>
-</Steps>
-
-#### Updating
-
-Pull the new image and recreate the container, then check the version on the configure page's **About** menu:
-
-```bash
-docker compose pull aiostreams
-docker compose up -d aiostreams
+```sh
+git clone --branch Venaryo --single-branch https://github.com/isyuricunha/AIOStreams.git venaryo
+cd venaryo
+(umask 077; cp -n .env.sample .env)
+openssl rand -hex 32
 ```
 
-#### Keeping your instance private
+Set `SECRET_KEY` to that value in `.env`. Set `BASE_URL=http://localhost:3000` for a local test and leave `DATABASE_URI=sqlite://./data/db.sqlite` for SQLite. Do not replace an existing key. Build and start the checked-out application:
 
-Anyone who finds your address can create configurations on it. To keep it to the people you choose, give them accounts with `AIOSTREAMS_AUTH` (or [SSO](/guides/sso)) and turn on **Require authentication for the config page** (`AIOSTREAMS_AUTH_REQUIRED`). See [Saved configurations](/guides/config-profiles) for how accounts and configuration passwords fit together.
-
-#### Traefik (HTTPS)
-
-Stremio requires HTTPS for addons hosted outside of `localhost`. Traefik is a convenient reverse proxy that can obtain Let's Encrypt certificates automatically.
-
-**Requirements:**
-
-- A domain or subdomain with a CNAME/A record pointing to your server's public IP
-- Port 443 open on the server
-
-<Callout type="info">
-  Free domains are available from [DuckDNS](https://www.duckdns.org/) and
-  [Afraid.org](https://freedns.afraid.org/).
-</Callout>
-
-Merge the following into your `compose.yaml`, replacing `aiostreams.example.com` and `youremail@example.com`:
-
-```yaml
-services:
-  aiostreams:
-    image: ghcr.io/viren070/aiostreams:latest
-    container_name: aiostreams
-    restart: unless-stopped
-    ports:
-      - 3000:3000
-    env_file:
-      - .env
-    labels:
-      - 'traefik.enable=true'
-      - 'traefik.http.routers.aiostreams.rule=Host(`aiostreams.example.com`)'
-      - 'traefik.http.routers.aiostreams.entrypoints=websecure'
-      - 'traefik.http.routers.aiostreams.tls.certresolver=letsencrypt'
-    volumes:
-      - ./data:/app/data
-
-  traefik:
-    image: traefik:v3
-    container_name: traefik
-    restart: unless-stopped
-    ports:
-      - 443:443
-    command:
-      - '--providers.docker=true'
-      - '--providers.docker.exposedbydefault=false'
-      - '--entryPoints.websecure.address=:443'
-      - '--certificatesresolvers.letsencrypt.acme.tlschallenge=true'
-      - '--certificatesresolvers.letsencrypt.acme.email=youremail@example.com'
-      - '--certificatesresolvers.letsencrypt.acme.storage=/config/acme.json'
-    volumes:
-      - '/var/run/docker.sock:/var/run/docker.sock'
-      - './traefik:/config'
+```sh
+docker build --target venaryo-local -t venaryo:local .
+docker compose up -d --no-build --pull never --wait
+docker compose ps
 ```
 
-Then run `docker compose up -d`.
+Open `http://localhost:3000/stremio/configure`. Add your own sources, save the configuration, and open the web player from **Save & Install**. Play a title; the health check alone cannot verify your providers. The Compose service key is still `aiostreams` and `./data` is mounted at `/app/data`. Those names preserve compatibility with existing installations.
+
+### Keeping your instance private
+
+The example binds port 3000 on loopback. `VENARYO_BIND` and `VENARYO_PORT` control the published host address and port, not the public client URL. For access from another device, configure a trusted HTTPS reverse proxy that can reach this port, set the exact public origin in `BASE_URL`, and configure operator authentication and access policy before giving other people the address. A proxy running in a different container cannot reach the application through its *own* loopback.
+
+Never post a personal manifest, a watch link containing a token, or a full log. Hosting someone else's profile means taking custody of their source credentials.
+
+### Updating
+
+Use an explicit commit or a verified [Venaryo release](https://github.com/isyuricunha/AIOStreams/releases). Before updating, record the old commit and image ID/digest; keep the prior image available. Back up the environment and encryption key securely and take a consistent database backup. For SQLite, use its [online backup mechanism](https://sqlite.org/backup.html) or take a cold copy after a clean stop. For PostgreSQL, use [pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html) or the appropriate native backup. Include other persistent data your enabled services require. Verify the backup can be restored in isolation.
+
+For a source build, repeat the build and startup steps at the chosen revision. For an image-based install, first confirm the matching release actually lists the image and digest. Set `VENARYO_IMAGE` in `.env` to that immutable GHCR reference, then run:
+
+```sh
+docker compose pull
+docker compose up -d --no-build --wait
+```
+
+Verify a saved profile, catalog, watch history, and playback through the client you use. To roll back, return to the recorded image or checkout and compatible configuration; if the storage schema changed, restore the matching backup. Never point two writable instances at the same database to compare them.
 
 #### Torrentio / strem.fun blocks
 
-Torrentio and other `strem.fun` addons block certain server IP ranges (e.g. Oracle VPS), causing 403 errors. You can work around this with a VPN via [gluetun](https://github.com/qdm12/gluetun):
-
-```bash
-ADDON_PROXY=http://gluetun:8080
-ADDON_PROXY_CONFIG=*:false,*.strem.fun:true
-```
-
-#### Multi-addon Compose
-
-For a full compose template that includes popular self-hosted addons (Jackett, Prowlarr, etc.), see [Viren070/stremio-addons-docker-compose-template](https://github.com/Viren070/stremio-addons-docker-compose-template).
-
-### Docker CLI
-
-```bash
-# GitHub Container Registry
-docker run -p 8080:3000 \
-  -e BASE_URL=http://localhost:8080 \
-  -e SECRET_KEY=Your64CharacterHexKeyGoesHere \
-  -v aiostreams-data:/app/data \
-  ghcr.io/viren070/aiostreams:latest
-
-# Docker Hub
-docker run -p 8080:3000 \
-  -e BASE_URL=http://localhost:8080 \
-  -e SECRET_KEY=Your64CharacterHexKeyGoesHere \
-  -v aiostreams-data:/app/data \
-  viren070/aiostreams:latest
-```
-
-Pass additional environment variables with `-e`:
-
-```bash
-docker run -p 8080:3000 \
-  -e BASE_URL=http://localhost:8080 \
-  -e SECRET_KEY=... \
-  -e LOG_LEVEL=debug \
-  viren070/aiostreams:latest
-```
-
-To build from source instead of using a prebuilt image:
-
-```bash
-git clone https://github.com/Viren070/AIOStreams.git
-cd AIOStreams
-docker build -t aiostreams .
-docker run -p 8080:3000 \
-  -e BASE_URL=http://localhost:8080 \
-  -e SECRET_KEY=Your64CharacterHexKeyGoesHere \
-  aiostreams
-```
-
----
+Providers can reject requests from a particular host or network. Check the provider response and terms; do not disable TLS or grant FFmpeg access to a private origin to work around an addon failure.
 
 ## ElfHosted (paid, managed)
 
-AIOStreams is available as a [paid product on ElfHosted](https://store.elfhosted.com/product/aiostreams/elf/viren070/), a project sponsor. Private instances have Torrentio enabled, rate limits relaxed enough that you are unlikely to hit them, and require no self-hosting knowledge.
-
-The media server, which the [AIOStreams app](/apps) and Jellyfin apps sign in to, is off on a new private instance. Turn on **Enable media server** under **Settings → Media server** in its dashboard (`JELLYFIN_ENABLED`).
-
----
-
-## Other free platforms
-
-These platforms offer free tiers that can run AIOStreams, but they are **not permanent solutions** — they can be revoked or stop working at any time:
-
-| Platform                               | Notes                                                  |
-| -------------------------------------- | ------------------------------------------------------ |
-| [Hugging Face](https://huggingface.co) | Requires a custom `Dockerfile` setting `ENV PORT=7860` |
-| [Koyeb](https://koyeb.com/)            | Free tier available                                    |
-| [Render](https://render.com)           | Free tier available                                    |
-
----
+An upstream hosting offer is not a Venaryo instance or release. This repository documents self-hosting; confirm the running application and version before entering credentials on any third-party host.
 
 ## From source
 
-<Callout type="warn">
-  AIOStreams needs Node.js 24 or later and pnpm 11 or later.
-</Callout>
-
-<Steps>
-  <Step>
-    Clone the repository:
-
-    ```bash
-    git clone https://github.com/Viren070/AIOStreams.git
-    cd AIOStreams
-    ```
-
-  </Step>
-  <Step>
-    Install dependencies:
-
-    ```bash
-    pnpm install
-    ```
-
-  </Step>
-  <Step>
-    Build the project:
-
-    ```bash
-    pnpm run build
-    pnpm run metadata --channel=nightly
-    ```
-
-  </Step>
-  <Step>
-    Start the server:
-
-    ```bash
-    pnpm run start
-    ```
-
-  </Step>
-  <Step>
-    Open `http://localhost:3000/stremio/configure`.
-  </Step>
-</Steps>
-
-Change the `PORT` environment variable to use a different port.
+Use Node.js 24 and the version of pnpm declared in the root `package.json`. Follow the [development instructions](/guides/development), including the frozen dependency install. The full application build is run from the workspace root, not from an individual package.
 
 ### Helper programs
 
-Some features run a separate program, which the [Docker image](#docker) includes. From source, install the ones you want so they are on the PATH, or set the environment variable to where each one is.
+| Program | Role |
+| --- | --- |
+| `aiostreams-engine` | Separately maintained [torrent and Usenet engine](https://github.com/AIOStreams/engine). Use the revision pinned by this application; do not substitute the newest binary blindly. |
+| `impersonate` | Optional helper for client-profile request presets, not a media decoder. |
+| `ffprobe` | Reads track metadata. The supported media worker needs the executable in its application runtime. |
+| `ffmpeg` | Remuxes eligible sources or performs explicitly enabled software conversions. Install it in the same runtime, not just on the Docker host. |
 
-| Program             | What it does                                                                                                                               | Without it                                   | Install                                                                                                                  | Variable             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------- |
-| `aiostreams-engine` | Streams usenet releases and torrents                                                                                                       | Usenet releases and torrents can't be played | Prebuilt, as [below](#the-engine-program), or `cargo install --locked --git https://github.com/AIOStreams/engine engine` | `ENGINE_PATH`        |
-| `impersonate`       | Sends requests with a `{preset}` [header override](/configuration/environment-variables) as that client would, its TLS and HTTP/2 included | Presets only change the request headers      | `go install github.com/AIOStreams/impersonate/cmd/impersonate@latest`                                                    | `IMPERSONATION_PATH` |
-| `ffprobe`           | Reads a played file's tracks, codecs and languages, when **Probe played files** is on                                                      | Files aren't probed                          | Part of FFmpeg, such as `sudo apt install ffmpeg`                                                                        | `FFPROBE_PATH`       |
-
-`cargo` comes with [Rust](https://rustup.rs) and `go` with [Go](https://go.dev/dl/). `impersonate` takes effect after a restart; the others are picked up when next used.
-
-#### The engine program
-
-Each [engine release](https://github.com/AIOStreams/engine/releases) has the program prebuilt for Linux (x86_64 and arm64, glibc 2.35 or later), Windows (x86_64 and arm64) and macOS (Apple silicon and Intel). Take the release `ENGINE_VERSION` names at the top of the `Dockerfile`, as that is the one your version of AIOStreams works with. On Linux, from the cloned repository:
-
-```bash
-version=$(sed -n 's/^ARG ENGINE_VERSION=//p' Dockerfile)
-curl -fsSLO "https://github.com/AIOStreams/engine/releases/download/$version/aiostreams-engine-linux-amd64.tar.gz"
-tar -xzf aiostreams-engine-linux-amd64.tar.gz
-sudo install aiostreams-engine /usr/local/bin/
-```
-
-Use `linux-arm64` on arm64. On Windows, take `aiostreams-engine-windows-amd64.zip`, or `windows-arm64` on ARM, and set `ENGINE_PATH` to the `aiostreams-engine.exe` inside. On macOS, take `macos-arm64` or `macos-amd64`; a copy downloaded in a browser needs `xattr -d com.apple.quarantine aiostreams-engine` before it runs, as the builds aren't signed.
-
-Download it again when an update changes `ENGINE_VERSION`.
+See the [runtime packaging notes](https://github.com/isyuricunha/AIOStreams/blob/Venaryo/packages/docs/architecture/venaryo-runtime-packaging.md) and [environment reference](/configuration/environment-variables). A bundled binary or a reachable source does not grant permission to use the worker.

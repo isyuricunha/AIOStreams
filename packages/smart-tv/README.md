@@ -1,5 +1,8 @@
 # AIOStreams TV apps
 
+This is the inherited AIOStreams client project. Its application and package identifiers remain unchanged for compatibility. Upstream client builds are not Venaryo server releases; see the [Venaryo README](../../README.md) to install the server.
+
+
 The AIOStreams app (`packages/web`) packaged for LG (webOS) and Samsung (Tizen) TVs. Each
 package holds the web app's standalone build, which picks its own server, plus the platform's
 manifest and icons, and `boot.js`, which runs first. The TV loads the files from the package. LG

@@ -1,4 +1,4 @@
-name: 'Bug: anything else in AIOStreams'
+name: 'Bug: anything else in Venaryo'
 description: >-
   Streams in Stremio and other clients, debrid services, the configure page, catalogs and metadata, watch
   state, Live TV, the proxy, the dashboard, or running your own instance.
@@ -9,11 +9,9 @@ body:
   - type: markdown
     attributes:
       value: >-
-        **Before you file:** AIOStreams gathers streams from other addons and from debrid and Usenet
-        services. If the problem also happens with that addon or service on its own, without AIOStreams,
-        report it to them instead. Check [troubleshooting](https://aiostreams.org/troubleshooting)
-        first, and for help and questions, ask on [Discord](https://discord.viren070.me) or in
-        [Discussions](https://github.com/Viren070/AIOStreams/discussions/categories/help).
+        **Before you file:** Venaryo gathers streams from other addons and from debrid and Usenet
+        services. If the problem also happens with that addon or service on its own, without Venaryo,
+        report it to them instead. For setup and known limits, see the Venaryo README.
 
 
         **Statistic Streams**, under **Miscellaneous → Display** on the configure page, adds a stream that
@@ -21,7 +19,7 @@ body:
         where results go missing.
 
 
-        **Found a security problem?** Don't open an issue: email contact@aiostreams.org.
+        **Found a security problem?** Do not post sensitive details in a public issue. Use a private channel verified by this repository’s maintainer.
 
 
         Reports without the information below are likely to be closed without investigation.
@@ -32,7 +30,7 @@ body:
       description: >-
         The exact version at the top of the configure page's **About** page, or the commit for a source
         build. "Latest" is not a version.
-      placeholder: v2.38.0 or 2026.11.10.1234-nightly
+      placeholder: Venaryo release tag or commit SHA
     validations:
       required: true
   - type: dropdown
@@ -41,11 +39,11 @@ body:
       label: Instance
       description: >-
         Where the configuration lives. On a public instance, some limits and behaviour are set by whoever
-        runs it, not by AIOStreams.
+        runs it, not by Venaryo.
       options:
-        - Public instance by ElfHosted
+        - Upstream AIOStreams instance
         - Another public instance (name it below)
-        - Private ElfHosted instance
+        - Other managed deployment
         - Self-hosted with Docker
         - Self-hosted from source
         - Other (say below)
@@ -55,8 +53,8 @@ body:
     id: instanceAddress
     attributes:
       label: Instance address
-      description: For a public instance, its address. Leave out your UUID and password.
-      placeholder: aiostreams.viren070.me
+      description: Optional. Describe local or hosted deployment without addresses, UUIDs, or credentials.
+      placeholder: Self-hosted Linux container
   - type: input
     id: client
     attributes:
@@ -117,41 +115,36 @@ body:
   - type: textarea
     id: configExport
     attributes:
-      label: Configuration export
+      label: Minimal configuration description
       description: >-
-        Needed for anything to do with streams or your configuration. Export it under **Save & Install**
-        with **Exclude Credentials** on, then read it through: that only removes service credentials, so
-        also remove any keys or passwords in addon URLs or option fields before posting. Problems that
-        depend on your configuration and come without a usable export are likely to be closed as
-        needs-info.
+        Describe the relevant setting and a minimal synthetic configuration. Do not attach a live profile, credentials, manifest URLs, private addon settings, or tokens.
       render: json
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Redacted log excerpt
       description: >-
         Self-hosted: the server's logs for the failing request, ideally with `LOG_LEVEL=debug`, and the
         proxy's logs if one is involved. Public instance: the exact time with its timezone, the full text
         of any error Stremio or an error stream shows, and the Statistic Streams output.
       render: shell
   - type: input
-    id: uuidPrefix
+    id: incidentTime
     attributes:
-      label: First 8 characters of your UUID
+      label: Approximate incident time (optional)
       description: >-
-        Optional. On a public instance, it lets whoever runs it find your requests in its logs. Never
-        post your password.
-      placeholder: 1a2b3c4d
+        If useful, give an approximate time with time zone. Do not include a configuration ID.
+      placeholder: Around noon UTC
   - type: checkboxes
     id: isolation
     attributes:
       label: What I ruled out
       description: >-
-        Tick what applies. These checks tell an AIOStreams bug apart from a problem with a source or a
+        Tick what applies. These checks tell a Venaryo bug apart from a problem with a source or a
         setting; reports missing the ones that apply are usually closed as external or needs-info.
       options:
         - label: >-
-            It doesn't happen with the addon or service on its own, without AIOStreams (or none is
+            It doesn't happen with the addon or service on its own, without Venaryo (or none is
             involved).
         - label: For playback problems, it fails on a second device or player too.
         - label: >-
@@ -168,8 +161,8 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the [latest release](https://github.com/Viren070/AIOStreams/releases/latest) (or
-            a current nightly).
+            It happens on the [published Venaryo release](https://github.com/isyuricunha/AIOStreams/releases) (or
+            a build from the Venaryo branch).
           required: true
         - label: I understand that issues missing the information above may be closed without investigation.
           required: true

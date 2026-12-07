@@ -1,7 +1,6 @@
-name: 'Bug: the AIOStreams app'
+name: 'Bug: the Venaryo app'
 description: >-
-  Something wrong in the AIOStreams app: in a browser, on Windows, macOS or Linux, on Android, Android TV
-  and Fire TV, or on LG and Samsung TVs.
+  A problem in the Venaryo web player or in an inherited native client connecting to Venaryo.
 title: 'bug(app): '
 labels:
   - bug
@@ -9,7 +8,7 @@ body:
   - type: markdown
     attributes:
       value: >-
-        **Before you file**, check [troubleshooting](https://aiostreams.org/troubleshooting#the-aiostreams-app-and-jellyfin-apps).
+        **Before you file**, check the Venaryo README. Redact URLs, tokens, user identifiers, and private hostnames from any excerpt.
         Most questions about the app are about setup, not bugs:
 
 
@@ -18,15 +17,14 @@ body:
 
         - **What you watched elsewhere is missing from Continue Watching, or doesn't sync:** that needs a
         [tracker](https://aiostreams.org/apps/media-server#trackers). Without one,
-        AIOStreams only knows what you played in its apps.
+        Venaryo only knows what you played in its apps.
 
         - **No versions, or the wrong ones:** if Stremio shows the same with your configuration, use
-        **Bug: anything else in AIOStreams**, or **Bug: the Usenet engine** for releases from the built-in
+        **Bug: anything else in Venaryo**, or **Bug: the Usenet engine** for releases from the built-in
         engine.
 
 
-        For help and questions, ask on [Discord](https://discord.viren070.me) or in
-        [Discussions](https://github.com/Viren070/AIOStreams/discussions/categories/help).
+        Use the Venaryo README for setup and known limits.
   - type: dropdown
     id: platform
     attributes:
@@ -41,7 +39,7 @@ body:
         - Android app on Android TV, Google TV or Fire TV
         - LG TV (webOS)
         - Samsung TV (Tizen)
-        - A Jellyfin app that loads the AIOStreams app (Jellyfin Desktop, Jellyfin for Android, Jellium, ...)
+        - A Jellyfin app that loads the Venaryo app (Jellyfin Desktop, Jellyfin for Android, Jellium, ...)
     validations:
       required: true
   - type: input
@@ -68,8 +66,8 @@ body:
       label: Server
       description: What the app is signed in to.
       options:
-        - A public AIOStreams instance
-        - My own AIOStreams instance
+        - A third-party instance
+        - My own Venaryo instance
         - A Jellyfin server
     validations:
       required: true
@@ -78,7 +76,7 @@ body:
     attributes:
       label: Instance
       description: >-
-        For a public instance, its address, such as aiostreams.elfhosted.com. Leave out your UUID and
+        For a public instance, identify the deployment type. Leave out the address, UUID, and
         password.
   - type: dropdown
     id: area
@@ -148,15 +146,12 @@ body:
     attributes:
       label: Report code
       description: >-
-        In the desktop and Android apps, right after it happens: **Settings → Desktop app** (or **Android
-        app**) **→ Troubleshooting → Report a problem → Send report**, with **Also send to the developer**
-        on. Paste the code it shows. The report carries the device's details and the app's recent log,
-        without passwords, tokens or configuration IDs.
-      placeholder: ABC-DEFG
+        Optional. Describe any error visible in the app. Do not send private diagnostics to an upstream developer.
+      placeholder: Playback stopped before the first frame.
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Redacted log excerpt
       description: >-
         Without a code: **Copy** under **Report a problem** in the desktop and Android apps, or in a
         browser, the errors from the console (F12). Remove any links that carry keys or passwords.
@@ -186,6 +181,6 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the latest [release](https://github.com/Viren070/AIOStreams/releases) of the app
-            (or a current nightly).
+            It happens on the latest [release](https://github.com/isyuricunha/AIOStreams/releases) of the app
+            (or a build from the Venaryo branch).
           required: true

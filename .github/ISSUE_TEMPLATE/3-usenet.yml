@@ -2,7 +2,7 @@ name: 'Bug: the Usenet engine'
 description: >-
   The built-in Usenet engine on your own instance: a release that fails, stalls or plays wrongly,
   archives, health checks, the library, Sonarr and Radarr, or the dashboard's Usenet pages. Also NzbDAV
-  and AltMount through AIOStreams.
+  and AltMount through Venaryo.
 title: 'bug(usenet): '
 labels:
   - bug
@@ -16,7 +16,7 @@ body:
         from a bug in the engine.
 
 
-        For TorBox, Easynews or Stremio NNTP, use **Bug: anything else in AIOStreams**.
+        For TorBox, Easynews or Stremio NNTP, use **Bug: anything else in Venaryo**.
   - type: input
     id: addonVersion
     attributes:
@@ -24,7 +24,7 @@ body:
       description: >-
         The exact version at the top of the configure page's **About** page, or the commit for a source
         build. "Latest" is not a version.
-      placeholder: v2.38.0 or 2026.11.10.1234-nightly
+      placeholder: Venaryo release tag or commit SHA
     validations:
       required: true
   - type: dropdown
@@ -34,7 +34,7 @@ body:
       options:
         - Self-hosted with Docker
         - Self-hosted from source
-        - Private ElfHosted instance
+        - Other managed deployment
     validations:
       required: true
   - type: dropdown
@@ -51,7 +51,7 @@ body:
         - Sonarr, Radarr or Prowlarr (the SABnzbd API)
         - Shares, WebDAV or FUSE
         - The dashboard's Usenet pages (library, stats, providers)
-        - NzbDAV or AltMount through AIOStreams
+        - NzbDAV or AltMount through Venaryo
         - Other
     validations:
       required: true
@@ -97,7 +97,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Redacted log excerpt
       description: >-
         The server's logs while it happens, ideally with `LOG_LEVEL=debug`. Search them for the
         release's name. Remove provider passwords and API keys.
@@ -115,10 +115,9 @@ body:
   - type: textarea
     id: nzb
     attributes:
-      label: The NZB
+      label: Synthetic NZB fixture (optional)
       description: >-
-        If you can, attach the NZB, zipped, or offer to send it privately on Discord. It's the quickest
-        way to reproduce a failing release.
+        A minimal synthetic example is useful. Do not attach private NZBs, article identifiers, provider credentials, or private URLs.
   - type: checkboxes
     id: checklist
     attributes:
@@ -129,6 +128,6 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the [latest release](https://github.com/Viren070/AIOStreams/releases/latest) (or
-            a current nightly).
+            It happens on the [published Venaryo release](https://github.com/isyuricunha/AIOStreams/releases) (or
+            a build from the Venaryo branch).
           required: true

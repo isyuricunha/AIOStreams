@@ -1,12 +1,12 @@
 ---
 title: Development
-description: How to set up AIOStreams locally for development and contribution.
+description: How to set up Venaryo locally for development and contribution.
 ---
 
 ## Prerequisites
 
 - **Node.js** 24+
-- **pnpm** 11+
+- **pnpm** at the version pinned by the root `package.json`
 - **git**
 
 ---
@@ -24,8 +24,8 @@ Usenet and torrent streaming, preset request impersonation and media info probin
     ### Clone the repository
 
     ```bash
-    git clone https://github.com/Viren070/AIOStreams.git
-    cd AIOStreams
+    git clone --branch Venaryo https://github.com/isyuricunha/AIOStreams.git venaryo
+    cd venaryo
     ```
 
   </Step>
@@ -34,7 +34,8 @@ Usenet and torrent streaming, preset request impersonation and media info probin
     ### Install dependencies
 
     ```bash
-    pnpm i
+    corepack enable
+    pnpm install --frozen-lockfile
     ```
 
   </Step>

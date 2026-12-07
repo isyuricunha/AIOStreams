@@ -1,6 +1,8 @@
 # Venaryo FFmpeg runtime and image boundary
 
-The default image stays unchanged. Its production stage is distroless Debian 13.
+The Dockerfile offers two distinct targets. The Compose quick start uses
+`venaryo-local`, which includes FFmpeg and FFprobe. The minimal `production`
+target is distroless Debian 13.
 The `ffprobe` stage builds a minimized FFprobe from pinned FFmpeg source and
 copies it to `/usr/local/bin/ffprobe`. It does **not** build or copy the FFmpeg
 encoder. The installed FFprobe cannot replace FFmpeg in a Venaryo worker.
@@ -57,9 +59,9 @@ synthetic media, including decoding emitted HLS. Confirm that the executable
 checks passed and the native tests were not skipped. This is not a substitute
 for playing an eligible file through the intended first-party browser and proxy.
 
-## Optional local container build
+## Build the Venaryo container
 
-Do not bind-mount only a dynamically linked FFmpeg binary into the default
+Do not bind-mount only a dynamically linked FFmpeg binary into the minimal
 image. A compatible glibc version does not supply its complete library tree.
 Copying a host's `/usr/lib` into distroless is not a supported alternative.
 
@@ -67,22 +69,21 @@ The `venaryo-local` target uses [the official Node 24 Debian 13 slim image](http
 at the same Node patch level as the application builder. It installs Debian's
 signed `ffmpeg` package and runtime dependencies in the container, then copies
 the existing application build and native sidecars. It is larger than the
-default distroless image. The final `production` target and stock Compose image
-are unchanged.
+distroless target. Explicitly select `venaryo-local` when building for Compose.
 
-Build and load the optional target on a local Docker host with BuildKit:
+Build and load that target on a local Docker host with BuildKit:
 
 ```sh
-docker buildx build --load --target venaryo-local --tag aiostreams:venaryo-local .
+docker buildx build --load --target venaryo-local --tag venaryo:local .
 ```
 
 This loads a local image; it does not push anything to a registry. The target
 sets `VENARYO_FFMPEG_PATH=/usr/bin/ffmpeg` and `FFPROBE_PATH=/usr/bin/ffprobe`.
 It does not enable Venaryo playback, grant origin access, or enable any
-software mode. Verify your own settings before using it. To return to the
-stock image, select your previous image without editing or removing app data.
+software mode. Verify your own settings before using it. To return to a previous compatible image, see the
+[backup and rollback procedure](../content/docs/getting-started/deployment.mdx#updating).
 
-On `Venaryo`, the packaging-path workflow builds both targets on native amd64
+On `Venaryo`, packaging checks build image targets on native amd64
 and arm64 runners, using the runner-local image store only. It checks the
 compiled entrypoint, native SQLite binding and media library loading, then
 encodes and fully decodes generated MPEG-TS HLS with H.264 and AAC-LC. These
@@ -104,5 +105,6 @@ access to matching corresponding source and applicable build/patch material for
 the distributed versions, including [Debian FFmpeg](https://packages.debian.org/source/trixie/ffmpeg)
 and [x264](https://packages.debian.org/trixie/x264). A link to whatever source is
 latest is not a plan for providing the source of the actual released package.
-Keep this target local until those obligations are reviewed and met. No image
-has been published as part of this setup.
+Do not distribute an image until those obligations are met. For a released
+image, verify the exact tag, digest, notices, and source material listed by the
+[Venaryo release](https://github.com/isyuricunha/AIOStreams/releases).

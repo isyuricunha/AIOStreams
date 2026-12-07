@@ -1,6 +1,6 @@
 ---
 title: Environment Variables
-description: Complete reference for AIOStreams environment variables and runtime settings.
+description: Complete reference for Venaryo environment variables and runtime settings.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
@@ -95,14 +95,14 @@ HTTPS scheme as seen by the application. Changing these settings requires a
 process restart. The `VENARYO_*` settings are operator-only and cannot be set by
 an addon, a player, or the dashboard.
 
-| Variable                          | Default                 | Purpose                                                                                                                                                                                                     |
-| --------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VENARYO_HTTP_PLAYBACK_ENABLED`   | `false`                 | Turn on the browser fallback for viewers and origins explicitly granted below. The flag alone grants access to no source.                                                                                   |
-| `VENARYO_HTTP_PLAYBACK_ORIGINS`   | `[]`                    | JSON list of up to 32 viewer-and-origin grants. An empty list leaves original playback unchanged.                                                                                                           |
-| `VENARYO_FFMPEG_PATH`             | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted executable in the application runtime. The stock image ships FFprobe, not FFmpeg. The metadata probe uses the existing `FFPROBE_PATH`. Both executables must be available. |
-| `VENARYO_FFMPEG_MAX_CONCURRENT`   | `1`                     | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value.                                                                        |
-| `VENARYO_FFMPEG_MAX_INPUT_BYTES`  | `2147483648` (2 GiB)    | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges.                                                                              |
-| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB)   | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite.                                                                                                                    |
+| Variable                          | Default                 | Purpose                                                                                                                                                                                                                                                         |
+| --------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VENARYO_HTTP_PLAYBACK_ENABLED`   | `false`                 | Turn on the browser fallback for viewers and origins explicitly granted below. The flag alone grants access to no source.                                                                                                                                       |
+| `VENARYO_HTTP_PLAYBACK_ORIGINS`   | `[]`                    | JSON list of up to 32 viewer-and-origin grants. An empty list leaves original playback unchanged.                                                                                                                                                               |
+| `VENARYO_FFMPEG_PATH`             | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted executable in the application runtime. The Venaryo image sets this to `/usr/bin/ffmpeg`; the minimal production target has no FFmpeg. The metadata probe uses the existing `FFPROBE_PATH`. Both executables must be available. |
+| `VENARYO_FFMPEG_MAX_CONCURRENT`   | `1`                     | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value.                                                                                                                            |
+| `VENARYO_FFMPEG_MAX_INPUT_BYTES`  | `2147483648` (2 GiB)    | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges.                                                                                                                                  |
+| `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB)   | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite.                                                                                                                                                                        |
 
 **Grant one viewer access to one origin.** Sign into the built-in web app as that
 viewer and use the `Id` from the authenticated `GET /Users/Me` response for that
@@ -249,10 +249,10 @@ neither the environment variable nor a stored value is present.
 
 | Environment Variable    | UI Setting            | Type    | Default                   | Description                                                                                                                                                                     |
 | ----------------------- | --------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ADDON_NAME`            | Addon Name            | string  | `AIOStreams`              | Display name shown in the manifest and UI.                                                                                                                                      |
+| `ADDON_NAME`            | Addon Name            | string  | `Venaryo`                 | Display name shown in the manifest and UI.                                                                                                                                      |
 | `ADDON_ID`              | Addon ID              | string  | `com.aiostreams.viren070` | Reverse-DNS identifier published in the manifest. _(restart required)_                                                                                                          |
 | `CUSTOM_HTML`           | Custom Html           | string  | —                         | Optional HTML injected into the configuration page.                                                                                                                             |
-| `APP_CUSTOM_CSS`        | App Custom Css        | string  | —                         | CSS the AIOStreams apps apply for everyone signed in to this server. Each person's own custom CSS applies on top of it, and anyone can turn it off in the app's theme settings. |
+| `APP_CUSTOM_CSS`        | App Custom Css        | string  | —                         | CSS the compatible apps apply for everyone signed in to this server. Each person's own custom CSS applies on top of it, and anyone can turn it off in the app's theme settings. |
 | `ALTERNATE_DESIGN`      | Alternate Design      | boolean | `false`                   | Switches the frontend to the alternate design (different logo and theme).                                                                                                       |
 | `ALLOW_SEARCH_INDEXING` | Allow Search Indexing | boolean | `false`                   | Let search engines list this instance's pages. While it's off, every page asks them not to, so the instance stays out of search results.                                        |
 

@@ -1,48 +1,47 @@
-# Venaryo playback architecture
+# How Venaryo plays a source
 
-Venaryo keeps AIOStreams as the catalog, source resolver, and player. The goal is to preserve original video and audio whenever the chosen client can play them. A new player UI, a separate media server, and changes to the external torrent/Usenet engine are not prerequisites.
+Venaryo keeps source resolution, client negotiation, and media processing separate. A playable source does not have to be eligible for FFmpeg. A client that accepts HLS does not necessarily accept the codecs or segment container the server can deliver.
 
-## What the fork starts with
+## Direct playback and source order
 
-Baseline: [`8582a326d`](https://github.com/isyuricunha/AIOStreams/tree/8582a326dade7c82e74a5843c7043d5125aa0b6a), AIOStreams 2.38.1. The following describes that revision, not a promise about a later build.
+The [resolver](../../server/src/routes/jellyfin/resolve.ts) returns the configured sources in their native order. The direct path preserves the selected version and its source requirements. Depending on the client and origin, direct HTTP or HTTPS sources may play; an HTTPS page can be prevented from loading insecure media by the browser. Do not weaken browser or server protections to make a source appear supported.
 
-- [Jellyfin resolution](../../server/src/routes/jellyfin/resolve.ts) already asks the authenticated user's engine for streams, orders the offered versions, and assigns stable source IDs. [PlaybackInfo](../../server/src/routes/jellyfin/playback.ts) identifies the selected source and enriches its tracks and subtitles. The stream and original/download routes redirect to a source; HLS routes return 501. [Media-source projection](../../core/src/jellyfin/media.ts) advertises direct playback, not server transcoding.
-- [The web client](../../web/src/lib/playback/) already sends device profiles, consumes a compatible Jellyfin HLS response, and retries alternate sources. Extending the server is more useful than replacing that client. An app's willingness to accept HLS does not prove its compatibility with a specific HLS container, codec profile, or source.
-- [Media information](../../core/src/media-info/) already includes an FFprobe runner, bounded jobs, native source readers, track indexes, chapters, and codec metadata. Some readers are deliberately limited to known, seekable release files. A missing range response, small file, or absent codec hint is not itself proof of a bad source.
-- The production [Dockerfile](../../../Dockerfile) builds and ships a limited **ffprobe** binary, not **ffmpeg**. The separately versioned `aiostreams-engine` supplies torrent/Usenet operations, not a generic media processing API. Finding FFmpeg on a development machine does not establish availability in that image.
+[Source health](../../core/src/playback/health.ts) and the [selection executor](../../core/src/playback/selection-executor.ts) distinguish observations from proof of playback. A bounded probe can tell the server that a prefix was readable; it cannot tell whether a browser will decode the entire movie. Library code supports bounded, concurrent attempts. The [automatic first-Play path](../../server/src/routes/jellyfin/venaryo-native.ts) is deliberately narrower: the first candidate of an eligible movie, one attempt, one in flight, and a 10-second preparation budget. The server and browser must both opt in. Manual source selection stays authoritative. A failure is not a reason to rewrite a user's ranking or splice streams together.
 
-### Baseline verification
+## When the web player can use FFmpeg
 
-The root build passed and the core suite passed **126/126** on the baseline. The isolated runner blocked the `tsx` CLI's local IPC socket, so the same suite ran through Node's `--import tsx` loader; no test was removed. The normal CI invocation remains `pnpm -F core test`.
+Direct Play comes first. By default there are no grants and no worker starts. A mediated request must come from the authenticated first-party web client on its configured HTTPS origin. The server checks a grant for the viewer and the exact source origin, the actual client profile, the chosen tracks, and the available runtime. See the [request handler](../../server/src/routes/jellyfin/venaryo-native.ts) and [eligibility rules](../../server/src/routes/jellyfin/venaryo-native-policy.ts).
 
-```sh
-# From the repository root, after pnpm install --frozen-lockfile:
-pnpm run build
-(cd packages/core && node --import tsx --test --test-force-exit --import ./test/setup.ts 'src/**/*.test.ts')
-```
+The eligible source is an already resolved public-direct HTTPS VOD file, not a URL typed into the player. Live streams, service-bound/proxied sources, userinfo, query strings, fragments, and required private headers are outside this path. A source that is ineligible for mediation can still work directly. Do not remove authentication from a provider URL or widen origin grants to force processing.
 
-These checks establish the starting point. They do not test conversion, external-client playback, hardware encoders, or production deployment.
+| Mode | Video | Selected audio | Output |
+| --- | --- | --- | --- |
+| Remux | Copy eligible H.264, 8-bit SDR | Copy compatible mono/stereo AAC-LC, or no audio | MPEG-TS segments over HLS |
+| Audio only | Copy eligible H.264 | Convert mono/stereo AC-3 or E-AC-3 to AAC | MPEG-TS HLS |
+| Video only | Convert eligible progressive SDR MPEG-2 in MPEG-TS to H.264 | Copy eligible AAC when present | MPEG-TS HLS |
+| Full | Convert eligible progressive SDR MPEG-2 in MPEG-TS to H.264 | Convert eligible AC-3 or E-AC-3 to AAC | MPEG-TS HLS |
 
-## Contracts for implementation
+These are candidate shapes, not sufficient conditions. The exact probe and plan also enforce dimensions, profile, track selection, color information, and client capabilities. This is not a general-purpose HEVC/HDR/4K converter, adaptive bitrate ladder, subtitle burner, or hardware encoder service. The first-party path does not make those promises for external Jellyfin clients.
 
-The following are boundaries for the work, **not shipped runtime behavior**. Keep planning pure and request-specific; keep side effects in the existing server. No new public wire protocol is required.
+## Operator controls
 
-| Owner | Input → output | Invariant |
-| --- | --- | --- |
-| Source probe | Authorized source and read budget → time-stamped health, reachability, seekability and optional measured tracks | Distinguish unknown, temporary failure and confirmed invalid media. Observe byte, time and concurrency limits. Scope caches to the source and its owner. Honor upstream header and IP restrictions. |
-| Playback decision | Source facts, requested tracks, client capabilities, server/user policy and runtime capabilities → direct, remux, audio-only, video-only, full conversion, or no supported plan | Return target container/protocol, per-track copy/encode treatment and reasons. Prefer copying. Codec names alone do not establish profile, bit-depth, channel, HDR or bitrate compatibility. Never silently change the selected language or manufacture an incompatibility. |
-| Source ordering and retry | Native candidates, media evidence, playback policy and visited IDs → stable order or bounded retry | A deliberate source selection takes precedence. Do not reorder on noisy observations, count user cancellation as a source error, or multiply retries across browser and server. Once playback bytes have started, a different source needs a new session; do not splice timelines. |
-| Media delivery | An authorized plan and controlled input → scoped, cancellable server session | Start the process only on actual playback. Bind ownership, source, tracks and limits to the session. Limit workers, disk and lifetime; clean up on stop, timeout and shutdown. Existing shared memo IDs are lookup keys, **not** permission to start or stop processing. |
-| Jellyfin projection | Client request, authorized source and concrete plan → native `MediaSourceInfo`, paths and session ID | Keep existing direct/download behavior when disabled. Advertise only actually deliverable methods; bind processing URLs to the owner without leaking the origin's credentials. Never store one device's decision in a shared source memo. |
+| Setting | What to expect |
+| --- | --- |
+| `VENARYO_HTTP_PLAYBACK_ENABLED` | Off by default. Turning it on alone grants no access. |
+| `VENARYO_HTTP_PLAYBACK_ORIGINS` | Empty by default. Use explicit viewer/origin grants with supported `public-direct` scope, not private provider credentials. |
+| `VENARYO_SOFTWARE_TRANSCODE_MODES` | Empty allows remux only when all other gates pass. Enable each exact mode separately: `audio-only`, `video-only`, or `full`. The first two together do not authorize the third. |
+| `VENARYO_AUTO_MEDIATED_SELECTION_ENABLED` | Off by default. With matching browser settings and grants, prepares a possible remux for the leading movie source. It does not enable automatic software encoding. |
+| `VENARYO_FFMPEG_MAX_CONCURRENT`, `VENARYO_FFMPEG_MAX_INPUT_BYTES`, `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | Default: one active job, 2 GiB of input, 512 MiB of cumulative output per job. Size budgets are not bitrate targets. |
 
-Feed FFmpeg only controlled inputs, not arbitrary third-party URLs or request-supplied flags. Select the least costly **allowed** method. Only offer hardware encoders whose output has been validated on that runtime; a software fallback must satisfy the same limits and permissions. For HLS, support the requested segment container or decline it: an fMP4 client may ask for init data before the first media fragment. A local session registry requires routing later requests to the same process; it is not cross-replica state.
+See the [full configuration reference](../content/docs/configuration/environment-variables.mdx) and [image notes](venaryo-runtime-packaging.md). Process and session state are local; do not assume another replica can serve the next segment. On a failed attempt, use an eligible alternate source or the client's existing direct path where available. Opening a direct stream and fetching a playlist are not evidence that a conversion completed.
 
-[Remux](https://github.com/lostb1t/remux/tree/96cd1c63a3cc54bd4e8c767cdf436a23bd32f552) is a reference, not a dependency. Its history provides useful regression cases: [requested HLS container](https://github.com/lostb1t/remux/issues/886), [guess vs. confirmed compatibility](https://github.com/lostb1t/remux/issues/748), and [header-bound media](https://github.com/lostb1t/remux/issues/799). Preserve upstream notices; reassess [FFmpeg redistribution terms](https://ffmpeg.org/legal.html) against the actual encoders and build configuration before distributing binaries.
+## Measure playback
 
-## How to tell that integration is complete
+Use an owned test clip with known duration, tracks, and codec details. Keep the client/version, source, machine, settings, and network path fixed. Measure direct, remux, and each supported encode mode separately. Record whether the run was cold or warm and how many repetitions were included.
 
-1. With all new features disabled, compare source IDs and order, direct paths, headers, subtitles and downloads against the baseline. Browsing the catalog must not start an encoder.
-2. Exercise direct, remux, audio-only, video-only and full conversion on owned local fixtures. Decode the produced media, check track selection, and verify the streams that should have been copied. A green unit test or a playlist returning 200 is insufficient.
-3. Open the stream through a supported client, seek and stop; include missing FFmpeg, incompatible profiles, transient sources, cancellation, per-user isolation and resource cleanup. Document separately which native devices, architectures and encoders were actually tested. Disable processing and confirm that original direct playback is still available.
+1. Play through the first-party browser. Measure from pressing Play to the first moving frame. Record mode and whether a worker actually started.
+2. Check audio/video sync, then seek to a known point. Stop, reopen, and verify that the client resumes at the saved position. Check that a fresh title starts at its beginning.
+3. Check whether the worker and temporary output are released on stop, error, and disconnect. Compare CPU, memory, and disk output to direct playback under the same conditions.
+4. Report observed startup and seek times with sample counts. Use percentiles only when the sample supports them. Separate failed attempts and unsupported cases from slow successful attempts; redact source URLs and credentials.
 
-The `Venaryo` push workflow validates the core suite and application build. It neither publishes an image nor releases or deploys the application.
+Native license, codec, and architecture checks tell you whether a runtime *can* perform a conversion. Only actual playback tests show what a user sees.

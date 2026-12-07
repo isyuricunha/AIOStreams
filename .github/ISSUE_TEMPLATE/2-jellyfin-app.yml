@@ -1,6 +1,6 @@
 name: 'Bug: a Jellyfin app'
 description: >-
-  Infuse, Swiftfin, Streamyfin, Findroid, Kodi or another Jellyfin app misbehaving with AIOStreams as its
+  Infuse, Swiftfin, Streamyfin, Findroid, Kodi or another Jellyfin app misbehaving with Venaryo as its
   server.
 title: 'bug(jellyfin): '
 labels:
@@ -9,14 +9,14 @@ body:
   - type: markdown
     attributes:
       value: >-
-        This is for apps made for Jellyfin, signed in to AIOStreams. For the AIOStreams app itself, use
-        **Bug: the AIOStreams app**.
+        This is for apps made for Jellyfin, signed in to Venaryo. For the Venaryo app itself, use
+        **Bug: the Venaryo app**.
 
 
         **Before you file**, check [Jellyfin apps](https://aiostreams.org/apps/jellyfin): each
         app uses different parts of the server, and some differences are known, such as how apps show
-        collections and versions. Trying the same thing in another Jellyfin app, or in the AIOStreams app,
-        tells a problem in AIOStreams apart from one in that app.
+        collections and versions. Trying the same thing in another Jellyfin app, or in the Venaryo app,
+        tells a problem in Venaryo apart from one in that app.
   - type: input
     id: app
     attributes:
@@ -28,10 +28,10 @@ body:
   - type: input
     id: addonVersion
     attributes:
-      label: AIOStreams version
+      label: Venaryo version
       description: >-
         The exact version at the top of the configure page's **About** page. "Latest" is not a version.
-      placeholder: v2.38.0 or 2026.11.10.1234-nightly
+      placeholder: Venaryo release tag or commit SHA
     validations:
       required: true
   - type: dropdown
@@ -39,9 +39,9 @@ body:
     attributes:
       label: Instance
       options:
-        - Public instance by ElfHosted
+        - Upstream AIOStreams instance
         - Another public instance (name it below)
-        - Private ElfHosted instance
+        - Other managed deployment
         - Self-hosted with Docker
         - Self-hosted from source
     validations:
@@ -50,13 +50,13 @@ body:
     id: instanceAddress
     attributes:
       label: Instance address
-      description: For a public instance, its address. Leave out your UUID and password.
+      description: Optional. Describe local or hosted deployment without addresses, UUIDs, or credentials.
   - type: dropdown
     id: address
     attributes:
       label: Address the app signed in with
       description: >-
-        Which of the addresses under **Save & Install → AIOStreams app → Sign-in addresses**, or the
+        Which of the addresses under **Save & Install → Venaryo app → Sign-in addresses**, or the
         plain server address.
       options:
         - The address with a sign-in picker
@@ -89,7 +89,7 @@ body:
       label: Does it happen elsewhere?
       options:
         - It also happens in another Jellyfin app
-        - It also happens in the AIOStreams app
+        - It also happens in the Venaryo app
         - It only happens in this app
         - I haven't tried another app
     validations:
@@ -106,7 +106,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Redacted log excerpt
       description: >-
         Self-hosted: the server's logs while it happens, ideally with `LOG_LEVEL=debug`; they show each
         request the app made. Public instance: the exact time with its timezone, and any error the app
@@ -126,6 +126,6 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the [latest release](https://github.com/Viren070/AIOStreams/releases/latest) of
-            AIOStreams (or a current nightly).
+            It happens on the [published Venaryo release](https://github.com/isyuricunha/AIOStreams/releases) of
+            Venaryo (or a build from the Venaryo branch).
           required: true
