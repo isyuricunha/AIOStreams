@@ -6,7 +6,7 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
-      - scripts/test-venaryo-packaged-media.sh
+      - .github/scripts/test-venaryo-packaged-media.sh
       - .github/workflows/venaryo-container-check.yml
 
 permissions:
@@ -82,4 +82,4 @@ jobs:
           CHECK_SQLITE
           CHECK_RUNTIME
           docker run --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges --rm -i \
-            --user 65534:65534 --entrypoint /bin/sh venaryo-local:check < scripts/test-venaryo-packaged-media.sh
+            --user 65534:65534 --entrypoint /bin/sh venaryo-local:check < .github/scripts/test-venaryo-packaged-media.sh
