@@ -81,6 +81,70 @@ test('works with the health engine and caps a range-ignoring upstream prefix', a
   assert.equal(body.destroyed, true);
 });
 
+test('partial samples require EOF at the declared range boundary', async () => {
+  const reader = (chunks: Buffer[]) =>
+    createHttpSourceOperations([grant], {}, async () =>
+      response(
+        206,
+        {
+          'content-range': `bytes 0-4095/${media.length}`,
+          etag: '"fixture-v1"',
+        },
+        Readable.from(chunks)
+      )
+    );
+  const prefix = media.subarray(0, 4096);
+  const exact = reader([prefix.subarray(0, 2048), prefix.subarray(2048)]);
+  const sample = await exact.probeTransport(source, {
+    byteLimit: 4096,
+    signal: signal(),
+  });
+  assert.deepEqual(Buffer.from(await sample.arrayBuffer()), prefix);
+
+  const inconsistent = reader([prefix, Buffer.alloc(1)]);
+  await assert.rejects(
+    inconsistent.probeTransport(source, { byteLimit: 4096, signal: signal() }),
+    reason('invalid-range')
+  );
+  await assert.rejects(
+    inconsistent.openProgressiveReader(source, signal()),
+    reason('invalid-range')
+  );
+});
+
+test('partial samples respect cancellation while waiting for EOF', async () => {
+  const controller = new AbortController();
+  let read!: () => void;
+  const awaitingEof = new Promise<void>((resolve) => {
+    read = resolve;
+  });
+  const reader = createHttpSourceOperations(
+    [grant],
+    {},
+    async (_grant, _url, _headers, abort) => {
+      const body = new Readable({
+        read() {
+          read();
+        },
+      });
+      body.push(media.subarray(0, 4096));
+      abort.addEventListener('abort', () => body.destroy(), { once: true });
+      return response(
+        206,
+        { 'content-range': `bytes 0-4095/${media.length}` },
+        body
+      );
+    }
+  );
+  const sample = reader.probeTransport(source, {
+    byteLimit: 4096,
+    signal: controller.signal,
+  });
+  await awaitingEof;
+  controller.abort();
+  await assert.rejects(sample, reason('cancelled'));
+});
+
 test('empty policy and mismatched scopes or ungranted headers make no request', async () => {
   const empty = createHttpSourceReader([]);
   await assert.rejects(

@@ -147,7 +147,7 @@ test('only a consecutive prefix of unavailable sources is suppressed', async () 
 
   started.get('a')!.finish(unavailable);
   assert.deepEqual(await result, {
-    candidates: ranked.slice(1, 3),
+    candidates: ranked.slice(1),
     reason: 'settled',
     probeCount: 3,
   });
@@ -173,13 +173,38 @@ test('proves fresh URL failure without guessing it expired or attempting a refre
   assert.deepEqual(probed, ['expired', 'original']);
 });
 
-test('attempted identities and duplicate sources do not launch additional probes', async () => {
+test('a proven unavailable source does not consume the only playback attempt', async () => {
+  const ranked = [
+    { id: 'preferred' },
+    { id: 'backup', availability: 'usable' as const },
+  ];
+  const probed: string[] = [];
+  const result = await preparePlaybackAttempts(ranked, {
+    ...bounds,
+    maxAttempts: 1,
+    probe: async ({ id }) => {
+      probed.push(id);
+      return unavailable;
+    },
+  });
+  assert.deepEqual(result, {
+    candidates: ranked.slice(1),
+    reason: 'settled',
+    probeCount: 1,
+  });
+  assert.deepEqual(probed, ['preferred']);
+});
+
+test('refills without additional probes, losing rank, or replaying rejected or attempted IDs', async () => {
   const attemptedSourceIds = new Set(['removed', 'already']);
   const ranked = [
     { id: 'already' },
     { id: 'same' },
-    { id: 'same' },
-    { id: 'outside' },
+    { id: 'same', availability: 'usable' as const },
+    { id: 'unavailable', availability: 'unavailable' as const },
+    { id: 'incompatible', compatibility: 'incompatible' as const },
+    { id: 'unknown' },
+    { id: 'lower', availability: 'usable' as const },
   ];
   const probed: string[] = [];
   const result = await preparePlaybackAttempts(ranked, {
@@ -191,7 +216,7 @@ test('attempted identities and duplicate sources do not launch additional probes
     },
   });
   assert.deepEqual(result, {
-    candidates: [],
+    candidates: [{ id: 'unknown' }],
     reason: 'settled',
     probeCount: 1,
   });

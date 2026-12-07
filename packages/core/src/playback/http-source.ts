@@ -493,8 +493,10 @@ export function createHttpSourceOperations(
           throw new HttpSourceError('invalid-range');
         prefix.set(chunk.subarray(0, take), written);
         written += take;
-        if (written === prefix.length) break;
+        // Only a 200 is a prefix sample; a 206 must end at its declared boundary.
+        if (!range && written === prefix.length) break;
       }
+      lifetime.signal.throwIfAborted();
       if (range && written !== range.length)
         throw new HttpSourceError('invalid-range');
       const sample = prefix.subarray(0, written);

@@ -35,6 +35,7 @@ export interface PreparedPlaybackAttempts<T> {
  * ranks: they are still available to the normal playback failover. An HTTP
  * error doesn't prove URL expiry; refreshing (if supported) belongs to the
  * authorized source resolver. An inconclusive/late probe isn't a failure.
+ * Removed candidates leave actual playback slots open for unprobed alternatives.
  */
 export async function preparePlaybackAttempts<
   T extends PlaybackSelectionCandidate,
@@ -86,10 +87,21 @@ export async function preparePlaybackAttempts<
       for (const controller of active.values()) controller.abort();
       active.clear();
       resolve({
-        candidates: reason === 'cancelled' ? [] : ranked.slice(head),
+        candidates: reason === 'cancelled' ? [] : remainingCandidates(),
         reason,
         probeCount,
       });
+    }
+
+    function remainingCandidates(): T[] {
+      if (head === 0) return ranked;
+      // Preflight failures didn't open playback. Refill from the native rank
+      // without charging the playback budget or launching any more probes.
+      const rejected = new Set(ranked.slice(0, head).map(({ id }) => id));
+      return planPlaybackAttempts(
+        candidates.filter(({ id }) => !rejected.has(id)),
+        options
+      );
     }
 
     function abort() {
