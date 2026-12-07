@@ -34,7 +34,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
           and hosting offers are upstream resources.{' '}
           <a
             className="underline"
-            href="https://github.com/isyuricunha/AIOStreams/tree/Venaryo"
+            href="https://github.com/isyuricunha/Venaryo/tree/Venaryo"
           >
             Venaryo installation and releases
           </a>

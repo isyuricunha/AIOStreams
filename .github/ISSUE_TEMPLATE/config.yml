@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Venaryo setup and troubleshooting
-    url: https://github.com/isyuricunha/AIOStreams/blob/Venaryo/README.md
+    url: https://github.com/isyuricunha/Venaryo/blob/Venaryo/README.md
     about: Start with the fork's installation instructions and playback limits.
   - name: Playback reference
-    url: https://github.com/isyuricunha/AIOStreams/blob/Venaryo/packages/docs/architecture/venaryo-playback.md
+    url: https://github.com/isyuricunha/Venaryo/blob/Venaryo/packages/docs/architecture/venaryo-playback.md
     about: Check source eligibility and client behavior before sharing a redacted report.

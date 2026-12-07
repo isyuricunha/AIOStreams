@@ -14,7 +14,7 @@ body:
         - label: I searched open issues, and this hasn't been requested before.
           required: true
         - label: >-
-            It isn't among the requests [closed as not planned](https://github.com/isyuricunha/AIOStreams/issues?q=is%3Aissue%20reason%3A%22not%20planned%22).
+            It isn't among the requests [closed as not planned](https://github.com/isyuricunha/Venaryo/issues?q=is%3Aissue%20reason%3A%22not%20planned%22).
           required: true
         - label: It would help most people who use this part of Venaryo.
   - type: dropdown

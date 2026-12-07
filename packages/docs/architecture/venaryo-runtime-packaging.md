@@ -111,4 +111,4 @@ and [x264](https://packages.debian.org/trixie/x264). A link to whatever source i
 latest is not a plan for providing the source of the actual released package.
 Do not distribute an image until those obligations are met. For a released
 image, verify the exact tag, digest, notices, and source material listed by the
-[Venaryo release](https://github.com/isyuricunha/AIOStreams/releases).
+[Venaryo release](https://github.com/isyuricunha/Venaryo/releases).

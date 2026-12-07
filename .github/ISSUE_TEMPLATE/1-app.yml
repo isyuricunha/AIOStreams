@@ -181,6 +181,6 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the latest [release](https://github.com/isyuricunha/AIOStreams/releases) of the app
+            It happens on the latest [release](https://github.com/isyuricunha/Venaryo/releases) of the app
             (or a build from the Venaryo branch).
           required: true

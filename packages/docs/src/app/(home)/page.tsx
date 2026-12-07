@@ -444,7 +444,7 @@ const STRUCTURED_DATA = {
   name: 'Venaryo',
   url: canonical('/'),
   description: 'Self-hosted media server and web player.',
-  codeRepository: 'https://github.com/isyuricunha/AIOStreams',
+  codeRepository: 'https://github.com/isyuricunha/Venaryo',
 };
 
 export default function HomePage() {

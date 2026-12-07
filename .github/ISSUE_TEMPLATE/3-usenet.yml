@@ -128,6 +128,6 @@ body:
         - label: I searched open and closed issues, and this isn't a duplicate.
           required: true
         - label: >-
-            It happens on the [published Venaryo release](https://github.com/isyuricunha/AIOStreams/releases) (or
+            It happens on the [published Venaryo release](https://github.com/isyuricunha/Venaryo/releases) (or
             a build from the Venaryo branch).
           required: true
