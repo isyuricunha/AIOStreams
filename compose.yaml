@@ -1,10 +1,10 @@
 services:
+  # Keep the service name, persistent directory and internal port compatible.
   aiostreams:
-    image: ghcr.io/viren070/aiostreams:latest
-    container_name: aiostreams
+    image: ${VENARYO_IMAGE:-venaryo:local}
     restart: unless-stopped
     ports:
-      - 3000:3000
+      - "${VENARYO_BIND:-127.0.0.1}:${VENARYO_PORT:-3000}:${PORT:-3000}/tcp"
     env_file:
       - .env
     volumes:

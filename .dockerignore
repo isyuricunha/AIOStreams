@@ -7,3 +7,11 @@
 **/data
 .env
 .git
+# Do not upload local settings, keys or private test media with a build.
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/*.sqlite*
+!scripts/engine-pins.env

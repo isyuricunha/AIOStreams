@@ -1,12 +1,16 @@
-# `source` builds the engine from its tag instead of taking its release.
+# `source` rebuilds the pinned engine commit instead of using its release binary.
 ARG ENGINE_FROM=release
 ARG ENGINE_VERSION=v1.2.5
 
-FROM node:24.18.1-slim AS base
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS go-toolchain
+
+FROM node:24.18.1-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7 AS base
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
+
+FROM busybox:1.37.0-uclibc@sha256:7aa3d3c53cc1ed823c6a5967ebaac87700a5b0766af45ff599dbca3506c8b072 AS busybox
 
 FROM base AS builder
 
@@ -16,7 +20,9 @@ WORKDIR /build
 # compiled with node-gyp (Python + a C/C++ toolchain). These tools live only in
 # the builder/runtime stages; the final distroless image just copies the
 # already-compiled .node binaries, so it stays clean.
-RUN apt-get update \
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 
@@ -91,34 +97,42 @@ COPY --from=builder /build/packages/server/node_modules ./packages/server/node_m
 
 
 # Static, so it runs in the distroless image; cross-compiled, not emulated.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS impersonate
+FROM go-toolchain AS impersonate
 ARG TARGETOS
 ARG TARGETARCH
 ARG IMPERSONATE_VERSION=v0.1.2
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+RUN CGO_ENABLED=0 GOAMD64=v1 GOOS=$TARGETOS GOARCH=$TARGETARCH \
   go install -trimpath -ldflags="-s -w" github.com/AIOStreams/impersonate/cmd/impersonate@${IMPERSONATE_VERSION} \
   && cp "$(find /go/bin -name impersonate -type f | head -n 1)" /impersonate
 
 # Linked to glibc, so the preloaded mimalloc applies.
-FROM --platform=$BUILDPLATFORM debian:13-slim AS engine-release
+FROM --platform=$BUILDPLATFORM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS engine-release
 ARG TARGETARCH
 ARG ENGINE_VERSION
-RUN apt-get update \
+COPY scripts/engine-pins.env /tmp/engine-pins.env
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/* \
+  && . /tmp/engine-pins.env \
+  && test "$ENGINE_VERSION" = "$ENGINE_TAG" \
+  && case "$TARGETARCH" in amd64) expected="$ENGINE_LINUX_AMD64_SHA256" ;; arm64) expected="$ENGINE_LINUX_ARM64_SHA256" ;; *) exit 1 ;; esac \
   && base="https://github.com/AIOStreams/engine/releases/download/${ENGINE_VERSION}" \
   && asset="aiostreams-engine-linux-${TARGETARCH}.tar.gz" \
   && cd /tmp \
   && curl -fsSLO "$base/$asset" \
   && curl -fsSLO "$base/SHA256SUMS" \
   && grep " $asset\$" SHA256SUMS | sha256sum -c - \
+  && printf '%s  %s\n' "$expected" "$asset" | sha256sum -c - \
   && mkdir -p /out/bin \
   && tar -xzf "$asset" -C /out/bin aiostreams-engine
 
 # Against the runtime image's glibc; cross-compiled, not emulated.
-FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie AS engine-source
+FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS engine-source
 ARG TARGETARCH
 ARG ENGINE_VERSION
+COPY scripts/engine-pins.env /tmp/engine-pins.env
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
   CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
   CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
@@ -127,7 +141,10 @@ ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
   CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++ \
   CARGO_PROFILE_RELEASE_DEBUG=0 \
   CARGO_PROFILE_RELEASE_STRIP=true
-RUN case "$TARGETARCH" in \
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh \
+  && case "$TARGETARCH" in \
     amd64) target=x86_64-unknown-linux-gnu; packages="gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross" ;; \
     arm64) target=aarch64-unknown-linux-gnu; packages="gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross" ;; \
     *) echo "unsupported architecture $TARGETARCH" && exit 1 ;; \
@@ -136,22 +153,27 @@ RUN case "$TARGETARCH" in \
   && apt-get install -y --no-install-recommends git $packages \
   && rm -rf /var/lib/apt/lists/* \
   && rustup target add "$target" \
+  && . /tmp/engine-pins.env && test "$ENGINE_VERSION" = "$ENGINE_TAG" \
   && cargo install --locked --root /out --target "$target" \
-    --git https://github.com/AIOStreams/engine --tag "${ENGINE_VERSION}" engine
+    --git https://github.com/AIOStreams/engine --rev "$ENGINE_COMMIT" engine
 
 FROM engine-${ENGINE_FROM} AS engine
 
-FROM debian:12-slim AS mimalloc
-RUN apt-get update \
+FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS mimalloc
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && apt-get install -y --no-install-recommends libmimalloc2.0 \
   && rm -rf /var/lib/apt/lists/* \
   && cp /usr/lib/*/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 
 # zlib is linked statically: the runtime image has no libz.
-FROM debian:12-slim AS ffprobe
+FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS ffprobe
 ARG FFMPEG_VERSION=8.1.3
 ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
-RUN apt-get update \
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc libc6-dev make zlib1g-dev \
   && rm -rf /var/lib/apt/lists/* \
   && rm /usr/lib/*/libz.so
@@ -171,16 +193,23 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
   && make -j"$(nproc)" ffprobe \
   && strip ffprobe
 
-# Optional local build. Keep production last so standard builds stay distroless.
+# Full playback runtime, distributed to GHCR; retain the default stock target below.
 FROM node:24.18.1-trixie-slim@sha256:ac39e4b5fcb2b1b34b20364fd58b2e898f3bb80731ee6f62a7536f9df3d6aadc AS venaryo-local
 
-RUN apt-get update \
+LABEL org.opencontainers.image.title="Venaryo" \
+      org.opencontainers.image.source="https://github.com/isyuricunha/AIOStreams" \
+      org.opencontainers.image.description="Self-hosted media aggregation and playback server." \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
+
+COPY --from=go-toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY scripts/docker/use-debian-snapshot.sh /tmp/use-debian-snapshot.sh
+RUN sh /tmp/use-debian-snapshot.sh && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY --from=busybox:1.37.0-uclibc /bin/wget /usr/local/bin/wget
+COPY --from=busybox /bin/wget /usr/local/bin/wget
 COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 COPY --from=impersonate /impersonate /usr/local/bin/impersonate
 COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
@@ -193,22 +222,22 @@ ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2 \
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/usr/local/bin/node", "/app/scripts/healthcheck.js"]
-EXPOSE ${PORT:-3000}
+EXPOSE 3000
 
 ENTRYPOINT ["/usr/local/bin/node"]
 CMD ["/app/packages/server/dist/server.js"]
 
-FROM gcr.io/distroless/nodejs24-debian13 AS production
+FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS production
 
-LABEL org.opencontainers.image.title="AIOStreams"
-LABEL org.opencontainers.image.source="https://github.com/Viren070/AIOStreams"
-LABEL org.opencontainers.image.description="AIOStreams consolidates multiple Stremio addons and debrid services - including its own suite of built-in addons - into a single, highly customisable super-addon."
-LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
+LABEL org.opencontainers.image.title="Venaryo" \
+      org.opencontainers.image.source="https://github.com/isyuricunha/AIOStreams" \
+      org.opencontainers.image.description="Self-hosted media aggregation and playback server." \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 WORKDIR /app
 
-COPY --from=busybox:1.37.0-uclibc /bin/wget /bin/wget
-COPY --from=busybox:1.37.0-uclibc /bin/sh /bin/sh
+COPY --from=busybox /bin/wget /bin/wget
+COPY --from=busybox /bin/sh /bin/sh
 COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2
 COPY --from=ffprobe /src/ffprobe /usr/local/bin/ffprobe
@@ -219,6 +248,6 @@ COPY --from=runtime /runtime /app
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/nodejs/bin/node", "/app/scripts/healthcheck.js"]
-EXPOSE ${PORT:-3000}
+EXPOSE 3000
 
 CMD ["/app/packages/server/dist/server.js"]
