@@ -43,8 +43,8 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@torbox/torbox-api':
-        specifier: github:viren070/torbox-sdk-js#dist
-        version: https://codeload.github.com/viren070/torbox-sdk-js/tar.gz/82fb4eb14ccd3a0372fb445f796fa49527960cdd
+        specifier: 9.3.2026120601
+        version: 9.3.2026120601
       bcrypt:
         specifier: ^6.0.0
         version: 6.0.0
@@ -3110,9 +3110,9 @@ packages:
     resolution: {integrity: sha512-Uz2kFb0cNeHg7hds8BtI/umcwzaSMUdbkeQgZrIZQbp3gWRFjrvrvBHNEB6SQYChVxC3rWHovKx1Ya/vSRRMYA==}
     engines: {node: '>=0.2.6'}
 
-  '@torbox/torbox-api@https://codeload.github.com/viren070/torbox-sdk-js/tar.gz/82fb4eb14ccd3a0372fb445f796fa49527960cdd':
-    resolution: {gitHosted: true, integrity: sha512-+iwZYfoodKQXCsiR7X1Vu2A1EZBWTLQKJVr9rNsOQGCwYvrMCkKcveFEMGz+dTZptV3hWJQVbMdpk5a3JfrkAg==, tarball: https://codeload.github.com/viren070/torbox-sdk-js/tar.gz/82fb4eb14ccd3a0372fb445f796fa49527960cdd}
-    version: 1.0.9
+  '@torbox/torbox-api@9.3.2026120601':
+    resolution: {integrity: sha512-wZYuBZrAhKhqeV/5tBPvWkGw/T69SHRSOXUs1n2sUWfXHON0OAontHGa3AiT0HEObUXjlAfgfa8mLhpbWS6DiA==}
+    engines: {node: '>=20'}
 
   '@tsconfig/node10@1.0.13':
     resolution: {integrity: sha512-gcLdvR9HO1ZJBypsOGqaP6TFEzb6vIta0KSTLt9NAQ6pXQO3cRgSVyCN6pzYqI9DlJgY71XKO0dpDhCf08b3pg==}
@@ -8078,9 +8078,6 @@ packages:
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
 
-  zod@3.22.0:
-    resolution: {integrity: sha512-y5KZY/ssf5n7hCGDGGtcJO/EBJEm5Pa+QQvFBeyMOtnFYOSflalxIFFvdaYevPhePcmcKC4aTbFkCcXN7D0O8Q==}
-
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
@@ -10386,9 +10383,7 @@ snapshots:
     dependencies:
       uint8-util: 2.3.2
 
-  '@torbox/torbox-api@https://codeload.github.com/viren070/torbox-sdk-js/tar.gz/82fb4eb14ccd3a0372fb445f796fa49527960cdd':
-    dependencies:
-      zod: 3.22.0
+  '@torbox/torbox-api@9.3.2026120601': {}
 
   '@tsconfig/node10@1.0.13': {}
 
@@ -16220,8 +16215,6 @@ snapshots:
   zod-validation-error@4.0.2(zod@4.6.7):
     dependencies:
       zod: 4.6.7
-
-  zod@3.22.0: {}
 
   zod@4.6.7: {}
 

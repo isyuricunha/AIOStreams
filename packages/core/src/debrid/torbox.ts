@@ -1,4 +1,4 @@
-﻿import { TorboxApi } from '@torbox/torbox-api';
+﻿import { TorboxUsenetClient } from './torbox-usenet.js';
 import {
   appConfig,
   ServiceId,
@@ -27,131 +27,14 @@ import {
   TorrentDebridService,
   UsenetDebridService,
   DebridFailureCache,
-  convertStatusCodeToError,
 } from './base.js';
 
 const logger = createLogger('debrid:torbox');
 
-/**
- * TorBox reports the failure kind as a string enum in the `error` field of its
- * JSON body. Codes missing from this table stay UNKNOWN and get logged so new
- * ones surface rather than silently becoming a generic 500.
- */
-const TORBOX_ERROR_CODES: Record<string, NonNullable<DebridError['code']>> = {
-  AUTH_ERROR: 'UNAUTHORIZED',
-  BAD_TOKEN: 'UNAUTHORIZED',
-  NO_AUTH: 'UNAUTHORIZED',
-  OAUTH_VERIFICATION_ERROR: 'UNAUTHORIZED',
-  NOT_ALLOWED: 'FORBIDDEN',
-  PLAN_RESTRICTED_FEATURE: 'PAYMENT_REQUIRED',
-  ACTIVE_LIMIT: 'STORE_LIMIT_EXCEEDED',
-  COOLDOWN_LIMIT: 'STORE_LIMIT_EXCEEDED',
-  DOWNLOAD_TOO_LARGE: 'STORE_LIMIT_EXCEEDED',
-  MONTHLY_LIMIT: 'STORE_LIMIT_EXCEEDED',
-  TOO_MUCH_DATA: 'STORE_LIMIT_EXCEEDED',
-  RATE_LIMIT_EXCEEDED: 'TOO_MANY_REQUESTS',
-  DOWNLOAD_SERVER_ERROR: 'BAD_GATEWAY',
-  BOZO_NZB: 'STORE_MAGNET_INVALID',
-  BOZO_TORRENT: 'STORE_MAGNET_INVALID',
-  LINK_OFFLINE: 'GONE',
-  ENDPOINT_NOT_FOUND: 'NOT_FOUND',
-  ITEM_NOT_FOUND: 'NOT_FOUND',
-  DUPLICATE_ITEM: 'CONFLICT',
-  INVALID_INPUT: 'BAD_REQUEST',
-  INVALID_OPTION: 'BAD_REQUEST',
-  NO_SERVERS_AVAILABLE_ERROR: 'SERVICE_UNAVAILABLE',
-  VENDOR_DISABLED: 'SERVICE_UNAVAILABLE',
-  DATABASE_ERROR: 'INTERNAL_SERVER_ERROR',
-  UNKNOWN_ERROR: 'INTERNAL_SERVER_ERROR',
-};
-
-function convertTorBoxError(error: any): DebridError {
-  if (typeof error.message === 'string') {
-    // The SDK folds the response body into its message as a `Body: {...}` line.
-    const body = (() => {
-      const match = error.message.match(/Body:\s*({[\s\S]*})/);
-      if (match) {
-        try {
-          return JSON.parse(match[1]);
-        } catch (e) {
-          logger.warn(
-            `Failed to parse error body JSON: ${e instanceof Error ? e.message : String(e)}`
-          );
-          return undefined;
-        }
-      }
-      return undefined;
-    })();
-    // Some responses (rate limits, gateway errors) carry only a `detail`, so the
-    // HTTP status is the only thing left to classify them by.
-    const apiCode: string | undefined =
-      typeof body?.error === 'string' ? body.error : undefined;
-    const detail = typeof body?.detail === 'string' ? body.detail : undefined;
-    const statusCode =
-      typeof error.metadata?.status === 'number'
-        ? error.metadata.status
-        : undefined;
-    const statusText =
-      typeof error.metadata?.statusText === 'string'
-        ? error.metadata.statusText
-        : undefined;
-
-    const mappedCode = apiCode ? TORBOX_ERROR_CODES[apiCode] : undefined;
-    let code: DebridError['code'] =
-      mappedCode ??
-      (statusCode !== undefined
-        ? convertStatusCodeToError(statusCode)
-        : 'UNKNOWN');
-    // Lead with whatever names the failure so it survives into the logs and the
-    // failure cache; the SDK's own message is a multi-line dump of the response.
-    let message =
-      (apiCode ?? statusText)
-        ? `${apiCode ?? statusText}${detail ? `: ${detail}` : ''}`
-        : detail || error.message || 'Unknown error';
-
-    if (error.message.includes('rate limit')) {
-      code = 'TOO_MANY_REQUESTS';
-      message = 'Too many requests - rate limit exceeded';
-    }
-
-    if (apiCode && !mappedCode) {
-      logger.warn(`Unmapped error code from Torbox API: ${apiCode}`, {
-        statusCode,
-        detail,
-      });
-    } else if (code === 'UNKNOWN') {
-      logger.warn(`Could not classify error response from Torbox API`, {
-        statusCode,
-        response: error.message,
-      });
-    }
-
-    return new DebridError(message, {
-      statusCode: statusCode ?? 500,
-      statusText: statusText ?? 'Unknown error',
-      code,
-      headers: error.metadata?.headers ?? {},
-      body,
-      cause: {},
-      type: 'api_error',
-    });
-  }
-  return new DebridError(error.message, {
-    statusCode: error.statusCode ?? 500,
-    statusText: error.statusText ?? 'Unknown error',
-    code: 'UNKNOWN',
-    headers: error.headers ?? {},
-    body: error,
-    cause: error,
-    type: 'api_error',
-  });
-}
-
 export class TorboxDebridService
   implements TorrentDebridService, UsenetDebridService
 {
-  private readonly apiVersion = 'v1';
-  private readonly torboxApi: TorboxApi;
+  private readonly torboxApi: TorboxUsenetClient;
   private readonly stremthru: StremThruService;
   private readonly pollInterval: number;
   private readonly maxWaitTime: number;
@@ -171,10 +54,7 @@ export class TorboxDebridService
   ) {
     this.pollInterval = options?.pollInterval ?? Time.Second * 10;
     this.maxWaitTime = options?.maxWaitTime ?? Time.Minute * 2;
-    this.torboxApi = new TorboxApi({
-      token: config.token,
-      timeoutMs: 30000,
-    });
+    this.torboxApi = new TorboxUsenetClient(config.token);
 
     this.stremthru = new StremThruService({
       serviceName: this.serviceName,
@@ -199,25 +79,8 @@ export class TorboxDebridService
   }
 
   public async removeNzb(nzbId: string): Promise<void> {
-    try {
-      await this.torboxApi.usenet.controlUsenetDownload(this.apiVersion, {
-        usenet_id: parseInt(nzbId, 10),
-        operation: 'delete',
-      });
-      logger.debug(`Removed usenet download ${nzbId} from Torbox`);
-    } catch (error: any) {
-      throw new DebridError(
-        `Failed to remove usenet download: ${error.message}`,
-        {
-          statusCode: error.statusCode ?? 500,
-          statusText: error.statusText ?? 'Unknown error',
-          code: 'UNKNOWN',
-          headers: {},
-          body: error,
-          type: 'api_error',
-        }
-      );
-    }
+    await this.torboxApi.remove(nzbId);
+    logger.debug(`Removed usenet download ${nzbId} from Torbox`);
   }
 
   public async checkMagnets(
@@ -267,65 +130,28 @@ export class TorboxDebridService
     }
 
     if (hashesToCheck.length > 0) {
-      let newResults: DebridDownload[] = [];
-
-      try {
-        const result = await this.torboxApi.usenet.getUsenetCachedAvailability(
-          this.apiVersion,
-          {
-            hashes: hashesToCheck,
-            format: 'list',
-            listFiles: 'true',
-          }
-        );
-        if (!result.data?.success) {
-          throw new DebridError(`Failed to check instant availability`, {
-            statusCode: result.metadata.status,
-            statusText: result.metadata.statusText,
-            code: 'UNKNOWN',
-            headers: result.metadata.headers,
-            body: result.data,
-          });
-        }
-
-        if (!Array.isArray(result.data.data)) {
-          throw new DebridError(
-            'Invalid response from Torbox API. Expected array, got object',
-            {
-              statusCode: result.metadata.status,
-              statusText: result.metadata.statusText,
-              code: 'UNKNOWN',
-              headers: result.metadata.headers,
-              body: result.data,
-            }
+      const results = await this.torboxApi.check(hashesToCheck);
+      const newResults = results.map((item) => ({
+        id: -1,
+        hash: item.hash,
+        size: item.size,
+        status: 'cached' as const,
+        files: item.files?.map((file) => ({
+          id: file.id ?? undefined,
+          name: file.short_name ?? file.name ?? '',
+          size: file.size ?? 0,
+          mimeType: file.mimetype ?? undefined,
+        })),
+      }));
+      newResults
+        .filter((item) => item.hash)
+        .forEach((item) => {
+          TorboxDebridService.instantAvailabilityCache.set(
+            getSimpleTextHash(item.hash!),
+            item,
+            appConfig.builtins.debrid.instantAvailabilityCacheTtl
           );
-        }
-
-        newResults = result.data.data.map((item) => ({
-          id: -1,
-          hash: item.hash,
-          status: 'cached' as const,
-          size: item.size,
-          files: item.files?.map((file) => ({
-            id: file.id,
-            name: file.shortName ?? file.name ?? '',
-            size: file.size ?? 0,
-            mimeType: file.mimetype,
-          })),
-        }));
-
-        newResults
-          .filter((item) => item.hash)
-          .forEach((item) => {
-            TorboxDebridService.instantAvailabilityCache.set(
-              getSimpleTextHash(item.hash!),
-              item,
-              appConfig.builtins.debrid.instantAvailabilityCacheTtl
-            );
-          });
-      } catch (error: any) {
-        throw convertTorBoxError(error);
-      }
+        });
 
       return [...cachedResults, ...newResults];
     }
@@ -334,131 +160,61 @@ export class TorboxDebridService
   }
 
   public async addNzb(nzb: string, name: string): Promise<DebridDownload> {
-    try {
-      const res = await this.torboxApi.usenet.createUsenetDownload(
-        this.apiVersion,
-        {
-          link: nzb,
-          name,
-        }
-      );
-
-      if (!res.data?.data?.usenetdownloadId) {
-        throw new DebridError(`Usenet download failed: ${res.data?.detail}`, {
-          statusCode: res.metadata.status,
-          statusText: res.metadata.statusText,
-          code: 'UNKNOWN',
-          headers: res.metadata.headers,
-          body: res.data,
-          cause: res.data,
-          type: 'api_error',
-        });
-      }
-      const usenetDownload = await this.listNzbs(
-        res.data.data.usenetdownloadId.toString()
-      );
-      if (Array.isArray(usenetDownload)) {
-        return usenetDownload[0];
-      }
-      return usenetDownload;
-    } catch (error: any) {
-      throw convertTorBoxError(error);
-    }
+    const id = await this.torboxApi.create(nzb, name);
+    return this.getNzb(String(id));
   }
 
   private static libraryCache = Cache.getInstance<string, DebridDownload[]>(
     'tb:library'
   );
 
-  private async _fetchNzbList(id?: string): Promise<DebridDownload[]> {
-    let nzbInfo;
-    try {
-      nzbInfo = await this.torboxApi.usenet.getUsenetList(this.apiVersion, {
-        id,
-        bypassCache: 'true',
-      });
-    } catch (error: any) {
-      throw convertTorBoxError(error);
-    }
-
+  private async _fetchNzbList(id: string): Promise<DebridDownload[]> {
+    const usenetDownload = await this.torboxApi.get(id);
+    let status: DebridDownload['status'] = 'queued';
+    logger.debug(`computing usenet status`, {
+      downloadFinished: usenetDownload.download_finished,
+      downloadPresent: usenetDownload.download_present,
+      downloadState: usenetDownload.download_state,
+      progress: usenetDownload.progress,
+      eta: usenetDownload.eta,
+      active: usenetDownload.active,
+    });
     if (
-      !nzbInfo?.data?.data ||
-      nzbInfo?.data?.error ||
-      nzbInfo.data.success === false
+      usenetDownload.download_finished &&
+      (usenetDownload.download_present ||
+        usenetDownload.download_state
+          ?.toLowerCase()
+          .startsWith('direct unpack: completed'))
     ) {
-      throw new DebridError(
-        `Failed to get usenet list: ${nzbInfo?.data?.error || 'Unknown error'}${nzbInfo?.data?.detail ? '- ' + nzbInfo.data.detail : ''}`,
-        {
-          statusCode: nzbInfo.metadata.status,
-          statusText: nzbInfo.metadata.statusText,
-          code: 'UNKNOWN',
-          headers: nzbInfo.metadata.headers,
-          body: nzbInfo.data,
-          cause: nzbInfo.data,
-          type: 'api_error',
-        }
-      );
+      status = 'downloaded';
+    } else if (
+      usenetDownload.progress &&
+      usenetDownload.progress > 0 &&
+      usenetDownload.active
+    ) {
+      status = 'downloading';
+    } else if (usenetDownload.download_state?.toLowerCase().includes('fail')) {
+      status = 'failed';
+    } else if (
+      usenetDownload.download_state?.toLowerCase().includes('invalid')
+    ) {
+      status = 'invalid';
     }
-
-    if (id && Array.isArray(nzbInfo.data.data)) {
-      throw new DebridError('Unexpected response format for usenet download', {
-        statusCode: nzbInfo.metadata.status,
-        statusText: nzbInfo.metadata.statusText,
-        code: 'UNKNOWN',
-        headers: nzbInfo.metadata.headers,
-        body: nzbInfo.data,
-        cause: nzbInfo.data,
-        type: 'api_error',
-      });
-    }
-
-    return (
-      Array.isArray(nzbInfo.data.data) ? nzbInfo.data.data : [nzbInfo.data.data]
-    ).map((usenetDownload) => {
-      let status: DebridDownload['status'] = 'queued';
-      logger.debug(`computing usenet status`, {
-        downloadFinished: usenetDownload.downloadFinished,
-        downloadPresent: usenetDownload.downloadPresent,
-        downloadState: usenetDownload.downloadState,
-        progress: usenetDownload.progress,
-        eta: usenetDownload.eta,
-        active: usenetDownload.active,
-      });
-      if (
-        usenetDownload.downloadFinished &&
-        (usenetDownload.downloadPresent ||
-          usenetDownload.downloadState
-            ?.toLowerCase()
-            .startsWith('direct unpack: completed'))
-      ) {
-        status = 'downloaded';
-      } else if (
-        usenetDownload.progress &&
-        usenetDownload.progress > 0 &&
-        usenetDownload.active
-      ) {
-        status = 'downloading';
-      } else if (usenetDownload.downloadState?.toLowerCase().includes('fail')) {
-        status = 'failed';
-      } else if (
-        usenetDownload.downloadState?.toLowerCase().includes('invalid')
-      ) {
-        status = 'invalid';
-      }
-      return {
+    return [
+      {
         id: usenetDownload.id ?? -1,
         hash: usenetDownload.hash ?? undefined,
         name: usenetDownload.name ?? undefined,
         status,
-        addedAt: usenetDownload.createdAt ?? undefined,
+        addedAt: usenetDownload.created_at ?? undefined,
         files: (usenetDownload.files ?? []).map((file) => ({
           id: file.id ?? -1,
-          mimeType: file.mimetype,
-          name: file.shortName ?? file.name ?? '',
+          mimeType: file.mimetype ?? undefined,
+          name: file.short_name ?? file.name ?? '',
           size: file.size ?? 0,
         })),
-      };
-    });
+      },
+    ];
   }
 
   public async listNzbs(id?: string): Promise<DebridDownload[]> {
@@ -522,42 +278,13 @@ export class TorboxDebridService
     let offset = 0;
 
     while (offset < maxItems) {
-      let nzbInfo;
-      try {
-        nzbInfo = await this.torboxApi.usenet.getUsenetList(this.apiVersion, {
-          limit: limit.toString(),
-          offset: offset.toString(),
-        });
-      } catch (error: any) {
-        throw convertTorBoxError(error);
-      }
-
-      if (
-        !nzbInfo?.data?.data ||
-        nzbInfo?.data?.error ||
-        nzbInfo.data.success === false
-      ) {
-        throw new DebridError(
-          `Failed to get usenet list: ${nzbInfo?.data?.error || 'Unknown error'}${nzbInfo?.data?.detail ? '- ' + nzbInfo.data.detail : ''}`,
-          {
-            statusCode: nzbInfo.metadata.status,
-            statusText: nzbInfo.metadata.statusText,
-            code: 'UNKNOWN',
-            headers: nzbInfo.metadata.headers,
-            body: nzbInfo.data,
-            cause: nzbInfo.data,
-            type: 'api_error',
-          }
-        );
-      }
-
-      const items = Array.isArray(nzbInfo.data.data)
-        ? nzbInfo.data.data
-        : [nzbInfo.data.data];
-
+      const items = await this.torboxApi.page(limit, offset);
       for (const usenetDownload of items) {
         let status: DebridDownload['status'] = 'queued';
-        if (usenetDownload.downloadFinished && usenetDownload.downloadPresent) {
+        if (
+          usenetDownload.download_finished &&
+          usenetDownload.download_present
+        ) {
           status = 'downloaded';
         } else if (usenetDownload.progress && usenetDownload.progress > 0) {
           status = 'downloading';
@@ -567,7 +294,7 @@ export class TorboxDebridService
           hash: usenetDownload.hash ?? undefined,
           name: usenetDownload.name ?? undefined,
           status,
-          addedAt: usenetDownload.createdAt ?? undefined,
+          addedAt: usenetDownload.created_at ?? undefined,
         });
       }
 
@@ -642,30 +369,7 @@ export class TorboxDebridService
     fileId?: string,
     clientIp?: string
   ): Promise<string> {
-    const link = await this.torboxApi.usenet.requestDownloadLink(
-      this.apiVersion,
-      {
-        usenetId: downloadId,
-        fileId: fileId,
-        userIp: clientIp,
-        redirect: 'false',
-        token: this.config.token,
-      }
-    );
-
-    if (!link.data?.data) {
-      throw new DebridError('Failed to generate usenet download link', {
-        statusCode: link.metadata.status,
-        statusText: link.metadata.statusText,
-        code: 'UNKNOWN',
-        headers: link.metadata.headers,
-        body: link.data,
-        cause: link.data,
-        type: 'api_error',
-      });
-    }
-
-    return link.data.data;
+    return this.torboxApi.link(downloadId, fileId, clientIp);
   }
   public async resolve(
     playbackInfo: PlaybackInfo,
