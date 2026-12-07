@@ -20,8 +20,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  authorize:
+    name: Check exact Pages publishing identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        name: Match repository ID, canonical slug, ref and allowed event
+        shell: bash
+        run: |
+          # GitHub expression string comparisons are case-insensitive.
+          shopt -u nocasematch
+          publish=false
+          if [[ "$GITHUB_REPOSITORY_ID" == '1486835197' &&
+                "$GITHUB_REPOSITORY" == 'isyuricunha/Venaryo' &&
+                "$GITHUB_REF" == 'refs/heads/Venaryo' &&
+                ( "$GITHUB_EVENT_NAME" == 'push' || "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ) ]]; then
+            publish=true
+          fi
+          printf 'publish=%s\n' "$publish" >> "$GITHUB_OUTPUT"
+
   validate:
     name: Test public demo
+    needs: authorize
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -39,21 +63,15 @@ jobs:
       - name: Exercise the GitHub Pages project path in Chrome
         run: npm --prefix demo test
       - name: Package only the validated public files
-        if: >-
-          github.repository == 'isyuricunha/Venaryo' &&
-          github.ref == 'refs/heads/Venaryo' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: needs.authorize.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: demo/public
 
   deploy:
     name: Deploy public demo to Pages
-    needs: validate
-    if: >-
-      github.repository == 'isyuricunha/Venaryo' &&
-      github.ref == 'refs/heads/Venaryo' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [authorize, validate]
+    if: needs.authorize.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
