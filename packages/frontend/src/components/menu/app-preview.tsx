@@ -1,4 +1,5 @@
 import { ExternalLink } from 'lucide-react';
+import { PROJECT_URL } from '@/lib/venaryo-release';
 import home from '@/assets/app/home.webp';
 import title from '@/assets/app/title.webp';
 
@@ -9,7 +10,7 @@ const SHOTS = [
 
 const LINKS = [
   {
-    href: 'https://github.com/isyuricunha/AIOStreams/blob/Venaryo/README.md',
+    href: `${PROJECT_URL}/blob/Venaryo/README.md`,
     label: 'About Venaryo',
   },
   {

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   compareVersions,
+  DOCS_BASE_URL,
+  DOCS_CHANGELOG_URL,
   fetchReleasePage,
   PROJECT_URL,
   publishedRelease,
@@ -23,6 +25,19 @@ const gh = (tag: string, fields: Record<string, unknown> = {}) => ({
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Venaryo release identity', () => {
+  it('uses canonical browser links and an immutable repository ID for API reads', () => {
+    expect(PROJECT_URL).toBe('https://github.com/isyuricunha/Venaryo');
+    expect(DOCS_BASE_URL).toBe(
+      'https://github.com/isyuricunha/Venaryo/blob/Venaryo/packages/docs/content/docs'
+    );
+    expect(DOCS_CHANGELOG_URL).toBe(
+      'https://github.com/isyuricunha/Venaryo/blob/Venaryo/CHANGELOG.md'
+    );
+    expect(RELEASES_API).toBe(
+      'https://api.github.com/repositories/1486835197/releases'
+    );
+  });
+
   it.each([
     'v2.38.1',
     '2.38.1',

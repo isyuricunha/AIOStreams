@@ -24,12 +24,19 @@ class Proposal(unittest.TestCase):
         tools = self.root / "tools"
         tools.mkdir()
         gh = tools / "gh"
-        gh.write_text('#!/bin/sh\n[ "$1" = api ] || exit 42\nprintf "%s" "$EXISTING_PR"\n')
+        gh.write_text("""#!/bin/sh
+[ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] &&
+  [ "$4" = repositories/1486835197/pulls ] &&
+  [ "$5" = -f ] && [ "$6" = base=Venaryo ] || exit 42
+printf "%s" "$EXISTING_PR"
+""")
         gh.chmod(0o755)
         self.output = self.root / "out"
         self.env = {**os.environ, "PATH": str(tools) + ":" + os.environ["PATH"], "EXISTING_PR": "",
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ALLOW_PROTOCOL": "file",
-                    "GITHUB_OUTPUT": str(self.output), "GITHUB_REPOSITORY": "isyuricunha/AIOStreams", "NEXT_TAG": "v1.2.6"}
+                    "GITHUB_OUTPUT": str(self.output), "GITHUB_REPOSITORY": "isyuricunha/Venaryo",
+                    "GITHUB_REPOSITORY_ID": "1486835197", "GITHUB_REPOSITORY_OWNER": "isyuricunha",
+                    "GITHUB_REF": "refs/heads/Venaryo", "NEXT_TAG": "v1.2.6"}
         self.git("init", "-q", "--bare", str(self.origin))
         self.git("init", "-q", "-b", "Venaryo")
         self.git("remote", "add", "origin", str(self.origin))
@@ -75,6 +82,37 @@ class Proposal(unittest.TestCase):
         self.assertEqual(self.run_writer().returncode, 0)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.git("--git-dir", str(self.origin), "for-each-ref", "--format=%(refname)"), "refs/heads/Venaryo")
+
+    def test_proposal_can_resume_after_the_repository_rename(self):
+        self.env["GITHUB_REPOSITORY"] = "isyuricunha/AIOStreams"
+        result = self.run_writer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("--git-dir", str(self.origin), "rev-parse", PROPOSAL)
+        self.git("switch", "-q", "--detach", self.base)
+        self.candidate()
+        self.env["GITHUB_REPOSITORY"] = "isyuricunha/Venaryo"
+        result = self.run_writer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("--git-dir", str(self.origin), "rev-parse", PROPOSAL), head)
+
+    def test_wrong_repository_owner_or_branch_cannot_propose(self):
+        cases = {
+            "GITHUB_REPOSITORY_ID": "12345",
+            "GITHUB_REPOSITORY_OWNER": "other-account",
+            "GITHUB_REF": "refs/heads/main",
+        }
+        for key, invalid in cases.items():
+            with self.subTest(key=key):
+                before = self.env[key]
+                try:
+                    self.env[key] = invalid
+                    result = self.run_writer()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("authorized Venaryo repository and branch", result.stderr)
+                    self.assertFalse(self.output.exists())
+                    self.assertEqual(self.git("--git-dir", str(self.origin), "for-each-ref", "--format=%(refname)"), "refs/heads/Venaryo")
+                finally:
+                    self.env[key] = before
 
     def test_preexisting_different_branch_fails_closed(self):
         self.git("push", "-q", "origin", "HEAD:" + PROPOSAL)

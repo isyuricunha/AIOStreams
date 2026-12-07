@@ -198,7 +198,7 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
 FROM node:24.18.1-trixie-slim@sha256:ac39e4b5fcb2b1b34b20364fd58b2e898f3bb80731ee6f62a7536f9df3d6aadc AS venaryo-local
 
 LABEL org.opencontainers.image.title="Venaryo" \
-      org.opencontainers.image.source="https://github.com/isyuricunha/AIOStreams" \
+      org.opencontainers.image.source="https://github.com/isyuricunha/Venaryo" \
       org.opencontainers.image.description="Self-hosted media aggregation and playback server." \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
@@ -231,7 +231,7 @@ CMD ["/app/packages/server/dist/server.js"]
 FROM gcr.io/distroless/nodejs24-debian13@sha256:302890bc76ea169db085dfc12110a0a054492d74a8bdf27a62519fbaa1274413 AS production
 
 LABEL org.opencontainers.image.title="Venaryo" \
-      org.opencontainers.image.source="https://github.com/isyuricunha/AIOStreams" \
+      org.opencontainers.image.source="https://github.com/isyuricunha/Venaryo" \
       org.opencontainers.image.description="Self-hosted media aggregation and playback server." \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 

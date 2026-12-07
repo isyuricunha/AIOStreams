@@ -4,9 +4,10 @@ const tagPattern =
 
 export type ReleaseChannel = 'stable' | 'rc' | 'dev';
 
-export const PROJECT_URL = 'https://github.com/isyuricunha/AIOStreams';
+export const PROJECT_URL = 'https://github.com/isyuricunha/Venaryo';
+// GitHub's immutable repository ID avoids depending on a slug redirect for API reads.
 export const RELEASES_API =
-  'https://api.github.com/repos/isyuricunha/AIOStreams/releases';
+  'https://api.github.com/repositories/1486835197/releases';
 export const DOCS_BASE_URL =
   PROJECT_URL + '/blob/Venaryo/packages/docs/content/docs';
 export const DOCS_CHANGELOG_URL = PROJECT_URL + '/blob/Venaryo/CHANGELOG.md';

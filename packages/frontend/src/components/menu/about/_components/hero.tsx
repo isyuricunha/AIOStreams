@@ -1,4 +1,5 @@
 import React from 'react';
+import { PROJECT_URL } from '@/lib/venaryo-release';
 import { PencilIcon, HeartIcon, LogInIcon, LogOutIcon } from 'lucide-react';
 import { Button, IconButton } from '@aiostreams/ui/button';
 
@@ -46,7 +47,7 @@ export function AboutHero({
               <>
                 {' '}
                 <a
-                  href={`https://github.com/isyuricunha/AIOStreams/commit/${commit}`}
+                  href={`${PROJECT_URL}/commit/${commit}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-[--brand] hover:underline"

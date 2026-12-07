@@ -15,6 +15,7 @@ import {
   type AppliedTemplateUpdate,
 } from '@/hooks/templates/loader';
 import { releaseChannel, releaseNotes } from '@/lib/changelog';
+import { PROJECT_URL } from '@/lib/venaryo-release';
 import { useReleases } from '@/components/shared/releases/use-releases';
 
 import { AboutHero } from './_components/hero';
@@ -59,7 +60,7 @@ export function AboutContent() {
     'Your self-hosted media server and web player. Connect catalogs and sources, then choose how their results are filtered and sorted.';
   const version = status?.tag || 'Unknown';
   const channel = releaseChannel(version);
-  const githubUrl = 'https://github.com/isyuricunha/AIOStreams';
+  const githubUrl = PROJECT_URL;
   const discordUrl = 'https://discord.viren070.me';
   const customHtml = status?.settings?.customHtml;
 

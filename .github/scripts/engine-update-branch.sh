@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$GITHUB_REPOSITORY" == isyuricunha/AIOStreams ]]
+if [[ ${GITHUB_REPOSITORY_ID:-} != 1486835197 ||
+      ${GITHUB_REPOSITORY_OWNER:-} != isyuricunha ||
+      ${GITHUB_REF:-} != refs/heads/Venaryo ]]; then
+  echo 'Engine proposal may run only on the authorized Venaryo repository and branch.' >&2
+  exit 1
+fi
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 [[ "$NEXT_TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -22,7 +27,7 @@ verify_commit_identity() {
   fi
 }
 # A dismissed proposal stays dismissed. Never edit a maintainer's branch.
-pr=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f base=Venaryo -f head="isyuricunha:$branch" -f state=all -f per_page=1 --jq '.[0].number // empty')
+pr=$(gh api --method GET "repositories/$GITHUB_REPOSITORY_ID/pulls" -f base=Venaryo -f head="isyuricunha:$branch" -f state=all -f per_page=1 --jq '.[0].number // empty')
 if [[ -n "$pr" ]]; then echo "Already proposed in PR #$pr"; exit 0; fi
 
 base=$(git ls-remote --exit-code origin refs/heads/Venaryo | cut -f1)
