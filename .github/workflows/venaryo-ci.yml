@@ -31,8 +31,6 @@ jobs:
         run: bash .github/scripts/venaryo-check-format.sh
       - name: Check the release gate against synthetic GitHub responses
         run: python3 -B .github/scripts/test-venaryo-release.py
-      - name: Run web lint
-        run: pnpm -F web lint
       - name: Build type declarations and check client types
         run: |
           pnpm -F core build
@@ -40,6 +38,9 @@ jobs:
           pnpm -F ui typecheck
           pnpm -F frontend typecheck
           pnpm -F web typecheck
+      # Lingui resolves imported types using the declarations built above.
+      - name: Run web lint
+        run: pnpm -F web lint
       - name: Audit production dependencies for high or critical advisories
         run: pnpm audit --prod --audit-level high
 
