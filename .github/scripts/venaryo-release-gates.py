@@ -42,7 +42,8 @@ def verify(sha, get=api):
         # Ignore reruns from other event types, commits and branches. Never use an older green run.
         run = max(runs, key=lambda r: (r['run_number'], r['run_attempt']))
         if (run['head_sha'] != sha or run['head_branch'] != BRANCH or run['event'] != 'push'
-                or run['head_repository']['full_name'].lower() != REPOSITORY.lower()):
+                or run['head_repository']['full_name'] != REPOSITORY
+                or run['head_repository']['id'] != REPOSITORY_ID):
             raise ValueError(f'{workflow}: run does not belong to the expected push {sha}')
         if run['status'] != 'completed' or run['conclusion'] != 'success':
             raise EvidenceUnavailable(f'{workflow}: latest push run did not pass for {sha}')
@@ -64,9 +65,9 @@ def candidate(event, get=api):
     path = run['path']
     expected_paths = {f'.github/workflows/{workflow}' for workflow in REQUIRED}
     if (event['action'] != 'completed' or path not in expected_paths
-            or event['repository']['full_name'].lower() != REPOSITORY.lower()
+            or event['repository']['full_name'] != REPOSITORY
             or event['repository']['id'] != REPOSITORY_ID
-            or run['head_repository']['full_name'].lower() != REPOSITORY.lower()
+            or run['head_repository']['full_name'] != REPOSITORY
             or run['head_repository']['id'] != REPOSITORY_ID
             or run['event'] != 'push' or run['head_branch'] != BRANCH
             or run['conclusion'] != 'success' or run['status'] != 'completed'):
@@ -101,21 +102,33 @@ def assert_candidate(event, expected, get=api):
     return expected
 
 
+def run(args, env, get=api):
+    # Make the case-sensitive check before executing either mode or any API
+    # requests. The direct SHA path is also used in manual GHCR recovery.
+    if (env.get('GITHUB_REPOSITORY') != REPOSITORY
+            or env.get('GITHUB_REPOSITORY_ID') != str(REPOSITORY_ID)
+            or env.get('GITHUB_REF') != f'refs/heads/{BRANCH}'):
+        raise ValueError('Untrusted Venaryo repository or branch.')
+    event_name = env.get('GITHUB_EVENT_NAME')
+    if args[0] in {'--from-workflow-run', '--require-workflow-run-sha'}:
+        if event_name != 'workflow_run':
+            raise ValueError('Untrusted release event.')
+        event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
+        if args[0] == '--require-workflow-run-sha':
+            assert_candidate(event, args[1], get)
+        elif sha := candidate(event, get):
+            with Path(env['GITHUB_OUTPUT']).open('a') as output:
+                print(f'sha={sha}', file=output)
+    else:
+        # Reusable GHCR jobs inherit the workflow_run context of their caller.
+        # A manual recovery must start with workflow_dispatch on Venaryo.
+        if event_name not in {'workflow_run', 'workflow_dispatch'}:
+            raise ValueError('Untrusted container distribution event.')
+        verify(args[0], get)
+
+
 if __name__ == '__main__':
-    if (os.environ.get('GITHUB_REPOSITORY', '').lower() != REPOSITORY.lower()
-            or os.environ.get('GITHUB_REPOSITORY_ID') != str(REPOSITORY_ID)):
-        sys.exit(f'This gate is restricted to {REPOSITORY}.')
     try:
-        if sys.argv[1] in {'--from-workflow-run', '--require-workflow-run-sha'}:
-            if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run' or os.environ.get('GITHUB_REF') != f'refs/heads/{BRANCH}':
-                raise ValueError('Untrusted release environment.')
-            event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-            if sys.argv[1] == '--require-workflow-run-sha':
-                assert_candidate(event, sys.argv[2])
-            elif sha := candidate(event):
-                with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
-                    print(f'sha={sha}', file=output)
-        else:
-            verify(sys.argv[1])
+        run(sys.argv[1:], os.environ)
     except (ValueError, IndexError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         sys.exit(f'Release gate blocked: {exc}')

@@ -84,6 +84,45 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no longer eligible'):
             gate.assert_candidate(event, SHA, get)
 
+    def test_exact_context_for_automatic_and_manual_container_distribution(self):
+        env = {
+            'GITHUB_REPOSITORY': gate.REPOSITORY,
+            'GITHUB_REPOSITORY_ID': str(gate.REPOSITORY_ID),
+            'GITHUB_REF': 'refs/heads/Venaryo',
+        }
+        calls = []
+        def get(path):
+            calls.append(path)
+            return self.data[path.split('?')[0]]
+        for event in ('workflow_run', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                context = {**env, 'GITHUB_EVENT_NAME': event}
+                calls.clear()
+                gate.run([SHA], context, get)
+                self.assertEqual(len(calls), 4)
+                for key, wrong in [
+                    ('GITHUB_REF', 'refs/heads/venaryo'),
+                    ('GITHUB_REF', 'refs/heads/VENARYO'),
+                    ('GITHUB_REF', 'refs/heads/main'),
+                    ('GITHUB_REF', 'refs/tags/venaryo-v1.0.0'),
+                    ('GITHUB_REPOSITORY', 'isyuricunha/venaryo'),
+                    ('GITHUB_REPOSITORY_ID', '123'),
+                    ('GITHUB_EVENT_NAME', 'pull_request'),
+                ]:
+                    calls.clear()
+                    with self.subTest(key=key, wrong=wrong), self.assertRaisesRegex(ValueError, 'Untrusted'):
+                        gate.run([SHA], {**context, key: wrong}, get)
+                    self.assertEqual(calls, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / 'event.json'
+            event.write_text(json.dumps(self.event()))
+            context = {**env, 'GITHUB_EVENT_NAME': 'workflow_run', 'GITHUB_EVENT_PATH': str(event)}
+            gate.run(['--require-workflow-run-sha', SHA], context, get)
+            calls.clear()
+            with self.assertRaisesRegex(ValueError, 'Untrusted'):
+                gate.run(['--require-workflow-run-sha', SHA], {**context, 'GITHUB_REF': 'refs/heads/venaryo'}, get)
+            self.assertEqual(calls, [])
+
     def test_first_completion_waits_for_successful_sibling(self):
         sibling = self.data['actions/workflows/venaryo-container-check.yml/runs']
         self.assertEqual(sibling['total_count'], 1)

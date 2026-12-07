@@ -28,7 +28,7 @@ permissions: {}
 
 jobs:
   candidate:
-    if: github.repository == 'isyuricunha/Venaryo' && github.ref == 'refs/heads/Venaryo'
+    if: github.repository_id == '1486835197'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
@@ -36,6 +36,18 @@ jobs:
       sha: ${{ steps.candidate.outputs.sha }}
       version: ${{ steps.candidate.outputs.version }}
     steps:
+      # GitHub expression string comparisons ignore case. Reject the wrong
+      # repository or branch before checking out code or passing a token.
+      - name: Require the exact Venaryo repository and branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test "$GITHUB_REPOSITORY" = isyuricunha/Venaryo ||
+             ! test "$GITHUB_REPOSITORY_ID" = 1486835197 ||
+             ! test "$GITHUB_REF" = refs/heads/Venaryo; then
+            echo 'Container distribution requires the canonical Venaryo branch.' >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -148,6 +160,18 @@ jobs:
       TAG: ${{ inputs.tag }}
       SHA: ${{ needs.candidate.outputs.sha }}
     steps:
+      # GitHub expression string comparisons ignore case. Reject the wrong
+      # repository or branch before checking out code or passing a token.
+      - name: Require the exact Venaryo repository and branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test "$GITHUB_REPOSITORY" = isyuricunha/Venaryo ||
+             ! test "$GITHUB_REPOSITORY_ID" = 1486835197 ||
+             ! test "$GITHUB_REF" = refs/heads/Venaryo; then
+            echo 'Container distribution requires the canonical Venaryo branch.' >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
