@@ -2,6 +2,7 @@ name: Desktop Check
 
 on:
   pull_request:
+    branches: [Venaryo]
     paths: &crates
       - 'packages/desktop/Cargo.*'
       - 'packages/desktop/app/**'
@@ -9,11 +10,14 @@ on:
       - 'packages/desktop/about.*'
       - '.github/workflows/desktop-check.yml'
   push:
-    branches: [main]
+    branches: [Venaryo]
     paths: *crates
   workflow_dispatch:
 
 # A newer push replaces a check still running on the same branch.
+permissions:
+  contents: read
+
 concurrency:
   group: desktop-check-${{ github.ref }}
   cancel-in-progress: true
@@ -24,7 +28,6 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -35,30 +38,33 @@ jobs:
       run:
         working-directory: packages/desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install GTK 4 and WebKitGTK 6
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/desktop
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       # about.toml names the packaged targets, so one runner checks them all. The
       # result changes only with the crates, the config or the template.
       - id: licences
         if: runner.os == 'Linux'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: packages/desktop/third-party-licenses.html
           key: licence-check-${{ env.CARGO_ABOUT_VERSION }}-${{ hashFiles('packages/desktop/Cargo.lock', 'packages/desktop/about.toml', 'packages/desktop/about.hbs') }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         if: runner.os == 'Linux' && steps.licences.outputs.cache-hit != 'true'
         with:
           tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}

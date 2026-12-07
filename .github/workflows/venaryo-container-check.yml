@@ -1,13 +1,11 @@
 name: Venaryo local container checks
 
 on:
+  pull_request:
+    branches: [Venaryo]
   push:
     branches: [Venaryo]
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - .github/scripts/test-venaryo-packaged-media.sh
-      - .github/workflows/venaryo-container-check.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -56,6 +54,7 @@ jobs:
               if command -v ffmpeg >/dev/null; then exit 1; fi
               test ! -e /usr/bin/ffmpeg
               test ! -e /usr/local/bin/ffmpeg
+              /usr/local/bin/aiostreams-engine --help >/dev/null
               /usr/local/bin/ffprobe -version
               /nodejs/bin/node --check /app/packages/server/dist/server.js
             '
@@ -73,6 +72,7 @@ jobs:
               for file in /usr/local/bin/wget /usr/local/bin/impersonate /usr/local/bin/aiostreams-engine; do
                 test -x "$file"
               done
+              /usr/local/bin/aiostreams-engine --help >/dev/null
               /usr/local/bin/node --check /app/packages/server/dist/server.js
               /usr/local/bin/node - <<'CHECK_SQLITE'
                 const load = require("node:module").createRequire("/app/packages/core/package.json");

@@ -4,12 +4,9 @@ name: Smart TV Build
 # packages/smart-tv/package.json.
 on:
   workflow_call:
-    inputs:
-      release:
-        description: The smart-tv-v* release to attach the packages to, if any
-        required: false
-        type: string
-        default: ''
+
+permissions:
+  contents: read
 
 jobs:
   # The page both packages hold, built once.
@@ -19,19 +16,13 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - id: version
-        env:
-          RELEASE: ${{ inputs.release }}
-        run: |
-          version=$(jq -r .version packages/smart-tv/package.json)
-          if [ -n "$RELEASE" ] && [ "$RELEASE" != "smart-tv-v$version" ]; then
-            echo "::error::$RELEASE does not match packages/smart-tv/package.json ($version)"
-            exit 1
-          fi
-          echo "version=$version" >>"$GITHUB_OUTPUT"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+        run: echo "version=$(jq -r .version packages/smart-tv/package.json)" >>"$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
@@ -41,7 +32,7 @@ jobs:
           APTABASE_APP_KEY: ${{ vars.APTABASE_APP_KEY }}
           APTABASE_HOST: ${{ vars.APTABASE_HOST }}
           APP_VERSION: ${{ steps.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: smart-tv-web
           path: packages/web/dist-standalone
@@ -54,14 +45,16 @@ jobs:
     env:
       IPK: aiostreams-webos-${{ needs.web.outputs.version }}.ipk
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @aiostreams/smart-tv
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: smart-tv-web
           path: packages/web/dist-standalone
@@ -69,16 +62,11 @@ jobs:
         run: |
           node scripts/build.mjs webos
           mv out/*.ipk "out/$IPK"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ env.IPK }}
           path: packages/smart-tv/out/${{ env.IPK }}
           compression-level: 0
-      - if: inputs.release != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
-        run: gh release upload "$RELEASE" "packages/smart-tv/out/$IPK" --clobber
 
   tizen:
     needs: web
@@ -87,14 +75,16 @@ jobs:
     env:
       WGT: aiostreams-tizen-${{ needs.web.outputs.version }}.wgt
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @aiostreams/smart-tv
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: smart-tv-web
           path: packages/web/dist-standalone
@@ -102,73 +92,8 @@ jobs:
         run: |
           node scripts/build.mjs tizen
           mv out/AIOStreams.wgt "out/$WGT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ env.WGT }}
           path: packages/smart-tv/out/${{ env.WGT }}
           compression-level: 0
-      - if: inputs.release != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
-        run: gh release upload "$RELEASE" "packages/smart-tv/out/$WGT" --clobber
-
-  # A release also refreshes the rolling `smart-tv` release, the newest packages under
-  # names that stay the same, and the Homebrew Channel repository on `smart-tv-feed`.
-  feed:
-    needs: [web, webos, tizen]
-    if: inputs.release != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RELEASE: ${{ inputs.release }}
-      VERSION: ${{ needs.web.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            packages/smart-tv/feed-release.md
-            packages/smart-tv/webos/appinfo.json
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: aiostreams-*
-          merge-multiple: true
-          path: feed
-      - run: |
-          repo="https://github.com/${{ github.repository }}"
-          raw="https://raw.githubusercontent.com/${{ github.repository }}"
-          cp "feed/aiostreams-webos-$VERSION.ipk" feed/aiostreams-webos.ipk
-          cp "feed/aiostreams-tizen-$VERSION.wgt" feed/aiostreams-tizen.wgt
-          # The repository points at this release's own copy, which never changes under its hash.
-          jq -n \
-            --slurpfile app packages/smart-tv/webos/appinfo.json \
-            --arg version "$VERSION" \
-            --arg ipk "$repo/releases/download/$RELEASE/aiostreams-webos-$VERSION.ipk" \
-            --arg sha256 "$(sha256sum feed/aiostreams-webos.ipk | cut -d' ' -f1)" \
-            --arg icon "$raw/main/packages/smart-tv/webos/largeIcon.png" \
-            --arg source "$repo" \
-            '$app[0] as $a | {packages: [{
-              id: $a.id, title: $a.title, iconUri: $icon,
-              shortDescription: "The AIOStreams app for LG TVs.",
-              manifest: {
-                id: $a.id, version: $version, type: $a.type, title: $a.title, iconUri: $icon,
-                sourceUrl: $source, rootRequired: false, ipkUrl: $ipk, ipkHash: {sha256: $sha256}
-              }
-            }]}' >feed/apps.json
-          # The channel fetches it across origins, which release downloads refuse.
-          mkdir branch && cp feed/apps.json branch/
-          git -C branch init -q
-          git -C branch add apps.json
-          git -C branch -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "webOS repository for $RELEASE"
-          git -C branch push -qf "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}" HEAD:refs/heads/smart-tv-feed
-          sed -e "s|@BASE@|$repo/releases/download/smart-tv|g" \
-            -e "s|@REPOSITORY@|$raw/smart-tv-feed/apps.json|g" \
-            packages/smart-tv/feed-release.md >notes.md
-          if gh release view smart-tv >/dev/null 2>&1; then
-            gh release edit smart-tv --title "TV apps" --notes-file notes.md
-          else
-            gh release create smart-tv --latest=false --title "TV apps" --notes-file notes.md
-          fi
-          gh release upload smart-tv feed/aiostreams-webos.ipk feed/aiostreams-tizen.wgt --clobber

@@ -4,15 +4,19 @@ name: Android Check
 # the run as artifacts.
 on:
   pull_request:
+    branches: [Venaryo]
     paths: &android
       - 'packages/android/**'
       - '!packages/android/**/*.md'
       - '!packages/android/web-app.lock'
       - '.github/workflows/android-*.yml'
   push:
-    branches: [main]
+    branches: [Venaryo]
     paths: *android
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: android-check-${{ github.ref }}
@@ -20,30 +24,32 @@ concurrency:
 
 jobs:
   build:
-    if: "${{ !startsWith(github.head_ref, 'release-please--') && !startsWith(github.event.head_commit.message, 'chore(android): release ') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter "@aiostreams/web..."
       - run: pnpm -F @aiostreams/web build:standalone
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-ndk,cargo-about@0.9.2
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/android/natives/rust
       - name: Install the SDK platform, NDK and CMake
@@ -56,7 +62,7 @@ jobs:
       - working-directory: packages/android
         run: ./gradlew :app:assembleDebug
       - if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: aiostreams-android-debug
           path: packages/android/app/build/outputs/apk/debug/*.apk

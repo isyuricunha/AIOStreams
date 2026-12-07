@@ -4,14 +4,18 @@ name: Smart TV Check
 # packages on the run as artifacts.
 on:
   pull_request:
+    branches: [Venaryo]
     paths: &tv
       - 'packages/smart-tv/**'
       - '!packages/smart-tv/**/*.md'
       - '.github/workflows/smart-tv-*.yml'
   push:
-    branches: [main]
+    branches: [Venaryo]
     paths: *tv
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: smart-tv-check-${{ github.ref }}
@@ -19,5 +23,4 @@ concurrency:
 
 jobs:
   build:
-    if: "${{ !startsWith(github.head_ref, 'release-please--') && !startsWith(github.event.head_commit.message, 'chore(smart-tv): release ') }}"
     uses: ./.github/workflows/smart-tv-build.yml

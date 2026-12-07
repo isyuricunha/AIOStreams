@@ -4,6 +4,7 @@ name: Web App Translations
 # the template Weblate starts languages from are behind the code.
 on:
   pull_request:
+    branches: [Venaryo]
     paths: &web
       - 'packages/web/src/**'
       - 'packages/web/lingui.config.ts'
@@ -11,9 +12,12 @@ on:
       - 'packages/web/package.json'
       - '.github/workflows/web-translations.yml'
   push:
-    branches: [main]
+    branches: [Venaryo]
     paths: *web
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: web-translations-${{ github.ref }}
@@ -21,12 +25,13 @@ concurrency:
 
 jobs:
   check:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 

@@ -1,17 +1,48 @@
 name: Venaryo CI
 
 on:
+  pull_request:
+    branches: [Venaryo]
   push:
     branches: [Venaryo]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: venaryo-ci-${{ github.ref }}
+  group: venaryo-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/venaryo-node
+      - name: Check formatting of changed JS and TypeScript
+        env:
+          FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/scripts/venaryo-check-format.sh
+      - name: Check the release gate against synthetic GitHub responses
+        run: python3 -B .github/scripts/test-venaryo-release.py
+      - name: Run web lint
+        run: pnpm -F web lint
+      - name: Build type declarations and check client types
+        run: |
+          pnpm -F core build
+          pnpm -F server build
+          pnpm -F ui typecheck
+          pnpm -F frontend typecheck
+          pnpm -F web typecheck
+      - name: Audit production dependencies for high or critical advisories
+        run: pnpm audit --prod --audit-level high
+
   validate:
     name: ${{ matrix.check_name }}
     runs-on: ${{ matrix.runner }}
@@ -19,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             check_name: validate
             node_arch: x64
             deb_arch: amd64
@@ -27,22 +58,17 @@ jobs:
             check_name: validate (linux-arm64)
             node_arch: arm64
             deb_arch: arm64
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 24
-      - name: Enable the repository's pinned pnpm
-        run: corepack enable
       - name: Verify native architecture and install media test tools
         env:
           EXPECTED_NODE_ARCH: ${{ matrix.node_arch }}
           EXPECTED_DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
-          test "$(node -p 'process.platform + "/" + process.arch')" = "linux/$EXPECTED_NODE_ARCH"
+          test "$(node -p 'process.platform + \"/\" + process.arch')" = "linux/$EXPECTED_NODE_ARCH"
           test "$(dpkg --print-architecture)" = "$EXPECTED_DEB_ARCH"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
@@ -50,13 +76,18 @@ jobs:
           test -x /usr/bin/ffprobe
           /usr/bin/ffmpeg -version
           /usr/bin/ffprobe -version
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Test the core package
+      - uses: ./.github/actions/venaryo-node
+      - name: Core, stream health, planning, probes and native media worker tests
         run: pnpm -F core test
-      - name: Test the Venaryo web playback fallback
+      - name: Browser playback and terminal failover tests
         run: pnpm -F web test:venaryo
       - name: Build the application
         run: pnpm run build
-      - name: Test the server package
+      - name: Server route and integration tests
         run: pnpm -F server test
+      - name: Run frontend tests
+        run: pnpm -F frontend test
+      - name: Decode generated media with native FFmpeg
+        run: sh .github/scripts/test-venaryo-packaged-media.sh
+      - name: Verify the build did not rewrite lockfiles
+        run: git diff --exit-code -- pnpm-lock.yaml pnpm-workspace.yaml packages/android/natives/rust/Cargo.lock packages/desktop/Cargo.lock
