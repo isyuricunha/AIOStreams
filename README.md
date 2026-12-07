@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="https://isyuricunha.github.io/Venaryo/"><strong>Try the demo</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#playback">Playback</a> ·
   <a href="#configuration-and-operations">Operations</a> ·
