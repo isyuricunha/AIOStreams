@@ -694,6 +694,30 @@ describe('private automatic mediated remux in the existing Prepare action', () =
 });
 
 describe('authenticated original-byte relay', () => {
+  it('permits either named result only when preferred relay is requested', async () => {
+    const relay = await harness({ direct: true });
+    const direct = await relay.prepare({
+      ...play,
+      VenaryoDirectRelay: 'prefer',
+    });
+    expect(direct.status).toBe(200);
+    expect(await direct.json()).toMatchObject({
+      VenaryoDirectUrl: expect.stringMatching(/source\.mp4$/),
+    });
+    const hls = await harness();
+    expect(
+      (await hls.prepare({ ...play, VenaryoDirectRelay: true })).status
+    ).toBe(404);
+    const converted = await hls.prepare({
+      ...play,
+      VenaryoDirectRelay: 'prefer',
+    });
+    expect(converted.status).toBe(200);
+    expect(await converted.json()).toMatchObject({
+      TranscodingUrl: expect.stringMatching(/index\.m3u8$/),
+    });
+  });
+
   it('requires a named relay grant, serves exact bytes and denies HLS assets and foreign authorization', async () => {
     const h = await harness({ direct: true });
     expect((await h.prepare()).status).toBe(404);

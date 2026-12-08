@@ -32,7 +32,7 @@ interface PreparationOptions {
 export interface VenaryoHlsRequest extends PreparationOptions {
   /** VenaryoWebHls from authenticated System/Info, not the public server info. */
   readonly capability?: unknown;
-  readonly directRelay?: true;
+  readonly directRelay?: true | 'prefer';
   readonly source: ChosenSource;
   readonly audioStreamIndex?: number;
   /** Let the existing player handle fallback; no new source is chosen here. */
@@ -176,8 +176,8 @@ function exactSessionPath(
   body: unknown,
   itemId: string,
   sourceId: string,
-  directRelay?: true
-): string | undefined {
+  directRelay?: true | 'prefer'
+): { path: string; proxy: boolean } | undefined {
   if (
     !body ||
     typeof body !== 'object' ||
@@ -193,12 +193,14 @@ function exactSessionPath(
       'VenaryoDirectUrl' in body &&
       body.VenaryoDirectUrl === session + '/source.mp4'
     )
-      return session;
-  } else if (
+      return { path: session, proxy: true };
+  }
+  if (
+    directRelay !== true &&
     'TranscodingUrl' in body &&
     body.TranscodingUrl === session + '/index.m3u8'
   )
-    return session;
+    return { path: session, proxy: false };
 }
 
 /** Prepare cookie-only HLS for exactly one source, or leave legacy playback untouched. */
@@ -426,7 +428,7 @@ async function prepareVenaryoHls(
         sourceId: string;
         audioStreamIndex?: number;
         capability?: unknown;
-        directRelay?: true;
+        directRelay?: true | 'prefer';
       }
     | undefined,
   transport: BrowserTransport,
@@ -454,6 +456,8 @@ async function prepareVenaryoHls(
   const base = firstPartyBase(client.base, options.pageUrl);
   if (!base) return undefined;
 
+  let directRelay = named?.directRelay;
+  let requestProfile = deviceProfile;
   const request = authenticatedRequests(transport, client.authorization);
   const lifetime = new AbortController();
   const abort = () => lifetime.abort();
@@ -473,19 +477,24 @@ async function prepareVenaryoHls(
       `${base}/System/Info`,
       DISCOVERY_TIMEOUT_MS,
       async (response) => {
-        if (response.status !== 200) return false;
-        const body: unknown = await response.json();
-        return (
-          !!body &&
-          typeof body === 'object' &&
-          (body as Record<string, unknown>)[capability] === true
-        );
+        if (response.status !== 200) return undefined;
+        const body = object(await response.json());
+        return body?.[capability] === true ? body : undefined;
       },
       lifetime.signal
     );
     if (!supported) {
       forgetLifetime();
       return undefined;
+    }
+    if (directRelay && supported.VenaryoDirectRelay !== true) {
+      if (directRelay === true) {
+        forgetLifetime();
+        return undefined;
+      }
+      // An older server can still convert using its existing named protocol.
+      directRelay = undefined;
+      requestProfile = { ...deviceProfile, DirectPlayProfiles: [] };
     }
   }
   const body = await request<unknown>(
@@ -497,12 +506,12 @@ async function prepareVenaryoHls(
     {
       IsPlayback: true,
       VenaryoWebHls: true,
-      DeviceProfile: deviceProfile,
+      DeviceProfile: requestProfile,
       SubtitleStreamIndex: -1,
       ...(named
         ? {
             MediaSourceId: named.sourceId,
-            ...(named.directRelay && { VenaryoDirectRelay: true }),
+            ...(directRelay && { VenaryoDirectRelay: directRelay }),
             ...(named.audioStreamIndex !== undefined && {
               AudioStreamIndex: named.audioStreamIndex,
             }),
@@ -517,17 +526,17 @@ async function prepareVenaryoHls(
   const sourceId = named ? named.sourceId : receivedId;
   const session =
     typeof sourceId === 'string' && ID.test(sourceId) && sourceId !== itemId
-      ? exactSessionPath(body, itemId, sourceId, named?.directRelay)
+      ? exactSessionPath(body, itemId, sourceId, directRelay)
       : undefined;
   if (
     !session ||
     typeof sourceId !== 'string' ||
-    (base + session).includes(client.token)
+    (base + session.path).includes(client.token)
   ) {
     forgetLifetime();
     return undefined;
   }
-  const sessionUrl = base + session;
+  const sessionUrl = base + session.path;
   let nextRenewal: ReturnType<typeof setTimeout> | undefined;
   let closing: Promise<void> | undefined;
   function close(): Promise<void> {
@@ -570,8 +579,8 @@ async function prepareVenaryoHls(
   schedule();
   const runtimeTicks = object(body)?.VenaryoRuntimeTicks;
   return {
-    url: sessionUrl + (named?.directRelay ? '/source.mp4' : '/index.m3u8'),
-    ...(named?.directRelay && { delivery: 'proxy' as const }),
+    url: sessionUrl + (session.proxy ? '/source.mp4' : '/index.m3u8'),
+    ...(session.proxy && { delivery: 'proxy' as const }),
     ...(named && index(runtimeTicks) && runtimeTicks > 0 && { runtimeTicks }),
     sourceId,
     close,

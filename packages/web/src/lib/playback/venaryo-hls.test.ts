@@ -594,3 +594,47 @@ test('direct relay accepts only the exact same-origin scoped MP4 asset', async (
     );
   }
 });
+
+test('preferred relay accepts one exact HLS preparation without repeating the request', async () => {
+  const io = harness();
+  const handle = await openVenaryoHls(
+    { ...initial, directRelay: 'prefer' },
+    io
+  );
+  assert.equal(handle?.url, manifest);
+  assert.equal(handle?.delivery, undefined);
+  assert.equal((await io.calls[0].json()).VenaryoDirectRelay, 'prefer');
+  assert.equal(io.calls.length, 1);
+  await handle?.close();
+});
+
+test('older servers use the legacy conversion request without probing twice', async () => {
+  const { capability: _capability, ...options } = initial;
+  const io = harness((request) =>
+    request.method === 'GET'
+      ? Response.json({ VenaryoWebHls: true })
+      : request.method === 'POST'
+        ? reply()
+        : new Response(null, { status: 204 })
+  );
+  const handle = await openVenaryoHls(
+    {
+      ...options,
+      directRelay: 'prefer',
+      deviceProfile: {
+        DirectPlayProfiles: [{ Container: 'mp4' }],
+        TranscodingProfiles: [{ Container: 'ts' }],
+      },
+    },
+    io
+  );
+  assert.equal(handle?.url, manifest);
+  assert.equal(io.calls.length, 2);
+  const body = await io.calls[1].json();
+  assert.equal(body.VenaryoDirectRelay, undefined);
+  assert.deepEqual(body.DeviceProfile.DirectPlayProfiles, []);
+  assert.deepEqual(body.DeviceProfile.TranscodingProfiles, [
+    { Container: 'ts' },
+  ]);
+  await handle?.close();
+});

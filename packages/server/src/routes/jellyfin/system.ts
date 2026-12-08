@@ -132,7 +132,10 @@ router.get(
       HasUpdateAvailable: false,
       EncoderLocation: 'System',
       PackageName: 'aiostreams',
-      ...(advertisesVenaryoPlayback(req) && { VenaryoWebHls: true }),
+      ...(advertisesVenaryoPlayback(req) && {
+        VenaryoWebHls: true,
+        VenaryoDirectRelay: true,
+      }),
       ...(advertisesVenaryoAutomaticMediated(req) && {
         VenaryoAutomaticMediated: true,
       }),

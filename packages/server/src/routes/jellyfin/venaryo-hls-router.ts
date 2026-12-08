@@ -24,7 +24,7 @@ export interface VenaryoNamedPlayRequest {
   readonly target: Target;
   readonly deviceProfile: object;
   readonly audioStreamIndex?: number;
-  readonly directRelay?: true;
+  readonly directRelay?: true | 'prefer';
 }
 
 export interface VenaryoAutomaticPlayRequest {
@@ -202,7 +202,8 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
     !ID.test(body.MediaSourceId) ||
     body.MediaSourceId === itemId ||
     (Object.hasOwn(body, 'VenaryoDirectRelay') &&
-      body.VenaryoDirectRelay !== true) ||
+      body.VenaryoDirectRelay !== true &&
+      body.VenaryoDirectRelay !== 'prefer') ||
     (body.AudioStreamIndex !== undefined &&
       (!Number.isSafeInteger(body.AudioStreamIndex) ||
         body.AudioStreamIndex < 0))
@@ -214,7 +215,9 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
       target: { itemId, sourceId: body.MediaSourceId },
       deviceProfile: body.DeviceProfile,
       audioStreamIndex: body.AudioStreamIndex,
-      ...(body.VenaryoDirectRelay === true && { directRelay: true as const }),
+      ...(body.VenaryoDirectRelay && {
+        directRelay: body.VenaryoDirectRelay as true | 'prefer',
+      }),
     },
   };
 }
@@ -426,7 +429,7 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         !prepared ||
         (prepared.container === 'mp4'
           ? play.kind !== 'named' ||
-            play.request.directRelay !== true ||
+            !play.request.directRelay ||
             !prepared.direct ||
             prepared.start !== undefined ||
             !Number.isSafeInteger(prepared.direct.size) ||

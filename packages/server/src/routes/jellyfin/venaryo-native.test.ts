@@ -62,6 +62,7 @@ const harness = vi.hoisted(() => ({
   prepareRanked: vi.fn(),
   sourceUrl: vi.fn(),
   baselinePlan: vi.fn(),
+  directPlan: vi.fn(),
   audioEligibility: vi.fn(),
   audioPlan: vi.fn(),
   videoEligibility: vi.fn(),
@@ -103,7 +104,7 @@ vi.mock('./venaryo-native-policy.js', () => ({
   VENARYO_PUBLIC_CREDENTIAL_SCOPE: 'public-direct',
   publicVenaryoSource: harness.sourceUrl,
   venaryoInitialPlan: harness.baselinePlan,
-  venaryoDirectRelayPlan: () => 'mp4',
+  venaryoDirectRelayPlan: harness.directPlan,
   venaryoAutomaticRemuxClient: () => true,
   venaryoAudioOnlyRequest: harness.audioEligibility,
   venaryoAudioOnlyPlan: harness.audioPlan,
@@ -162,6 +163,7 @@ afterEach(async () => {
   harness.prepareRanked.mockReset();
   harness.sourceUrl.mockReset();
   harness.baselinePlan.mockReset();
+  harness.directPlan.mockReset();
   harness.audioEligibility.mockReset();
   harness.audioPlan.mockReset();
   harness.videoEligibility.mockReset();
@@ -313,6 +315,7 @@ const snd = {
 function configureNativeFixture(modes: string[]) {
   const lease = {
     observe: vi.fn(async () => ({ format: 'matroska' })),
+    relay: vi.fn(() => ({ size: 100, open: vi.fn() })),
     softwareCandidate: vi.fn(async () => ({ plan: snd })),
     start: vi.fn<
       (...args: unknown[]) => { ready: Promise<void>; done: Promise<void> }
@@ -351,6 +354,7 @@ function configureNativeFixture(modes: string[]) {
         target: typeof target;
         deviceProfile: {};
         audioStreamIndex: number;
+        directRelay?: true | 'prefer';
       },
       signal: AbortSignal
     ) => Promise<
@@ -359,17 +363,51 @@ function configureNativeFixture(modes: string[]) {
   };
   const prepare = (
     signal: AbortSignal = new AbortController().signal,
-    authorized = true
+    authorized = true,
+    directRelay?: true | 'prefer'
   ) =>
     prepareExactSource(
       { snapshot: authorized ? { userId: 'fixture-profile' } : undefined },
-      { target, deviceProfile: {}, audioStreamIndex: 1 },
+      {
+        target,
+        deviceProfile: {},
+        audioStreamIndex: 1,
+        ...(directRelay && { directRelay }),
+      },
       signal
     );
   return { prepare, lease };
 }
 
 describe('named Venaryo prepare diagnostics', () => {
+  it('chooses relay or conversion from one exact observation, retaining relay-only refusal', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    harness.directPlan.mockReturnValueOnce('mp4');
+    expect(await prepare(undefined, true, 'prefer')).toMatchObject({
+      container: 'mp4',
+      direct: { size: 100 },
+    });
+    expect(lease.observe).toHaveBeenCalledOnce();
+    expect(lease.relay).toHaveBeenCalledOnce();
+    expect(harness.baselinePlan).not.toHaveBeenCalled();
+    lease.observe.mockClear();
+    harness.resolve.mockClear();
+    harness.baselinePlan.mockReturnValue({ ...snd, mode: 'remux' });
+    expect(await prepare(undefined, true, 'prefer')).toMatchObject({
+      container: 'mpegts',
+    });
+    expect(harness.resolve).toHaveBeenCalledOnce();
+    expect(lease.observe).toHaveBeenCalledOnce();
+    expect(harness.baselinePlan).toHaveBeenCalledWith(
+      expect.anything(),
+      { DirectPlayProfiles: [] },
+      1
+    );
+    harness.baselinePlan.mockClear();
+    expect(await prepare(undefined, true, true)).toBeUndefined();
+    expect(harness.baselinePlan).not.toHaveBeenCalled();
+  });
+
   it('is silent without an authorized snapshot and does not resolve the target', async () => {
     const { prepare, lease } = configureNativeFixture([]);
     expect(await prepare(undefined, false)).toBeUndefined();

@@ -132,7 +132,7 @@ async def verify(clip, tls, pin):
             }]})
         if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["relay"]:
             relay_prepares.append(body)
-            assert body.get("VenaryoDirectRelay") is True
+            assert body.get("VenaryoDirectRelay") in (True, "prefer")
             assert body.get("DeviceProfile", {}).get("DirectPlayProfiles", [])[0]["Container"] == "mp4"
             return web.json_response({"PlaySessionId": GRANT, "VenaryoDirectUrl": RELAY + "/source.mp4", "VenaryoRuntimeTicks": 40_000_000})
         if path == RELAY + "/source.mp4":
@@ -156,7 +156,7 @@ async def verify(clip, tls, pin):
             raise web.HTTPNotFound()
         if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["header"]:
             assert 'Token="fixture"' in req.headers.get("Authorization", "")
-            assert body.get("DeviceProfile", {}).get("DirectPlayProfiles") == []
+            assert body.get("VenaryoDirectRelay") == "prefer" or body.get("DeviceProfile", {}).get("DirectPlayProfiles") == []
             header_prepares.append(body)
             return web.json_response({"PlaySessionId": GRANT, "TranscodingUrl": HEADER_HLS + "/index.m3u8", "VenaryoRuntimeTicks": 40_000_000})
         if path == HEADER_HLS + "/index.m3u8":
@@ -186,7 +186,7 @@ async def verify(clip, tls, pin):
         if path == HLS + "/index.m3u8":
             raise web.HTTPServiceUnavailable()
         if path == "/System/Info":
-            return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True})
+            return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
         if path == "/Users/Me":
             return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": {}, "Policy": {}})
         if path.endswith("/Items") and req.query.get("Ids"):

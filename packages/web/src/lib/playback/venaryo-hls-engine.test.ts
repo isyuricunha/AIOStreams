@@ -389,3 +389,65 @@ test('a running proxy lease failure invokes native position-aware recovery', asy
   assert.equal(h.released, 1);
   assert.equal(h.closed, 1);
 });
+
+test('preserves original terminal network failure when optional fallback is unavailable', async () => {
+  const h = harness();
+  h.engine.load(file);
+  const failure = {
+    type: 'failed',
+    error: 'network',
+    diagnostic: { reason: 'native-network' },
+  } as const;
+  h.send(failure);
+  h.lease.resolve(undefined);
+  await tick();
+  assert.deepEqual(h.events, [failure]);
+  assert.equal(h.preparations, 1);
+});
+
+test('relay retirement precedes conversion and preserves current pause and seek intent', async () => {
+  const loads: EngineFile[] = [];
+  const requests: EngineFile[] = [];
+  const retired = Promise.withResolvers<void>();
+  let send: (event: EngineEvent) => void = () => {};
+  const inner: EngineFactory = (emit) => {
+    send = emit;
+    return {
+      load: (f) => loads.push(f),
+      close() {},
+      setPaused() {},
+      seek() {},
+      setVolume() {},
+      setAudio() {},
+      setSubtitle() {},
+      setSubtitles() {},
+    };
+  };
+  const engine = venaryoHlsFallback(
+    inner,
+    async (selected, _signal, _lost, skipRelay) => {
+      requests.push(selected);
+      return skipRelay
+        ? { url: 'https://video.example.test/index.m3u8', async close() {} }
+        : {
+            url: 'https://video.example.test/source.mp4',
+            delivery: 'proxy',
+            close: () => retired.promise,
+          };
+    }
+  )(() => {}, {});
+  engine.load(file);
+  send(unsupported);
+  await tick();
+  engine.setPaused(true);
+  engine.seek(8_000);
+  send(unsupported);
+  await tick();
+  assert.equal(requests.length, 1);
+  retired.resolve();
+  await tick();
+  assert.equal(requests.length, 2);
+  assert.equal(loads[2].paused, true);
+  assert.equal(loads[2].startMs, 8_000);
+  engine.close();
+});

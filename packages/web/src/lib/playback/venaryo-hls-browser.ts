@@ -72,48 +72,35 @@ export function venaryoBrowserPlayback(
       }
       const itemId = file.item.Id;
       if (!itemId) return undefined;
-      // Prefer original bytes over container/codec conversion, independent
-      // of HLS support. Only advertise an actual browser MP4 codec check.
-      if (!skipRelay && el.canPlayType(H264_AAC) && !signal.aborted) {
-        const relay = await openVenaryoHls({
-          client,
-          pageUrl: window.location.href,
-          enabled: true,
-          itemId,
-          source: file.source,
-          directRelay: true,
-          deviceProfile: {
-            DirectPlayProfiles: [
-              {
-                Type: 'Video',
-                Container: 'mp4',
-                VideoCodec: 'h264',
-                AudioCodec: 'aac',
-              },
-            ],
-          },
-          signal,
-          onLeaseFailure,
-        });
-        if (relay) return relay;
-      }
-      // Preserve the legacy native-first lane for exact/named playback.
-      if (
-        ((file.source.VenaryoRequiresMediation ||
-          !(el.canPlayType(NATIVE_HLS) && el.canPlayType(H264_AAC))) &&
-          !(await canLoadGrowingVod())) ||
-        signal.aborted
-      )
-        return undefined;
+      // A single exact preparation chooses the least expensive supported lane.
+      const canRelay = !skipRelay && !!el.canPlayType(H264_AAC);
+      const canConvert =
+        (!file.source.VenaryoRequiresMediation &&
+          !!el.canPlayType(NATIVE_HLS) &&
+          !!el.canPlayType(H264_AAC)) ||
+        (await canLoadGrowingVod());
+      if ((!canRelay && !canConvert) || signal.aborted) return undefined;
+      const directRelay = canRelay ? (canConvert ? 'prefer' : true) : undefined;
       return openVenaryoHls({
         client,
         pageUrl: window.location.href,
         enabled: true,
         itemId,
         source: file.source,
-        // For this exact source and this HTML engine only, native playback
-        // actually failed. Don't reuse the earlier broad WebGPU direct profile.
-        deviceProfile: { ...deviceProfile(), DirectPlayProfiles: [] },
+        ...(directRelay && { directRelay }),
+        deviceProfile: {
+          ...(canConvert && deviceProfile()),
+          DirectPlayProfiles: canRelay
+            ? [
+                {
+                  Type: 'Video',
+                  Container: 'mp4',
+                  VideoCodec: 'h264',
+                  AudioCodec: 'aac',
+                },
+              ]
+            : [],
+        },
         signal,
         onLeaseFailure,
       });

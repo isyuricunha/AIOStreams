@@ -211,30 +211,38 @@ export function initializeVenaryoPlayback(): void {
         if (request.directRelay) {
           // Public source only. Existing protected private delivery is separate.
           if (
-            sourceScope(url) !== VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
-            !lease.relay ||
-            !venaryoDirectRelayPlan(
+            sourceScope(url) === VENARYO_PUBLIC_CREDENTIAL_SCOPE &&
+            lease.relay &&
+            venaryoDirectRelayPlan(
               observed,
               request.deviceProfile,
               request.audioStreamIndex
             )
-          )
+          ) {
+            playbackLogs.attempt(
+              'proxy',
+              'device-compatible-relay',
+              verifiedSource
+            )('selected');
+            return {
+              target: request.target,
+              container: 'mp4',
+              runtimeTicks,
+              direct: lease.relay(),
+            };
+          }
+          if (request.directRelay === true)
             return unavailable('mediated-no-plan');
-          playbackLogs.attempt(
-            'proxy',
-            'device-compatible-relay',
-            verifiedSource
-          )('selected');
-          return {
-            target: request.target,
-            container: 'mp4',
-            runtimeTicks,
-            direct: lease.relay(),
-          };
         }
+        // The browser has already rejected native delivery of this exact source.
+        // Only remove the advertised relay capability; retain every other limit.
+        const conversionProfile =
+          request.directRelay === 'prefer'
+            ? { ...request.deviceProfile, DirectPlayProfiles: [] }
+            : request.deviceProfile;
         const remux = venaryoInitialPlan(
           observed,
-          request.deviceProfile,
+          conversionProfile,
           request.audioStreamIndex
         );
         if (remux)
@@ -258,13 +266,13 @@ export function initializeVenaryoPlayback(): void {
             mode === 'audio-only'
               ? venaryoAudioOnlyRequest(
                   observed,
-                  request.deviceProfile,
+                  conversionProfile,
                   request.audioStreamIndex
                 )
               : venaryoVideoEncodeRequest(
                   mode,
                   observed,
-                  request.deviceProfile,
+                  conversionProfile,
                   request.audioStreamIndex
                 );
           if (!eligible) continue;

@@ -19,6 +19,7 @@ interface Attempt {
   started: boolean;
   abort: AbortController;
   unsupported?: Unsupported;
+  originalFailure?: Extract<EngineEvent, { type: 'failed' }>;
   remux?: VenaryoHlsPlayback;
 }
 
@@ -55,6 +56,8 @@ export function venaryoHlsFallback(
             type: 'failed',
             error: attempt.unsupported.reason,
           });
+      } else if (attempt.originalFailure) {
+        emit(attempt.originalFailure);
       } else if (attempt.unsupported) {
         if (attempt.file.source.VenaryoRequiresMediation)
           emit({
@@ -86,7 +89,7 @@ export function venaryoHlsFallback(
             if (attemptSignal.aborted) return;
             if (attempt.phase === 'proxy') {
               if (!attempt.started) {
-                retryConverted(attempt);
+                void retryConverted(attempt);
                 return;
               }
               // The controller already tracks the current playhead. Do not
@@ -117,7 +120,7 @@ export function venaryoHlsFallback(
           emit({ type: 'failed', error: unsupported.reason });
         } else {
           attempt.phase = 'original';
-          emit(unsupported);
+          emit(attempt.originalFailure ?? unsupported);
         }
         return;
       }
@@ -141,7 +144,7 @@ export function venaryoHlsFallback(
       });
     }
 
-    function retryConverted(attempt: Attempt, positionMs?: number) {
+    async function retryConverted(attempt: Attempt, positionMs?: number) {
       if (
         current !== attempt ||
         attempt.phase !== 'proxy' ||
@@ -151,8 +154,8 @@ export function venaryoHlsFallback(
       // Release the exact previous grant and ignore events from the retired
       // renderer before requesting a new, conversion-only preparation.
       attempt.phase = 'opening';
+      const retired = attempt.remux;
       attempt.abort.abort();
-      void attempt.remux?.close();
       attempt.remux = undefined;
       current = undefined;
       engine.close();
@@ -161,7 +164,18 @@ export function venaryoHlsFallback(
       attempt.started = false;
       if (positionMs !== undefined)
         attempt.file = { ...attempt.file, startMs: positionMs };
-      void open(attempt, attempt.unsupported, true);
+      // DELETE retires the server slot before opening a replacement grant.
+      try {
+        await retired?.close();
+      } catch {
+        // Release is best-effort; the next request still has its own deadline.
+      }
+      if (
+        current === attempt &&
+        attempt.phase === 'opening' &&
+        !attempt.abort.signal.aborted
+      )
+        void open(attempt, attempt.unsupported, true);
     }
 
     const engine = inner((event) => {
@@ -183,10 +197,11 @@ export function venaryoHlsFallback(
             attempt.phase = 'remux';
             return failed(attempt, event);
           }
-          return retryConverted(
+          void retryConverted(
             attempt,
             event.type === 'unplayable' ? event.positionMs : undefined
           );
+          return;
         }
         if (
           !attempt.started &&
@@ -206,6 +221,7 @@ export function venaryoHlsFallback(
           attempt.tried = true;
           attempt.phase = 'opening';
           attempt.unsupported = unsupported;
+          if (event.type === 'failed') attempt.originalFailure = event;
           if (unsupported.positionMs !== undefined)
             attempt.file = { ...attempt.file, startMs: unsupported.positionMs };
           void open(attempt, unsupported);
@@ -216,7 +232,12 @@ export function venaryoHlsFallback(
     }, context);
 
     function update(change: Partial<EngineFile>) {
-      if (current?.phase !== 'opening') return;
+      if (
+        !current ||
+        (current.phase !== 'opening' &&
+          !(current.phase === 'proxy' && !current.started))
+      )
+        return;
       current.file = { ...current.file, ...change };
     }
 
