@@ -45,9 +45,12 @@ import {
 } from './venaryo-native-policy.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
+type PlaybackOrigins = typeof appConfig.bootstrap.venaryoPlayback.origins;
+
 interface Mounted {
   readonly origin: string;
   readonly automatic: boolean;
+  readonly eligibleOrigins: PlaybackOrigins;
   readonly hls: ReturnType<
     typeof createVenaryoHlsRouter<JellyfinRequestContext | undefined>
   >;
@@ -69,17 +72,7 @@ const MAX_AUTOMATIC_DURATION_SECONDS = 7200;
 export function initializeVenaryoPlayback(): void {
   if (mounted || !appConfig.jellyfin.enabled) return;
   const settings = appConfig.bootstrap.venaryoPlayback;
-  if (
-    !settings.enabled ||
-    !settings.origins.some(
-      ({ credentialScope, origin }) =>
-        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
-        (appConfig.bootstrap.venaryoPrivateMediaHeaders &&
-          origin === appConfig.bootstrap.baseUrl &&
-          credentialScope === 'private-sidecar')
-    )
-  )
-    return;
+  if (!settings.enabled) return;
   const origin = URL.parse(appConfig.bootstrap.baseUrl);
   if (
     origin?.protocol !== 'https:' ||
@@ -89,6 +82,14 @@ export function initializeVenaryoPlayback(): void {
   const privateOrigin = appConfig.bootstrap.venaryoPrivateMediaHeaders
     ? origin.origin
     : undefined;
+  const eligibleOrigins = settings.origins.filter(
+    ({ credentialScope, origin: grantOrigin }) =>
+      credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
+      (credentialScope === 'private-sidecar' &&
+        privateOrigin !== undefined &&
+        grantOrigin === privateOrigin)
+  );
+  if (eligibleOrigins.length === 0) return;
   function sourceScope(url: string) {
     return privateOrigin && privateMediaPath(url, privateOrigin)
       ? 'private-sidecar'
@@ -289,6 +290,9 @@ export function initializeVenaryoPlayback(): void {
         if (!snapshot || !venaryoAutomaticRemuxClient(request.deviceProfile))
           return undefined;
         const { itemId } = request;
+        const origins = eligibleOrigins.filter(
+          ({ principalScope }) => principalScope === snapshot.userId
+        );
         const selected = await prepareAutomaticVenaryo<
           JellyfinRequestContext,
           HealthSource,
@@ -298,7 +302,7 @@ export function initializeVenaryoPlayback(): void {
           {
             snapshot,
             viewerScope: snapshot.userId,
-            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            origins,
             revision,
           },
           {
@@ -326,9 +330,8 @@ export function initializeVenaryoPlayback(): void {
               if (
                 !url ||
                 leading.subtitles.length !== 0 ||
-                !settings.origins.some(
-                  ({ principalScope, credentialScope, origin }) =>
-                    principalScope === authority.viewerScope &&
+                !authority.origins.some(
+                  ({ credentialScope, origin }) =>
                     credentialScope === sourceScope(url) &&
                     origin === new URL(url).origin
                 )
@@ -474,7 +477,7 @@ export function initializeVenaryoPlayback(): void {
     isCurrent: ({ uuid, profileId, revision }) =>
       UserRepository.isAuthorizationRevisionCurrent(uuid, profileId, revision),
   });
-  mounted = { origin: origin.origin, automatic, hls, runtime };
+  mounted = { origin: origin.origin, automatic, eligibleOrigins, hls, runtime };
 }
 
 /** Media cookies are processed only by this router, before generic Jellyfin auth. */
@@ -500,10 +503,8 @@ export function advertisesVenaryoPlayback(req: Request): boolean {
     /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/.test(
       req.baseUrl
     ) &&
-    appConfig.bootstrap.venaryoPlayback.origins.some(
-      ({ principalScope, credentialScope }) =>
-        principalScope === ctx.userId &&
-        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE
+    current.eligibleOrigins.some(
+      ({ principalScope }) => principalScope === ctx.userId
     )
   );
 }

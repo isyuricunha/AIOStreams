@@ -5,7 +5,11 @@ type Negative = Extract<StreamHealth, { verdict: 'unavailable' }>;
 export interface AutomaticPreparationAuthority<Snapshot> {
   /** Proven by the native first-party HTTPS auth path, not a request field. */
   readonly viewerScope: string;
-  readonly credentialScope: string;
+  /** Eligible operator grants for this principal, resolved on the server. */
+  readonly origins: readonly {
+    readonly origin: string;
+    readonly credentialScope: string;
+  }[];
   readonly revision: string;
   readonly snapshot: Snapshot;
 }
@@ -136,7 +140,7 @@ export async function prepareAutomaticVenaryo<Snapshot, Source, Prepared>(
   if (
     intent.mode !== 'automatic-mediated' ||
     !authority?.viewerScope ||
-    !authority.credentialScope ||
+    !authority.origins.length ||
     !authority.revision ||
     !idPattern.test(intent.itemId) ||
     signal.aborted

@@ -1,22 +1,34 @@
 import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const { playerOrigin, publicGrant, privateGrant } = vi.hoisted(() => {
+  const playerOrigin = 'https://player.example.test';
+  return {
+    playerOrigin,
+    publicGrant: {
+      principalScope: 'fixture-profile',
+      credentialScope: 'public-direct',
+      origin: 'https://media.example.test',
+    },
+    privateGrant: {
+      principalScope: 'fixture-profile',
+      credentialScope: 'private-sidecar',
+      origin: playerOrigin,
+    },
+  };
+});
 const harness = vi.hoisted(() => ({
   playbackLog: vi.fn(),
   config: {
     jellyfin: { enabled: true },
     bootstrap: {
-      baseUrl: 'https://player.example.test',
+      baseUrl: playerOrigin,
+      venaryoPrivateMediaHeaders: false,
       venaryoPlayback: {
         enabled: false,
         maxArtifacts: 4,
         maxConcurrent: 2,
-        origins: [
-          {
-            principalScope: 'fixture-profile',
-            credentialScope: 'public-direct',
-          },
-        ],
+        origins: [publicGrant],
       },
       venaryoAutoMediatedSelectionEnabled: false,
       venaryoSoftwareTranscode: { modes: [] as string[], maxConcurrent: 1 },
@@ -29,6 +41,8 @@ const harness = vi.hoisted(() => ({
   router: vi.fn(),
   close: vi.fn(async () => {}),
   authenticate: vi.fn(),
+  readToken: vi.fn(),
+  isAuthorizationRevisionCurrent: vi.fn(),
   decode: vi.fn(),
   resolve: vi.fn(),
   resolveLeading: vi.fn(),
@@ -47,7 +61,11 @@ vi.mock('@aiostreams/core', () => ({
     info: harness.playbackLog,
     warn: harness.playbackLog,
   }),
-  UserRepository: {},
+  TICKS_PER_MS: 10000,
+  readToken: harness.readToken,
+  UserRepository: {
+    isAuthorizationRevisionCurrent: harness.isAuthorizationRevisionCurrent,
+  },
   preparePlaybackAttempts: harness.prepareRanked,
   allSourcesOf: vi.fn(),
 }));
@@ -88,13 +106,16 @@ import {
 function request(
   client = 'AIOStreams Web',
   secure = true,
-  principal = 'fixture-profile'
+  principal = 'fixture-profile',
+  headers: Record<string, string> = {},
+  apiKey: string | null = null
 ) {
   return {
-    jf: { apiKey: null, userId: principal, client: { name: client } },
+    jf: { apiKey, userId: principal, client: { name: client } },
     secure,
     baseUrl: '/jellyfin',
     get: (name: string) => {
+      if (name in headers) return headers[name];
       if (name === 'Host') return 'player.example.test';
       if (name === 'Sec-Fetch-Site') return 'same-origin';
       return undefined;
@@ -105,7 +126,9 @@ function request(
 afterEach(async () => {
   await closeVenaryoPlayback();
   harness.config.bootstrap.venaryoPlayback.enabled = false;
-  harness.config.bootstrap.baseUrl = 'https://player.example.test';
+  harness.config.bootstrap.venaryoPlayback.origins = [publicGrant];
+  harness.config.bootstrap.baseUrl = playerOrigin;
+  harness.config.bootstrap.venaryoPrivateMediaHeaders = false;
   harness.config.bootstrap.venaryoAutoMediatedSelectionEnabled = false;
   harness.playbackLog.mockReset();
   harness.createRuntime.mockReset();
@@ -115,6 +138,8 @@ afterEach(async () => {
   harness.close.mockClear();
   harness.config.bootstrap.venaryoSoftwareTranscode.modes = [];
   harness.authenticate.mockReset();
+  harness.readToken.mockReset();
+  harness.isAuthorizationRevisionCurrent.mockReset();
   harness.decode.mockReset();
   harness.resolve.mockReset();
   harness.resolveLeading.mockReset();
@@ -178,6 +203,101 @@ describe('native Venaryo route gating', () => {
     expect(harness.close).toHaveBeenCalledOnce();
     expect(harness.closeRuntime).toHaveBeenCalledOnce();
     expect(advertisesVenaryoPlayback(request())).toBe(false);
+  });
+  it('advertises only to the HTTPS browser principal with a private-only grant', () => {
+    const bootstrap = harness.config.bootstrap;
+    bootstrap.venaryoPlayback.enabled = true;
+    bootstrap.venaryoPlayback.origins = [privateGrant];
+    bootstrap.venaryoPrivateMediaHeaders = true;
+    bootstrap.venaryoAutoMediatedSelectionEnabled = true;
+    harness.createRuntime.mockReturnValue({
+      inspectSource: vi.fn(),
+      close: harness.closeRuntime,
+    });
+    harness.createHls.mockReturnValue({ close: harness.close });
+    initializeVenaryoPlayback();
+    expect(advertisesVenaryoPlayback(request())).toBe(true);
+    expect(advertisesVenaryoAutomaticMediated(request())).toBe(true);
+    for (const req of [
+      request('Jellyfin for Android'),
+      request('AIOStreams Web', false),
+      request('AIOStreams Web', true, 'other-viewer'),
+      request('AIOStreams Web', true, 'fixture-profile', {
+        Origin: 'https://different.example.test',
+      }),
+      request('AIOStreams Web', true, 'fixture-profile', {
+        Host: 'different.example.test',
+      }),
+      request('AIOStreams Web', true, 'fixture-profile', {
+        'Sec-Fetch-Site': 'cross-site',
+      }),
+      request('AIOStreams Web', true, 'fixture-profile', {}, 'fixture-api-key'),
+    ]) {
+      expect(advertisesVenaryoPlayback(req)).toBe(false);
+      expect(advertisesVenaryoAutomaticMediated(req)).toBe(false);
+    }
+  });
+
+  it('does not advertise the private grant without the flag or exact HTTPS origin, including a mixed config', async () => {
+    const bootstrap = harness.config.bootstrap;
+    bootstrap.venaryoPlayback.enabled = true;
+    bootstrap.venaryoAutoMediatedSelectionEnabled = true;
+    bootstrap.venaryoPlayback.origins = [privateGrant];
+    harness.createRuntime.mockReturnValue({
+      inspectSource: vi.fn(),
+      close: harness.closeRuntime,
+    });
+    harness.createHls.mockReturnValue({ close: harness.close });
+    initializeVenaryoPlayback();
+    expect(harness.createRuntime).not.toHaveBeenCalled();
+    bootstrap.venaryoPrivateMediaHeaders = true;
+    bootstrap.baseUrl = playerOrigin.replace('https:', 'http:');
+    initializeVenaryoPlayback();
+    expect(harness.createRuntime).not.toHaveBeenCalled();
+    bootstrap.baseUrl = playerOrigin;
+    const wrong = { ...privateGrant, origin: 'https://different.example.test' };
+    bootstrap.venaryoPlayback.origins = [wrong];
+    initializeVenaryoPlayback();
+    expect(harness.createRuntime).not.toHaveBeenCalled();
+    expect(advertisesVenaryoAutomaticMediated(request())).toBe(false);
+
+    const otherPublic = { ...publicGrant, principalScope: 'public-viewer' };
+    bootstrap.venaryoPlayback.origins = [wrong, otherPublic];
+    initializeVenaryoPlayback();
+    expect(harness.createRuntime).toHaveBeenCalledOnce();
+    expect(advertisesVenaryoPlayback(request())).toBe(false);
+    expect(advertisesVenaryoAutomaticMediated(request())).toBe(false);
+    expect(
+      advertisesVenaryoPlayback(
+        request('AIOStreams Web', true, 'public-viewer')
+      )
+    ).toBe(true);
+
+    await closeVenaryoPlayback();
+    bootstrap.venaryoPlayback.origins = [privateGrant, otherPublic];
+    bootstrap.venaryoPrivateMediaHeaders = false;
+    initializeVenaryoPlayback();
+    expect(advertisesVenaryoPlayback(request())).toBe(false);
+    expect(
+      advertisesVenaryoPlayback(
+        request('AIOStreams Web', true, 'public-viewer')
+      )
+    ).toBe(true);
+  });
+
+  it('keeps automatic playback off without its separate opt-in for a private viewer', () => {
+    const bootstrap = harness.config.bootstrap;
+    bootstrap.venaryoPlayback.enabled = true;
+    bootstrap.venaryoPlayback.origins = [privateGrant];
+    bootstrap.venaryoPrivateMediaHeaders = true;
+    harness.createRuntime.mockReturnValue({
+      inspectSource: vi.fn(),
+      close: harness.closeRuntime,
+    });
+    harness.createHls.mockReturnValue({ close: harness.close });
+    initializeVenaryoPlayback();
+    expect(advertisesVenaryoPlayback(request())).toBe(true);
+    expect(advertisesVenaryoAutomaticMediated(request())).toBe(false);
   });
 });
 
@@ -578,4 +698,93 @@ it('declines an unnamed episode without resolving or opening it, but still prepa
   expect(inspectSource).not.toHaveBeenCalled();
   expect(openSource).toHaveBeenCalledOnce();
   expect(lease.start).not.toHaveBeenCalled();
+});
+
+it('prepares an automatic candidate with its exact private grant and no public credentials', async () => {
+  const bootstrap = harness.config.bootstrap;
+  bootstrap.venaryoPlayback.enabled = true;
+  bootstrap.venaryoPlayback.origins = [
+    privateGrant,
+    { ...publicGrant, principalScope: 'other-viewer' },
+  ];
+  bootstrap.venaryoPrivateMediaHeaders = true;
+  bootstrap.venaryoAutoMediatedSelectionEnabled = true;
+  const lease = {
+    observe: vi.fn(async () => ({
+      durationSeconds: 500,
+      tracks: [
+        { type: 'video', index: 0, width: 1280, height: 720 },
+        { type: 'audio', index: 1, channels: 2 },
+      ],
+    })),
+    start: vi.fn(),
+  };
+  const inspectSource = vi.fn(async () => lease);
+  harness.createRuntime.mockReturnValue({
+    close: harness.closeRuntime,
+    inspectSource,
+  });
+  harness.createHls.mockReturnValue({ close: harness.close });
+  harness.decode.mockResolvedValue({
+    kind: 'descriptor',
+    descriptor: { k: 'movie' },
+  });
+  harness.resolveLeading.mockResolvedValue({
+    msid: target.sourceId,
+    subtitles: [],
+  });
+  harness.baselinePlan.mockReturnValue({ ...snd, mode: 'remux' });
+  harness.prepareRanked.mockImplementation(
+    async (candidates, { probe, signal }) => {
+      await probe(candidates[0], signal);
+      return { reason: 'settled', candidates };
+    }
+  );
+  const owner = {
+    uuid: 'fixture-config',
+    profile: { id: 'viewer' },
+    token: 'fixture-bearer',
+    apiKey: null,
+  };
+  harness.readToken.mockReturnValue({
+    u: owner.uuid,
+    k: owner.profile.id,
+    s: 'fixture-active-session',
+  });
+  harness.isAuthorizationRevisionCurrent.mockResolvedValue(true);
+  initializeVenaryoPlayback();
+  const armed = harness.createHls.mock.calls[0][0];
+  const signal = new AbortController().signal;
+  const proof = {
+    owner,
+    snapshot: { userId: 'fixture-profile' },
+    revision: 'fixture-revision',
+  };
+  const input = { itemId: target.itemId, deviceProfile: {} };
+  harness.sourceUrl.mockReturnValue(publicGrant.origin + '/fixture.mp4');
+  await expect(
+    armed.prepareAutomatic(proof, input, signal)
+  ).resolves.toBeUndefined();
+  expect(inspectSource).not.toHaveBeenCalled();
+
+  const url = playerOrigin + '/af/r/' + '1'.repeat(32) + '.mp4';
+  harness.sourceUrl.mockReturnValue(url);
+  const prepared = await armed.prepareAutomatic(proof, input, signal);
+  expect(prepared).toMatchObject({ target, container: 'mpegts' });
+  expect(inspectSource).toHaveBeenCalledExactlyOnceWith(
+    {
+      principalScope: proof.snapshot.userId,
+      credentialScope: 'private-sidecar',
+      url,
+    },
+    expect.any(AbortSignal),
+    {
+      uuid: owner.uuid,
+      profileId: owner.profile.id,
+      revision: proof.revision,
+      session: 'fixture-active-session',
+    }
+  );
+  expect(lease.start).not.toHaveBeenCalled();
+  await prepared.release();
 });

@@ -10,7 +10,7 @@ unpublished and turn off shared caching for both positive and negative responses
 
 Enable `VENARYO_PRIVATE_MEDIA_HEADERS=true` **only** with the matching gateway,
 server and session schema. Use the configured canonical HTTPS origin. Caddy must
-authenticate every media request and strip *all* Jellyfin credential headers and
+authenticate every media request and strip _all_ Jellyfin credential headers and
 cookies before forwarding to the sidecar; the example fragment performs both
 steps. Native apps that already restrict their Jellyfin auth header to their own
 HTTPS server can authenticate this way for both direct MP4 and HLS. They must
@@ -33,8 +33,10 @@ To authorize an eligible progressive file for remux or transcode, also enable
 the existing HTTP processing feature and add an **explicit** player origin grant
 for the intended principal, with `credentialScope: "private-sidecar"` and
 `origin` equal to the canonical HTTPS origin. An existing `public-direct`
-grant does **not** grant credentialed access. Input must already have been
-resolved for that signed-in viewer. Only an exact sidecar MP4 is eligible.
+grant does **not** grant credentialed access. A private-only grant is enough
+for the first-party web player to discover processing; automatic preparation
+additionally requires its own opt-in. Input must already have been resolved for
+that signed-in viewer. Only an exact sidecar MP4 is eligible.
 The reader authenticates in a header limited to the file, session, profile and
 authorization revision, never forwards the Jellyfin token, rejects redirects,
 and keeps the usual TLS, approved-origin, address and range constraints. No
@@ -50,6 +52,16 @@ sidecar is played directly rather than remuxed again.
 
 ## Before rollout
 
+- Check each configuration used by the affected profiles in **Configure →
+  Advanced → Parent config**. A **Parent Config** card with an **Unlink**
+  button means it is linked; **Link a Parent Config** means it is not. Record
+  only linked/unlinked status or counts, never configuration IDs, credentials,
+  exports, or screenshots of the card.
+- Do not roll out the gate to a deployment that must serve linked
+  configurations. The authorization check rejects inherited settings until it
+  can validate the child and parent revisions together. Signing in again
+  cannot make a linked configuration eligible. Leave inheritance and the
+  authentication checks intact.
 - Validate the complete candidate Caddy configuration, not only this snippet.
 - Using a disposable profile, play in each required browser/native client,
   seek, change sources and play a child segment. Confirm the sidecar does not
