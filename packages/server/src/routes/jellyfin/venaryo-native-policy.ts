@@ -231,12 +231,18 @@ function selectTracks(
   const video = videos[0];
   if (videos.length !== 1 || !video || video.attachedPic) return undefined;
   const audios = observation.tracks.filter((track) => track.type === 'audio');
+  const defaults = audios.filter((track) => track.default === true);
+  // A declared unique default is source evidence, not a language guess. Never
+  // substitute a compatible alternate track for an explicit or default choice.
   const audio =
     audioStreamIndex !== undefined
       ? audios.find((track) => track.index === audioStreamIndex)
       : audios.length === 1
         ? audios[0]
-        : undefined;
+        : defaults.length === 1 &&
+            audios.every((track) => typeof track.default === 'boolean')
+          ? defaults[0]
+          : undefined;
   if ((audios.length || audioStreamIndex !== undefined) && !audio)
     return undefined;
   return { video, audio: audio ?? null };

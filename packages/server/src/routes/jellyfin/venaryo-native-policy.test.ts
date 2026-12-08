@@ -674,7 +674,60 @@ describe('native Venaryo eligibility', () => {
       ...measured,
       tracks: [video, audio, { ...audio, index: 2, default: false }],
     };
-    expect(venaryoInitialPlan(multiple, device)).toBeUndefined();
+    expect(venaryoInitialPlan(multiple, device)?.audio?.index).toBe(1);
+    for (const secondDefault of [true, undefined])
+      expect(
+        venaryoInitialPlan(
+          {
+            ...multiple,
+            tracks: [
+              video,
+              audio,
+              { ...audio, index: 2, default: secondDefault },
+            ],
+          },
+          device
+        )
+      ).toBeUndefined();
+    expect(
+      venaryoInitialPlan(
+        {
+          ...multiple,
+          tracks: [
+            video,
+            { ...audio, default: false },
+            { ...audio, index: 2, default: false },
+          ],
+        },
+        device
+      )
+    ).toBeUndefined();
+    const incompatibleDefault = {
+      ...multiple,
+      tracks: [
+        video,
+        { ...audio, codec: 'dts' },
+        { ...audio, index: 2, default: false },
+      ],
+    };
+    expect(venaryoInitialPlan(incompatibleDefault, device)).toBeUndefined();
+    expect(
+      venaryoInitialPlan(incompatibleDefault, device, 2)?.audio?.index
+    ).toBe(2);
+    expect(venaryoInitialPlan(multiple, device, 9)).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(multiple, {
+        ...device,
+        DirectPlayProfiles: [
+          {
+            Type: 'Video',
+            Container: 'mp4',
+            VideoCodec: 'h264',
+            AudioCodec: 'aac',
+          },
+        ],
+      })
+    ).toBeUndefined();
     expect(venaryoInitialPlan(multiple, device, 2)?.audio?.index).toBe(2);
   });
 });
@@ -1464,6 +1517,128 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
             'null',
             '-',
           ]);
+        } finally {
+          await artifact.release();
+        }
+      }
+      // Different tones prove that the exact default and explicit alternate
+      // selections really survive the worker's stream mapping.
+      const multi = join(root, 'multi-default.mkv');
+      native(ffmpeg, [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x96:rate=12',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=880:sample_rate=48000',
+        '-t',
+        '4',
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        '-map',
+        '2:a:0',
+        '-c:v',
+        'libx264',
+        '-threads:v',
+        '1',
+        '-g',
+        '12',
+        '-pix_fmt',
+        'yuv420p',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
+        '-colorspace',
+        'bt709',
+        '-c:a',
+        'aac',
+        '-disposition:a:0',
+        '0',
+        '-disposition:a:1',
+        'default',
+        multi,
+      ]);
+      const reader = {
+        size: (await stat(multi)).size,
+        async open(start: number, end: number, signal: AbortSignal) {
+          return createReadStream(multi, { start, end: end - 1, signal });
+        },
+      };
+      const observation: ExactSourceObservation = await prober.probe(reader);
+      expect(
+        observation.tracks
+          .filter((track) => track.type === 'audio')
+          .map((track) => [track.index, track.default])
+      ).toEqual([
+        [1, false],
+        [2, true],
+      ]);
+      const pcm = (input: string, map: string) =>
+        native(ffmpeg, [
+          '-nostdin',
+          '-v',
+          'error',
+          '-xerror',
+          '-i',
+          input,
+          '-map',
+          map,
+          '-c:a',
+          'pcm_s16le',
+          '-f',
+          'hash',
+          '-',
+        ]);
+      const first = pcm(multi, '0:1'),
+        second = pcm(multi, '0:2');
+      expect(first).not.toBe(second);
+      for (const [requested, selected] of [
+        [undefined, 2],
+        [1, 1],
+      ] as const) {
+        const plan = venaryoInitialPlan(observation, device, requested);
+        expect(plan?.audio?.index).toBe(selected);
+        if (!plan) throw new Error('Expected exact selected remux');
+        const artifact = await worker.package(
+          {
+            reader,
+            format: observation.format,
+            durationSeconds: observation.durationSeconds,
+          },
+          plan
+        );
+        try {
+          const dest = join(root, `multi-output-${selected}`);
+          await mkdir(dest);
+          const manifest = await artifact.open('index.m3u8');
+          if (!manifest) throw new Error('Expected HLS manifest');
+          const list = Buffer.concat(
+            await manifest.stream.toArray()
+          ).toString();
+          const playlist = join(dest, 'index.m3u8');
+          await writeFile(playlist, list);
+          for (const segment of list
+            .split('\n')
+            .filter((line) => /^segment-\d+\.ts$/.test(line))) {
+            const file = await artifact.open(segment);
+            if (!file) throw new Error('Expected HLS segment');
+            await pipeline(file.stream, createWriteStream(join(dest, segment)));
+          }
+          expect(pcm(playlist, '0:a:0')).toBe(selected === 1 ? first : second);
+          expect(hashes(playlist)).toEqual(hashes(multi));
         } finally {
           await artifact.release();
         }
