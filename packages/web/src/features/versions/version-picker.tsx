@@ -23,7 +23,7 @@ import {
   discoverVenaryoAutomatic,
   firstPartyBase,
 } from '@/lib/playback/venaryo-hls';
-import { canLoadGrowingVod } from '@/lib/playback/venaryo-hls-browser';
+import { canOfferGrowingVod } from '@/lib/playback/venaryo-hls-browser';
 import { useSession } from '@/lib/jellyfin/session';
 import { party } from '@/lib/party/party';
 import {
@@ -182,7 +182,7 @@ export function VersionPickerProvider({
     queryFn: async ({ signal }) =>
       (await discoverVenaryoAutomatic(client, window.location.href, signal)) &&
       !signal.aborted &&
-      (await canLoadGrowingVod()) &&
+      canOfferGrowingVod() &&
       !signal.aborted,
     staleTime: 30_000,
     retry: false,

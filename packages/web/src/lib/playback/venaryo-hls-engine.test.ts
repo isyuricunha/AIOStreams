@@ -468,3 +468,24 @@ test('keeps terminal failure type while reporting the observed managed HLS diagn
     { type: 'failed', error: 'network', diagnostic },
   ]);
 });
+
+test('denied preparation hands the latest explicit seek to the next native engine', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send({ ...unsupported, positionMs: 5_000 });
+  h.engine.seek(8_000);
+  h.lease.resolve(undefined);
+  await tick();
+  assert.deepEqual(h.events, [{ ...unsupported, positionMs: 8_000 }]);
+});
+
+test('a rejected managed renderer hands the latest explicit seek to the next native engine', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send({ ...unsupported, positionMs: 5_000 });
+  h.engine.seek(8_000);
+  h.lease.resolve(h.converted);
+  await tick();
+  h.send({ type: 'failed', error: 'HLS was rejected' });
+  assert.deepEqual(h.events, [{ ...unsupported, positionMs: 8_000 }]);
+});

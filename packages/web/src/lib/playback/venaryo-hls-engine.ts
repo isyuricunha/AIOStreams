@@ -39,6 +39,18 @@ export function venaryoHlsFallback(
       void attempt.remux?.close();
     }
 
+    function handoff(
+      attempt: Attempt,
+      unsupported: Unsupported,
+      diagnostic?: StartupDiagnostic
+    ): Unsupported {
+      return {
+        ...unsupported,
+        ...(attempt.seekRequested && { positionMs: attempt.file.startMs }),
+        ...(diagnostic && { diagnostic }),
+      };
+    }
+
     function failed(
       attempt: Attempt,
       event?: RendererError,
@@ -70,12 +82,7 @@ export function venaryoHlsFallback(
             error: attempt.unsupported.reason,
             diagnostic,
           });
-        else
-          emit(
-            diagnostic
-              ? { ...attempt.unsupported, diagnostic }
-              : attempt.unsupported
-          );
+        else emit(handoff(attempt, attempt.unsupported, diagnostic));
       }
     }
 
@@ -125,7 +132,7 @@ export function venaryoHlsFallback(
           emit({ type: 'failed', error: unsupported.reason });
         } else {
           attempt.phase = 'original';
-          emit(attempt.originalFailure ?? unsupported);
+          emit(attempt.originalFailure ?? handoff(attempt, unsupported));
         }
         return;
       }

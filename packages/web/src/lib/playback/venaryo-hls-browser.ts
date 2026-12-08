@@ -116,7 +116,8 @@ export async function prepareVenaryoBrowserAutomatically(
   itemId: string,
   signal: AbortSignal
 ) {
-  if (signal.aborted || playsWithWebGpu()) return undefined;
+  if (signal.aborted || playsWithWebGpu() || !canOfferGrowingVod())
+    return undefined;
   return openAutomaticVenaryoHls({
     client,
     pageUrl: window.location.href,
