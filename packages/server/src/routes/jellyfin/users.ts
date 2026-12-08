@@ -8,6 +8,8 @@ import {
   isProfileLockHash,
   liveCatalogs,
   mintToken,
+  readToken,
+  DirectMediaSessionRepository,
   profileUserId,
   quickConnectBySecret,
   quickConnectConsume,
@@ -239,9 +241,14 @@ export async function authenticationResult(
   encryptedPassword: string,
   userData: UserData,
   profile: Profile,
-  opts: { provedPassword?: boolean } = {}
+  opts: { provedPassword?: boolean; inheritMediaSessionFrom?: string } = {}
 ) {
   const client = clientOf(req);
+  // Switching a profile is not a fresh sign-in and must not revive logged-out media access.
+  const session =
+    opts.inheritMediaSessionFrom === undefined
+      ? await DirectMediaSessionRepository.create(uuid)
+      : readToken(opts.inheritMediaSessionFrom)?.s;
   return {
     User: {
       ...userDto(uuid, userData, profile, { self: true }),
@@ -249,6 +256,7 @@ export async function authenticationResult(
     },
     SessionInfo: sessionInfo(uuid, userData, profile, client, req.userIp),
     AccessToken: mintToken({
+      s: session,
       u: uuid,
       p: encryptedPassword,
       d: client.deviceId,

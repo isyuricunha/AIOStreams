@@ -1,4 +1,5 @@
 export { initDb, getDb, closeDb } from './db.js';
+export { DirectMediaSessionRepository } from './repositories/direct-media-sessions.js';
 export { UserRepository } from './repositories/users.js';
 export {
   AdminUsersRepository,

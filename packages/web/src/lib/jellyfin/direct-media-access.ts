@@ -1,7 +1,15 @@
 import type { JellyfinClient } from './client';
 
+function parseUrl(value: string, base?: string): URL | undefined {
+  try {
+    return new URL(value, base);
+  } catch {
+    return undefined;
+  }
+}
+
 function authorizationUrl(base: string): string | undefined {
-  const url = URL.parse(base);
+  const url = parseUrl(base);
   if (
     !url ||
     url.protocol !== 'https:' ||
@@ -20,6 +28,8 @@ function renewDirectMediaAccess(
 ): Promise<void> {
   const existing = pending.get(client);
   if (existing) return existing;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
   const request = fetch(url, {
     method: 'POST',
     headers: { Authorization: client.authorization },
@@ -27,13 +37,16 @@ function renewDirectMediaAccess(
     mode: 'same-origin',
     redirect: 'error',
     referrerPolicy: 'origin',
-    signal: AbortSignal.timeout(4000),
+    signal: controller.signal,
   })
     .then(
       () => undefined,
       () => undefined
     )
-    .finally(() => pending.delete(client));
+    .finally(() => {
+      clearTimeout(timer);
+      pending.delete(client);
+    });
   pending.set(client, request);
   return request;
 }
@@ -44,7 +57,7 @@ export function authorizeDirectMedia(
   mediaUrl: string
 ): Promise<void> | undefined {
   const endpoint = authorizationUrl(client.base);
-  const media = URL.parse(mediaUrl, window.location.origin);
+  const media = parseUrl(mediaUrl, window.location.origin);
   if (
     !endpoint ||
     !client.token ||
@@ -67,15 +80,23 @@ export function startDirectMediaAccess(client: JellyfinClient): () => void {
   return () => clearInterval(timer);
 }
 
-export function clearDirectMediaAccess(base: string): void {
-  const url = authorizationUrl(base);
-  if (!url) return;
-  void fetch(url, {
+export async function clearDirectMediaAccess(
+  client: JellyfinClient,
+  signal: AbortSignal
+): Promise<boolean> {
+  const url = authorizationUrl(client.base);
+  if (!url || !client.token) return false;
+  return fetch(url, {
     method: 'DELETE',
+    headers: { Authorization: client.authorization },
     mode: 'same-origin',
     credentials: 'same-origin',
     redirect: 'error',
     referrerPolicy: 'origin',
     keepalive: true,
-  }).catch(() => undefined);
+    signal,
+  }).then(
+    (response) => response.ok,
+    () => false
+  );
 }

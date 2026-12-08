@@ -16,7 +16,9 @@ if (directory)
     SECRET_KEY: randomBytes(32).toString('hex'),
     DATABASE_URI: `sqlite://${join(directory, 'fixture.sqlite')}`,
     DATA_FOLDER: directory,
-    BASE_URL: 'http://127.0.0.1:3000',
+    BASE_URL: process.argv.includes('--media-control')
+      ? 'https://player.example.test'
+      : 'http://127.0.0.1:3000',
     LOG_LEVEL: 'info',
     JELLYFIN_PIN_SIGN_IN: 'true',
   });

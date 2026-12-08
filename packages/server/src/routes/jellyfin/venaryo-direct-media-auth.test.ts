@@ -6,14 +6,31 @@ import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({
   current: vi.fn(async () => true),
-  context: vi.fn(async () => ({
-    owner: { uuid: 'fixture-owner', profile: { id: 'fixture-profile' } },
-    revision: 'fixture-revision',
-  })),
+  active: new Set<string>(),
+  renew: vi.fn(async (id: string): Promise<boolean> => auth.active.has(id)),
+  context: vi.fn(async (req: express.Request) => {
+    const token = req.get('authorization');
+    return token
+      ? {
+          owner: {
+            uuid: 'fixture-owner',
+            profile: { id: 'fixture-profile' },
+            token,
+          },
+          revision: 'fixture-revision',
+        }
+      : undefined;
+  }),
 }));
 const mac = (body: string) =>
   createHmac('sha256', 'synthetic-test-key').update(body).digest('hex');
 vi.mock('@aiostreams/core', () => ({
+  readToken: (token: string) => (token === 'legacy' ? {} : { s: token }),
+  DirectMediaSessionRepository: {
+    isActive: async (id: string) => auth.active.has(id),
+    revoke: async (id: string) => auth.active.delete(id),
+    renew: auth.renew,
+  },
   config: { bootstrap: { baseUrl: 'https://player.example.test' } },
   encodeSignedPayload: (payload: object) => {
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -46,8 +63,10 @@ app.use('/jellyfin', venaryoDirectMediaAuth);
 let listener: ReturnType<typeof app.listen>;
 let endpoint: string;
 beforeAll(async () => {
-  await new Promise<void>((resolve) => {
-    listener = app.listen(0, '127.0.0.1', resolve);
+  await new Promise<void>((resolve, reject) => {
+    listener = app.listen(0, '127.0.0.1', (error) =>
+      error ? reject(error) : resolve()
+    );
   });
   endpoint =
     'http://127.0.0.1:' +
@@ -85,6 +104,7 @@ const origin = {
   'X-Forwarded-Proto': 'https',
   Origin: 'https://player.example.test',
   'Sec-Fetch-Site': 'same-origin',
+  Authorization: 'first',
 };
 
 test('fails closed for anonymous requests, untrusted mint requests and forged cookies', async () => {
@@ -107,6 +127,7 @@ test('fails closed for anonymous requests, untrusted mint requests and forged co
 });
 
 test('issues a scoped grant, rechecks profile authority, and clears the cookie', async () => {
+  auth.active.add('first');
   const minted = await fixtureRequest(endpoint, {
     method: 'POST',
     headers: origin,
@@ -139,4 +160,77 @@ test('issues a scoped grant, rechecks profile authority, and clears the cookie',
   expect(cleared.headers.get('Set-Cookie')).toMatch(
     /__Secure-venaryo-direct-media=; Path=\/af\//
   );
+  expect((await fixtureRequest(endpoint, { headers })).status).toBe(401);
+  expect(
+    (await fixtureRequest(endpoint, { method: 'POST', headers: origin })).status
+  ).toBe(401);
+});
+
+test('a renewal that finishes after logout cannot restore a valid grant', async () => {
+  auth.active.add('first');
+  auth.active.add('other-login');
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  // Hold the response after its last successful lookup, before delivery.
+  auth.renew.mockImplementationOnce(async (id) => {
+    const active = auth.active.has(id);
+    entered.resolve();
+    await resume.promise;
+    return active;
+  });
+  const delayed = fixtureRequest(endpoint, { method: 'POST', headers: origin });
+  await entered.promise;
+  try {
+    expect(
+      (await fixtureRequest(endpoint, { method: 'DELETE', headers: origin }))
+        .status
+    ).toBe(204);
+  } finally {
+    resume.resolve();
+  }
+  const late = await delayed;
+  expect(late.status).toBe(204);
+  const cookie = late.headers.get('Set-Cookie')!.split(';')[0];
+  expect(
+    (await fixtureRequest(endpoint, { headers: { Cookie: cookie } })).status
+  ).toBe(401);
+  expect(
+    (await fixtureRequest(endpoint, { method: 'POST', headers: origin })).status
+  ).toBe(401);
+  expect(
+    (
+      await fixtureRequest(endpoint, {
+        method: 'POST',
+        headers: { ...origin, Authorization: 'other-login' },
+      })
+    ).status
+  ).toBe(204);
+});
+
+test('an anonymous or cross-origin control request cannot revoke a signed-in session', async () => {
+  auth.active.add('first');
+  const { Authorization: _ignored, ...anonymous } = origin;
+  expect(
+    (await fixtureRequest(endpoint, { method: 'DELETE', headers: anonymous }))
+      .status
+  ).toBe(401);
+  expect(
+    (
+      await fixtureRequest(endpoint, {
+        method: 'DELETE',
+        headers: { ...origin, Origin: 'https://offsite.example.test' },
+      })
+    ).status
+  ).toBe(403);
+  expect(
+    (
+      await fixtureRequest(endpoint, {
+        method: 'POST',
+        headers: { ...origin, Authorization: 'legacy' },
+      })
+    ).status
+  ).toBe(401);
+  expect(
+    (await fixtureRequest(endpoint, { method: 'POST', headers: origin })).status
+  ).toBe(204);
 });

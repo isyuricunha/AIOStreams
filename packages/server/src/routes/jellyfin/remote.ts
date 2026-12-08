@@ -6,6 +6,8 @@ import {
 } from 'express';
 import {
   createLogger,
+  DirectMediaSessionRepository,
+  readToken,
   hyphenless,
   isGuidLike,
   isOwner,
@@ -279,9 +281,12 @@ router.post(
 
 router.post('/Sessions/Logout', (req, _res, next) => {
   if (!req.jf) return next();
-  void Promise.all([forget(req.jf), revokeVenaryoViewer(req.jf)])
-    .catch(failed)
-    .finally(() => next());
+  const ctx = req.jf;
+  // Independent of clearing the browser cookie; standard and web logout agree.
+  void Promise.all([
+    DirectMediaSessionRepository.revoke(readToken(ctx.token)?.s),
+    Promise.all([forget(ctx), revokeVenaryoViewer(ctx)]).catch(failed),
+  ]).then(() => next(), next);
 });
 
 /* Session ids are hex; anything else is one of the caller's own routes. */

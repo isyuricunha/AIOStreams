@@ -16,6 +16,8 @@ export interface TokenPayload {
   u: string;
   p: string;
   d?: string;
+  /** Opaque direct-media session ID issued by a real login; absent on older tokens. */
+  s?: string;
   /** Profile id; absent on tokens minted before profiles existed. */
   k?: string;
   /** API key id; the token then acts for every user. */

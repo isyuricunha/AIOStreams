@@ -489,7 +489,10 @@ router.post(
         ctx.encryptedPassword,
         ctx.userData,
         user.profile,
-        { provedPassword: provedPassword(ctx) }
+        {
+          provedPassword: provedPassword(ctx),
+          inheritMediaSessionFrom: ctx.token,
+        }
       )
     );
   })

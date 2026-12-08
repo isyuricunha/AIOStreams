@@ -3,6 +3,8 @@ import {
   config as appConfig,
   decodeSignedPayload,
   encodeSignedPayload,
+  readToken,
+  DirectMediaSessionRepository,
   UserRepository,
 } from '@aiostreams/core';
 import { readCookie } from '../../middlewares/auth.js';
@@ -23,6 +25,7 @@ interface MediaGrant {
   uuid: string;
   profileId: string;
   revision: string;
+  session: string;
   expiresAt: number;
 }
 
@@ -57,11 +60,13 @@ venaryoDirectMediaAuth.get('/Venaryo/DirectMediaAccess', async (req, res) => {
     typeof grant.uuid !== 'string' ||
     typeof grant.profileId !== 'string' ||
     typeof grant.revision !== 'string' ||
+    typeof grant.session !== 'string' ||
     !(await UserRepository.isAuthorizationRevisionCurrent(
       grant.uuid,
       grant.profileId,
       grant.revision
-    ))
+    )) ||
+    !(await DirectMediaSessionRepository.isActive(grant.session))
   ) {
     finish(res, 401);
     return;
@@ -72,12 +77,18 @@ venaryoDirectMediaAuth.get('/Venaryo/DirectMediaAccess', async (req, res) => {
 venaryoDirectMediaAuth.post('/Venaryo/DirectMediaAccess', async (req, res) => {
   const auth =
     sameOriginControl(req) && (await venaryoFreshContext(req, false));
-  if (!auth) {
+  const session = auth && readToken(auth.owner.token)?.s;
+  if (
+    !auth ||
+    !session ||
+    !(await DirectMediaSessionRepository.renew(session))
+  ) {
     finish(res, 401);
     return;
   }
   const grant: MediaGrant = {
     purpose,
+    session,
     uuid: auth.owner.uuid,
     profileId: auth.owner.profile.id,
     revision: auth.revision,
@@ -90,11 +101,17 @@ venaryoDirectMediaAuth.post('/Venaryo/DirectMediaAccess', async (req, res) => {
   finish(res, 204);
 });
 
-venaryoDirectMediaAuth.delete('/Venaryo/DirectMediaAccess', (req, res) => {
-  if (!sameOriginControl(req)) {
-    finish(res, 403);
-    return;
+venaryoDirectMediaAuth.delete(
+  '/Venaryo/DirectMediaAccess',
+  async (req, res) => {
+    if (!sameOriginControl(req)) {
+      finish(res, 403);
+      return;
+    }
+    const auth = await venaryoFreshContext(req, false);
+    if (auth)
+      await DirectMediaSessionRepository.revoke(readToken(auth.owner.token)?.s);
+    res.clearCookie(cookie, attributes);
+    finish(res, auth ? 204 : 401);
   }
-  res.clearCookie(cookie, attributes);
-  finish(res, 204);
-});
+);

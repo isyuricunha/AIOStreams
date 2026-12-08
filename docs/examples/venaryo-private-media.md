@@ -7,6 +7,15 @@ segment, or direct MP4. The cookie is set using a valid Jellyfin web session;
 its authorization revision is checked on media access. Never forward the
 cookie or the user's Authorization header to the sidecar.
 
+A new sign-in registers a direct-media session in the application database.
+When enabling this gate for the first time, sign in again on devices already
+signed in: their older tokens have no direct-media session. Signing out revokes
+that login across tabs and replicas, without ending independent logins on other
+devices. Profile switching within one login does not create a new session.
+After 90 days without renewal, sign in again to use protected media. If a device
+is offline when it signs out, server revocation cannot be confirmed; do not
+treat local credential removal as proof of server logout.
+
 Deploy the matching server and web builds before importing the supplied Caddy
 fragment. Import it inside the existing method-and-path media handler, before
 its media reverse proxy. Keep the default rejection for unrecognized media
