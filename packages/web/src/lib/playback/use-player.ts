@@ -2,7 +2,7 @@ import type { BrowserStartupReport } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import React from 'react';
 import type { JellyfinClient } from '@/lib/jellyfin/client';
-import { authorizeDirectMedia } from '@/lib/jellyfin/direct-media-access';
+import { withDirectMediaAccess } from '@/lib/jellyfin/direct-media-access';
 import { clock } from '@/lib/format';
 import { settings, useSetting } from '@/lib/settings';
 import { storage } from '@/lib/storage';
@@ -210,24 +210,64 @@ export function usePlayer(
           }),
         },
   });
+  const restart = () => {
+    setRetry(undefined);
+    patch({ error: null, started: false, loaded: false, waiting: true });
+  };
   const latestFile = useLatest(fileFor);
   const startupReport = React.useRef<BrowserStartupReport>(undefined);
   const openGeneration = React.useRef(0);
-  const openSource = (renderer: PlayerEngine, file: EngineFile) => {
+  const mediaAccessBlocked = React.useRef(false);
+  const openSource = (
+    renderer: PlayerEngine,
+    file: EngineFile,
+    afterLoad?: () => void
+  ) => {
     const generation = ++openGeneration.current;
+    const current = () =>
+      openGeneration.current === generation && active.current === renderer;
+    mediaAccessBlocked.current = false;
     startupReport.current?.closed();
-    startupReport.current = latest.current.startDiagnostics?.();
+    startupReport.current = undefined;
     patch({ startupSlow: false });
-    const grant = authorizeDirectMedia(client, file.url);
-    if (grant) {
-      void grant.then(() => {
-        if (
-          openGeneration.current === generation &&
-          active.current === renderer
-        )
-          renderer.load(file);
-      });
-    } else renderer.load(file);
+    withDirectMediaAccess(
+      latest.current.client,
+      file.url,
+      () => {
+        if (!current()) return;
+        startupReport.current = latest.current.startDiagnostics?.();
+        renderer.load(file);
+        afterLoad?.();
+      },
+      (failure) => {
+        if (!current()) return;
+        mediaAccessBlocked.current = true;
+        automaticTerminal.cancel();
+        patch({
+          waiting: false,
+          reconnecting: false,
+          error:
+            failure === 'signed-out'
+              ? t`Sign out and sign in again to play this video.`
+              : failure === 'forbidden'
+                ? t`The server denied access to this video. Try another account or contact the server administrator.`
+                : t`Could not verify access to this video. Check your connection and try again.`,
+        });
+        // These are access failures, not evidence that the media source is bad.
+        setRetry(
+          failure === 'unavailable'
+            ? {
+                label: t`Try again`,
+                run: () => {
+                  if (!current()) return;
+                  restart();
+                  openSource(renderer, file, afterLoad);
+                },
+              }
+            : undefined
+        );
+      }
+    );
   };
 
   const setAudio = (id: string) => {
@@ -245,22 +285,20 @@ export function usePlayer(
     if (!engine.ownVolume) storage.set(VOLUME_KEY, { volume, muted });
     patch({ volume, muted });
   };
-  const restart = () => {
-    setRetry(undefined);
-    patch({ error: null, started: false, loaded: false, waiting: true });
-  };
-
   // Reopening keeps the last picture and the controls up, unlike a restart.
   const reopen = () => {
+    if (mediaAccessBlocked.current) return;
     setRetry(undefined);
     patch({ error: null, waiting: true });
-    engine.load({ ...latestFile.current(0), paused: false });
+    openSource(engine, { ...latestFile.current(0), paused: false });
   };
   const liveSource = !!source.IsInfiniteStream;
   const recovery = useLiveRecovery(liveSource, url, state, {
     reopen,
     failed: async (error, retry) => {
-      if (await latest.current.onLiveFailed?.()) return;
+      if (mediaAccessBlocked.current || (await latest.current.onLiveFailed?.()))
+        return;
+      if (mediaAccessBlocked.current) return;
       patch({
         waiting: false,
         error:
@@ -272,7 +310,8 @@ export function usePlayer(
       });
       setRetry(retry && { label: t`Try again`, run: retry });
     },
-    showNotice: (shown) => patch({ reconnecting: shown }),
+    showNotice: (shown) =>
+      patch({ reconnecting: shown && !mediaAccessBlocked.current }),
     positionMs: () => playhead.positionMs,
   });
 
@@ -311,6 +350,7 @@ export function usePlayer(
       openSource(engine, latestFile.current(at));
     },
     failed: (error, retry) => {
+      if (mediaAccessBlocked.current) return;
       patch({ error });
       setRetry({
         label: retry.label,
@@ -321,6 +361,7 @@ export function usePlayer(
       });
     },
     cleared: () => {
+      if (mediaAccessBlocked.current) return;
       patch({ error: null });
       setRetry(undefined);
     },
@@ -328,6 +369,7 @@ export function usePlayer(
   });
 
   handle.current = (event) => {
+    if (mediaAccessBlocked.current && event.type !== 'closed') return;
     switch (event.type) {
       case 'startup-delay':
         startupReport.current?.delayed();
@@ -374,7 +416,7 @@ export function usePlayer(
           }),
           {
             label: t`Resume from ${resumeAt}`,
-            run: () => engine.load(latestFile.current(at)),
+            run: () => openSource(engine, latestFile.current(at)),
           }
         );
       }
@@ -418,10 +460,13 @@ export function usePlayer(
         active.current.close();
         const next = use(engineAt.current + 1);
         const file = latestFile.current(positionMs ?? startMs);
-        next.load(
-          positionMs === undefined ? file : { ...file, paused: now.paused }
+        openSource(
+          next,
+          positionMs === undefined ? file : { ...file, paused: now.paused },
+          () => {
+            if (now.rate !== 1) next.setRate?.(now.rate);
+          }
         );
-        if (now.rate !== 1) next.setRate?.(now.rate);
         return;
       }
       case 'advanced':
@@ -515,6 +560,7 @@ export function usePlayer(
     setRetry(undefined);
     setStatsPage(null);
     timing.clearRetimed();
+    if (mediaAccessBlocked.current) restart();
     const file = latestFile.current(startMs);
     if (file.volume) patch(file.volume);
     carried.current = null;

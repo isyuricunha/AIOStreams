@@ -17,15 +17,46 @@ function authorizationUrl(base: string): string | undefined {
     !/^\/jellyfin(?:\/(?:p|u)\/[a-z0-9][a-z0-9_-]*)?$/.test(url.pathname)
   )
     return undefined;
-  return `${url.href}/Venaryo/DirectMediaAccess`;
+  return url.href + controlPath;
 }
 
-const pending = new WeakMap<JellyfinClient, Promise<void>>();
+const controlPath = '/Venaryo/DirectMediaAccess';
+
+type AccessResult =
+  'granted' | 'legacy' | 'signed-out' | 'forbidden' | 'unavailable';
+
+export type DirectMediaAccessFailure = Exclude<
+  AccessResult,
+  'granted' | 'legacy'
+>;
+
+async function accessResult(response: Response): Promise<AccessResult> {
+  if (response.status === 204) return 'granted';
+  if (response.status === 401) return 'signed-out';
+  if (response.status === 403) return 'forbidden';
+  // Prior Venaryo releases identify this exact unimplemented Jellyfin route.
+  // An arbitrary proxy 404 (or a login page returned with 200) is not an opt-out.
+  if (
+    response.status === 404 &&
+    response.headers
+      .get('Content-Type')
+      ?.split(';', 1)[0]
+      ?.trim()
+      .toLowerCase() === 'application/json'
+  ) {
+    const body = (await response.json()) as { Message?: unknown } | null;
+    if (body?.Message === `Unsupported Jellyfin endpoint: POST ${controlPath}`)
+      return 'legacy';
+  }
+  return 'unavailable';
+}
+
+const pending = new WeakMap<JellyfinClient, Promise<AccessResult>>();
 
 function renewDirectMediaAccess(
   client: JellyfinClient,
   url: string
-): Promise<void> {
+): Promise<AccessResult> {
   const existing = pending.get(client);
   if (existing) return existing;
   const controller = new AbortController();
@@ -39,10 +70,8 @@ function renewDirectMediaAccess(
     referrerPolicy: 'origin',
     signal: controller.signal,
   })
-    .then(
-      () => undefined,
-      () => undefined
-    )
+    .then(accessResult)
+    .catch((): AccessResult => 'unavailable')
     .finally(() => {
       clearTimeout(timer);
       pending.delete(client);
@@ -52,15 +81,14 @@ function renewDirectMediaAccess(
 }
 
 /** Ensure a grant has arrived before the media element's first request. */
-export function authorizeDirectMedia(
+function authorizeDirectMedia(
   client: JellyfinClient,
   mediaUrl: string
-): Promise<void> | undefined {
+): Promise<AccessResult> | undefined {
   const endpoint = authorizationUrl(client.base);
   const media = parseUrl(mediaUrl, window.location.origin);
   if (
     !endpoint ||
-    !client.token ||
     media?.origin !== window.location.origin ||
     !/^\/af\/(?:master\/[0-9a-f]{32}\.m3u8|r\/[0-9a-f]{32}\.(?:m3u8|mp4|m4s))$/.test(
       media.pathname
@@ -69,7 +97,24 @@ export function authorizeDirectMedia(
     media.hash
   )
     return undefined;
-  return renewDirectMediaAccess(client, endpoint);
+  return client.token
+    ? renewDirectMediaAccess(client, endpoint)
+    : Promise.resolve('signed-out');
+}
+
+/** Load only after a confirmed grant or a known legacy server response. */
+export function withDirectMediaAccess(
+  client: JellyfinClient,
+  mediaUrl: string,
+  allowed: () => void,
+  blocked: (failure: DirectMediaAccessFailure) => void
+): void {
+  const access = authorizeDirectMedia(client, mediaUrl);
+  if (!access) return allowed();
+  void access.then((result) => {
+    if (result === 'granted' || result === 'legacy') allowed();
+    else blocked(result);
+  });
 }
 
 export function startDirectMediaAccess(client: JellyfinClient): () => void {
