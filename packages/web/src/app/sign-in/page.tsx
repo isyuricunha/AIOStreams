@@ -30,14 +30,16 @@ import type {
 // eslint-disable-next-line lingui/no-unlocalized-strings -- the server's word
 const PIN_REQUIRED = 'PIN required';
 
+const isServerBusy = (error: unknown) =>
+  error instanceof JellyfinError && error.status === 503;
+
 /** Why signing in failed: the app's words where the status says, else the server's. */
 function signInError(err: unknown): string {
   if (err instanceof JellyfinError && err.status === 401)
     return t`That did not match. Try again.`;
   if (err instanceof JellyfinError && err.status === 429)
     return t`Too many tries. Wait a moment, then try again.`;
-  if (err instanceof JellyfinError && err.status === 503)
-    return t`The server is busy. Try again shortly.`;
+  if (isServerBusy(err)) return t`The server is busy. Try again shortly.`;
   if (err instanceof ConnectionError) return t`Can't reach the server`;
   return (err as Error | undefined)?.message || t`Sign in failed`;
 }
@@ -435,14 +437,16 @@ function QuickConnectPage({
     gcTime: 0,
   });
   const approved = !!status.data?.Authenticated;
-  // The server forgets a code after a while, so asking about it fails.
-  const expired = status.isError;
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<unknown>(null);
+  const [redemptionAttempt, setRedemptionAttempt] = React.useState(0);
+  const temporary = isServerBusy(error) || isServerBusy(status.error);
+  // The server forgets a code after a while, but contention is not expiry.
+  const expired = status.isError && !temporary;
 
   React.useEffect(() => {
     if (!approved || !secret) return;
-    onApproved(secret).catch((e: unknown) => setError(signInError(e)));
-  }, [approved, secret, onApproved]);
+    onApproved(secret).catch((err: unknown) => setError(() => err));
+  }, [approved, secret, onApproved, redemptionAttempt]);
 
   return (
     <Screen name="quick-connect">
@@ -471,7 +475,7 @@ function QuickConnectPage({
             !request.isError && <LoadingSpinner />
           )}
         </div>
-        {request.data && !error && (
+        {request.data && !error && !temporary && (
           <p className="text-sm text-[--muted]">
             {expired
               ? t`This code has expired.`
@@ -482,10 +486,29 @@ function QuickConnectPage({
         )}
         <ErrorLine
           error={
-            error ?? (request.isError ? quickConnectError(request.error) : null)
+            error
+              ? signInError(error)
+              : temporary
+                ? signInError(status.error)
+                : request.isError
+                  ? quickConnectError(request.error)
+                  : null
           }
         />
-        {(expired || request.isError || error) && (
+        {temporary && (
+          <Button
+            intent="white"
+            className="w-full rounded-full"
+            onClick={() => {
+              setError(null);
+              if (approved) setRedemptionAttempt((n) => n + 1);
+              else void status.refetch();
+            }}
+          >
+            <Trans>Try again</Trans>
+          </Button>
+        )}
+        {!temporary && !!(expired || request.isError || error) && (
           <Button
             intent="white"
             className="w-full rounded-full"
@@ -757,7 +780,7 @@ export function UserPicker({
       return true;
     } catch (err) {
       setError(
-        secret && !(err instanceof JellyfinError && err.status === 503)
+        secret && !isServerBusy(err)
           ? t`That did not match. Try again.`
           : signInError(err)
       );

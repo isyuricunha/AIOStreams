@@ -9,6 +9,7 @@ import {
   liveCatalogs,
   mintToken,
   profileUserId,
+  quickConnectBySecret,
   quickConnectConsume,
   resolveConfigAlias,
   serverId as instanceServerId,
@@ -522,15 +523,17 @@ router.post(
   jfOptional(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const secret = String(body.Secret ?? body.secret ?? '');
-    const entry = secret ? await quickConnectConsume(secret) : null;
+    const entry = secret ? await quickConnectBySecret(secret) : null;
     if (!entry?.uuid || !entry.encryptedPassword) {
       res
         .status(401)
         .json({ Message: 'Quick Connect code has not been approved' });
       return;
     }
+    // Check the current PIN before claiming the code. A temporarily busy
+    // configuration leaves the approval available for a legitimate retry.
     const approved = await resolveQuickConnectApproval(entry, req.jfMount);
-    if (!approved) {
+    if (!approved || !(await quickConnectConsume(entry))) {
       res
         .status(401)
         .json({ Message: 'Quick Connect approval is no longer valid' });

@@ -451,6 +451,21 @@ it('retries a cold sibling session across PIN rotation and treats persistent cha
     expect((await webToken(f.wrong)).status).toBe(401);
     expect((await webToken(f.ownerPin)).status).toBe(200);
 
+    const approval = await peer.quickCode(token);
+    const busyRedemption = await churn(() => peer.redeem(approval));
+    expect(busyRedemption.status).toBe(503);
+    expect(busyRedemption.headers.get('Retry-After')).toBe('1');
+    const redemptions = await Promise.all([
+      peer.redeem(approval),
+      peer.redeem(approval),
+    ]);
+    expect(redemptions.map(({ status }) => status).sort()).toEqual([200, 401]);
+    const accepted = redemptions.find(({ status }) => status === 200)!;
+    expect(await accepted.json()).toMatchObject({
+      User: { Id: sibling.User.Id },
+    });
+    expect((await peer.redeem(approval)).status).toBe(401);
+
     const busy = await churn(() => peer.send('/Users/Me', token));
     expect(busy.status).toBe(503);
     expect(busy.headers.get('Retry-After')).toBe('1');

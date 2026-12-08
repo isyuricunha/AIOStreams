@@ -202,15 +202,22 @@ export async function quickConnectAuthorize(
   return authorised;
 }
 
-/** Hands the entry over exactly once. */
+/** Claims a validated approval once, using the cache backend's delete result. */
 export async function quickConnectConsume(
-  secret: string
-): Promise<QuickConnectEntry | null> {
-  const entry = await quickConnectBySecret(secret);
-  if (!entry?.uuid || !entry.encryptedPassword) return null;
-  await Promise.all([
-    quickConnect.delete(`secret:${secret}`),
-    quickConnect.delete(`code:${entry.code}`),
-  ]).catch(() => undefined);
-  return entry;
+  approval: QuickConnectEntry
+): Promise<boolean> {
+  const entry = await quickConnectBySecret(approval.secret);
+  if (
+    !entry?.uuid ||
+    !entry.encryptedPassword ||
+    entry.code !== approval.code ||
+    entry.uuid !== approval.uuid ||
+    entry.encryptedPassword !== approval.encryptedPassword ||
+    entry.profile !== approval.profile ||
+    entry.pinTag !== approval.pinTag
+  )
+    return false;
+  if (!(await quickConnect.delete(`secret:${entry.secret}`))) return false;
+  await quickConnect.delete(`code:${entry.code}`).catch(() => undefined);
+  return true;
 }
