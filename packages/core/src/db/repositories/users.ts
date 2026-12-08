@@ -1,5 +1,14 @@
-﻿import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { UserData, isProfileLockHash } from '../schemas.js';
+﻿import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import {
+  type UserData,
+  PROFILE_PIN_PATTERN,
+  isProfileLockHash,
+} from '../schemas.js';
 import { getDb } from '../db.js';
 import { sql } from '../sql.js';
 import { config as appConfig } from '../../config/index.js';
@@ -25,7 +34,7 @@ import { ConfigSessionRepository } from './config-sessions.js';
 import { JellyfinAddressRepository } from './jellyfin-addresses.js';
 import { LinkedAccountRepository } from './linked-accounts.js';
 import { isConfigUuid } from '../../utils/config-alias.js';
-import { profileById } from '../../utils/profiles.js';
+import { migrateProfiles, profileById } from '../../utils/profiles.js';
 
 const APIError = constants.APIError;
 const logger = createLogger('users');
@@ -35,6 +44,8 @@ interface UserRow {
   password_hash: string;
   config: string;
   config_salt: string;
+  config_revision: string;
+  media_pin_revisions: string | null;
   created_at: string | Date;
   updated_at?: string | Date;
   accessed_at?: string | Date;
@@ -59,25 +70,87 @@ interface ConfigKeyEntry {
   key: string;
 }
 
-type AuthorizationRow = Pick<UserRow, 'config' | 'config_salt' | 'password_hash'>;
+type AuthorizationRow = Pick<
+  UserRow,
+  | 'config'
+  | 'config_salt'
+  | 'password_hash'
+  | 'config_revision'
+  | 'media_pin_revisions'
+>;
+
+interface MediaPinRevisions {
+  /** The exact encrypted configuration this transition accompanies. */
+  config: string;
+  /** Digest from the last write that was not solely a profile PIN change. */
+  base: string;
+  profiles: [profileId: string, revision: string][];
+}
+
+type ConfigChange =
+  | { credentials: { hash: string; salt: string }; mediaPinRevisions?: never }
+  | { credentials?: never; mediaPinRevisions: MediaPinRevisions };
 
 const AUTHORIZATION_PROFILE_ID = /^(?:[a-z0-9][a-z0-9_-]{0,31})?$/;
 const AUTHORIZATION_REVISION = /^[a-f0-9]{64}$/;
 let authorizationRevisionKey: Buffer | undefined;
 
+function mediaPinRevisions(row: AuthorizationRow): MediaPinRevisions {
+  const config = getSimpleTextHash(row.config);
+  if (row.media_pin_revisions) {
+    try {
+      const stored: MediaPinRevisions | null = JSON.parse(
+        row.media_pin_revisions
+      );
+      if (
+        stored?.config === config &&
+        typeof stored.base === 'string' &&
+        AUTHORIZATION_REVISION.test(stored.base) &&
+        Array.isArray(stored.profiles) &&
+        stored.profiles.every(
+          (entry) =>
+            Array.isArray(entry) &&
+            entry.length === 2 &&
+            typeof entry[0] === 'string' &&
+            AUTHORIZATION_PROFILE_ID.test(entry[0]) &&
+            typeof entry[1] === 'string' &&
+            AUTHORIZATION_REVISION.test(entry[1])
+        )
+      )
+        return stored;
+    } catch {
+      // Unreadable metadata must not prolong old playback grants.
+    }
+  }
+  // An ordinary write or a ciphertext changed without matching metadata starts a new base.
+  return { config, base: config, profiles: [] };
+}
+
 function authorizationRevision(
   uuid: string,
   profileId: string,
   row: AuthorizationRow
-): string | undefined {
-  const fields = [row.config, row.config_salt, row.password_hash];
-  if (fields.some((field) => typeof field !== 'string' || field.length === 0))
+) {
+  if (
+    [row.config, row.config_salt, row.password_hash].some(
+      (field) => typeof field !== 'string' || !field
+    )
+  )
     return undefined;
+  const { base, profiles } = mediaPinRevisions(row);
+  const profileRevision = profiles.find(([id]) => id === profileId)?.[1] ?? '';
   const digest = createHmac(
     'sha256',
     (authorizationRevisionKey ??= randomBytes(32))
-  ).update('venaryo-authorization-row-v1\0');
-  for (const field of [uuid, profileId, ...fields]) {
+  ).update('venaryo-authorization-row-v2\0');
+  for (const field of [
+    uuid,
+    profileId,
+    base,
+    row.config_salt,
+    row.password_hash,
+    profileRevision,
+  ]) {
     digest.update(`${Buffer.byteLength(field)}:`).update(field);
   }
   return digest.digest('hex');
@@ -176,8 +249,8 @@ export class UserRepository {
     try {
       await getDb().tx(async (tx) => {
         await tx.exec(
-          sql`INSERT INTO users (uuid, password_hash, config, config_salt)
-              VALUES (${uuid}, ${hashedPassword}, ${encryptedConfig}, ${configSalt})`
+          sql`INSERT INTO users (uuid, password_hash, config, config_salt, config_revision)
+              VALUES (${uuid}, ${hashedPassword}, ${encryptedConfig}, ${configSalt}, ${randomUUID()})`
         );
         await JellyfinAddressRepository.syncForUuid(
           tx,
@@ -314,19 +387,94 @@ export class UserRepository {
       const current = row && authorizationRevision(uuid, profileId, row);
       return (
         !!current &&
-        timingSafeEqual(Buffer.from(current, 'hex'), Buffer.from(revision, 'hex'))
+        timingSafeEqual(
+          Buffer.from(current, 'hex'),
+          Buffer.from(revision, 'hex')
+        )
       );
     } catch {
       return false;
     }
   }
 
+  /** A committed revision for caches. An empty value denotes a pre-migration row. */
+  static async getConfigRevision(uuid: string): Promise<string | null> {
+    const row = await getDb().maybeOne<{ config_revision: string }>(
+      sql`SELECT config_revision FROM users WHERE uuid = ${uuid}`
+    );
+    return row?.config_revision ?? null;
+  }
+
+  /** Rotate only the stored lock that was verified by the session and PIN check. */
+  static async replaceProfilePin(
+    uuid: string,
+    password: string,
+    profileId: string,
+    expectedLock: string,
+    nextPin: string
+  ): Promise<boolean> {
+    if (
+      !isConfigUuid(uuid) ||
+      !AUTHORIZATION_PROFILE_ID.test(profileId) ||
+      !isProfileLockHash(expectedLock) ||
+      !PROFILE_PIN_PATTERN.test(nextPin)
+    )
+      return false;
+    const row = await this.readAuthorizationRow(uuid);
+    if (!row) return false;
+    const key = await this.resolveConfigKey(uuid, password, row);
+    const raw = this.decryptConfigWithKey(row.config, key);
+    migrateProfiles(raw);
+    // Do not materialize a synthetic or inherited profile.
+    const profile = raw.profiles?.find(({ id }) => id === profileId);
+    if (!profile || profile.lock !== expectedLock) return false;
+    profile.lock = await getTextHash(nextPin);
+    const changed = encryptString(JSON.stringify(raw), key);
+    if (!changed.success)
+      throw new APIError(constants.ErrorCode.ENCRYPTION_ERROR);
+    const revisions = mediaPinRevisions(row);
+    const profiles = new Map(revisions.profiles);
+    profiles.set(profileId, randomBytes(32).toString('hex'));
+    return this.writeConfig(getDb(), uuid, row, changed.data, {
+      mediaPinRevisions: {
+        config: getSimpleTextHash(changed.data),
+        base: revisions.base,
+        profiles: [...profiles.entries()],
+      },
+    });
+  }
+
   private static readAuthorizationRow(
     uuid: string
   ): Promise<AuthorizationRow | null> {
     return getDb().maybeOne<AuthorizationRow>(
-      sql`SELECT config, config_salt, password_hash FROM users WHERE uuid = ${uuid}`
+      sql`SELECT config, config_salt, password_hash, config_revision, media_pin_revisions
+          FROM users WHERE uuid = ${uuid}`
     );
+  }
+
+  /** All writers compare the same original state and commit atomically. */
+  private static async writeConfig(
+    db: Pick<ReturnType<typeof getDb>, 'exec'>,
+    uuid: string,
+    original: AuthorizationRow,
+    config: string,
+    change?: ConfigChange
+  ): Promise<boolean> {
+    const mediaRevisions = change?.mediaPinRevisions;
+    const result = await db.exec(sql`UPDATE users
+      SET config = ${config},
+          password_hash = ${change?.credentials?.hash ?? original.password_hash},
+          config_salt = ${change?.credentials?.salt ?? original.config_salt},
+          config_revision = ${randomUUID()},
+          media_pin_revisions = ${mediaRevisions ? JSON.stringify(mediaRevisions) : null},
+          updated_at = CURRENT_TIMESTAMP
+      WHERE uuid = ${uuid}
+        AND config_revision = ${original.config_revision}
+        AND config = ${original.config}
+        AND password_hash = ${original.password_hash}
+        AND config_salt = ${original.config_salt}`);
+    return result.rowCount === 1;
   }
 
   private static async loadRawUser(
@@ -376,7 +524,7 @@ export class UserRepository {
   private static async resolveConfigKey(
     uuid: string,
     password: string,
-    row: UserRow
+    row: Pick<UserRow, 'password_hash' | 'config_salt'>
   ): Promise<Buffer> {
     const cacheKey = `${uuid}:${getSimpleTextHash(
       `${password}:${appConfig.bootstrap.secretKey}`
@@ -386,12 +534,13 @@ export class UserRepository {
       return cached;
     }
 
-    let pending = derivingConfigKeys.get(cacheKey);
+    const derivationKey = `${cacheKey}:${row.password_hash}:${row.config_salt}`;
+    let pending = derivingConfigKeys.get(derivationKey);
     if (!pending) {
       pending = this.deriveConfigKey(cacheKey, password, row).finally(() =>
-        derivingConfigKeys.delete(cacheKey)
+        derivingConfigKeys.delete(derivationKey)
       );
-      derivingConfigKeys.set(cacheKey, pending);
+      derivingConfigKeys.set(derivationKey, pending);
     }
     return pending;
   }
@@ -399,7 +548,7 @@ export class UserRepository {
   private static async deriveConfigKey(
     cacheKey: string,
     password: string,
-    row: UserRow
+    row: Pick<UserRow, 'password_hash' | 'config_salt'>
   ): Promise<Buffer> {
     const isValid = await verifyHash(password, row.password_hash);
     if (!isValid) {
@@ -431,7 +580,7 @@ export class UserRepository {
    */
   private static async readCachedConfigKey(
     cacheKey: string,
-    row: UserRow
+    row: Pick<UserRow, 'password_hash' | 'config_salt'>
   ): Promise<Buffer | undefined> {
     const cached = await configKeyCache.get(cacheKey);
     if (!cached) return undefined;
@@ -503,15 +652,27 @@ export class UserRepository {
     config.variantSelectorLocation = undefined;
 
     const db = getDb();
-    const current = await db.maybeOne<UserRow>(
-      sql`SELECT config_salt, password_hash FROM users WHERE uuid = ${uuid}`
+    const current = await this.readAuthorizationRow(uuid);
+    if (!current) throw new APIError(constants.ErrorCode.USER_INVALID_DETAILS);
+    const key = await this.resolveConfigKey(uuid, password, current);
+    const stored = this.prepareLoadedConfig(
+      this.decryptConfigWithKey(current.config, key),
+      uuid
     );
-    if (!current) {
-      throw new APIError(constants.ErrorCode.USER_INVALID_DETAILS);
-    }
-    const isValid = await verifyHash(password, current.password_hash);
-    if (!isValid) {
-      throw new APIError(constants.ErrorCode.USER_INVALID_DETAILS);
+    // Normalize old drafts before comparing saved locks. An unchanged bcrypt
+    // hash is not an explicit PIN edit and must not restore a previous PIN.
+    migrateProfiles(config);
+    if (Array.isArray(config.profiles)) {
+      for (const profile of config.profiles) {
+        if (
+          typeof profile?.lock !== 'string' ||
+          !isProfileLockHash(profile.lock)
+        )
+          continue;
+        const previous = stored.profiles?.find(({ id }) => id === profile.id);
+        if (previous && previous.lock !== profile.lock)
+          throw new APIError(constants.ErrorCode.USER_CONFIG_CONFLICT);
+      }
     }
 
     let configToValidate: UserData = config;
@@ -558,9 +719,8 @@ export class UserRepository {
 
     try {
       await db.tx(async (tx) => {
-        await tx.exec(
-          sql`UPDATE users SET config = ${encryptedConfig}, updated_at = CURRENT_TIMESTAMP WHERE uuid = ${uuid}`
-        );
+        if (!(await this.writeConfig(tx, uuid, current, encryptedConfig)))
+          throw new APIError(constants.ErrorCode.USER_CONFIG_CONFLICT);
         await JellyfinAddressRepository.syncForUuid(
           tx,
           uuid,
@@ -640,9 +800,7 @@ export class UserRepository {
     const db = getDb();
 
     // Load + verify + decrypt outside the transaction.
-    const row = await db.maybeOne<UserRow>(
-      sql`SELECT config, config_salt, password_hash FROM users WHERE uuid = ${uuid}`
-    );
+    const row = await this.readAuthorizationRow(uuid);
     if (!row) {
       throw new APIError(constants.ErrorCode.USER_INVALID_DETAILS);
     }
@@ -676,14 +834,12 @@ export class UserRepository {
 
     try {
       await db.tx(async (tx) => {
-        await tx.exec(
-          sql`UPDATE users
-              SET password_hash = ${newPasswordHash},
-                  config = ${encryptedConfig},
-                  config_salt = ${newConfigSalt},
-                  updated_at = CURRENT_TIMESTAMP
-              WHERE uuid = ${uuid}`
-        );
+        if (
+          !(await this.writeConfig(tx, uuid, row, encryptedConfig, {
+            credentials: { hash: newPasswordHash, salt: newConfigSalt },
+          }))
+        )
+          throw new APIError(constants.ErrorCode.USER_CONFIG_CONFLICT);
         // Saved configurations hold the same blob as the install URL, so they
         // break on the next password change unless rotated with it.
         await ConfigProfileRepository.reencryptForUuid(

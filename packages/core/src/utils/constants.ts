@@ -5,6 +5,7 @@ export enum ErrorCode {
   // User API
   USER_ALREADY_EXISTS = 'USER_ALREADY_EXISTS',
   USER_INVALID_DETAILS = 'USER_INVALID_DETAILS',
+  USER_CONFIG_CONFLICT = 'USER_CONFIG_CONFLICT',
   USER_INVALID_CONFIG = 'USER_INVALID_CONFIG',
   USER_NEW_PASSWORD_TOO_SHORT = 'USER_NEW_PASSWORD_TOO_SHORT',
   USER_NEW_PASSWORD_TOO_SIMPLE = 'USER_NEW_PASSWORD_TOO_SIMPLE',
@@ -67,6 +68,10 @@ export const ErrorMap: Record<ErrorCode, ErrorDetails> = {
   [ErrorCode.USER_INVALID_DETAILS]: {
     statusCode: 400,
     message: 'Invalid UUID or password',
+  },
+  [ErrorCode.USER_CONFIG_CONFLICT]: {
+    statusCode: 409,
+    message: 'Configuration changed. Reload it and retry your changes.',
   },
   [ErrorCode.USER_INVALID_CONFIG]: {
     statusCode: 400,
