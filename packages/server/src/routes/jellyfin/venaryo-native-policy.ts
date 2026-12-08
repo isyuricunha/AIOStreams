@@ -171,6 +171,34 @@ export function projectHeaderMediatedSource(
   };
 }
 
+/** Untagged 8-bit progressive AVC can be copied without inventing color facts.
+ * Partial or conflicting color descriptions, HDR and transforms stay excluded. */
+function copiedH264Color(video: ExactSourceTrack): boolean {
+  if (
+    video.colorTransfer === 'bt709' &&
+    video.colorPrimaries === 'bt709' &&
+    video.colorSpace === 'bt709'
+  )
+    return true;
+  const side = video.reportedVideoSideData;
+  return (
+    video.colorTransfer === undefined &&
+    video.colorPrimaries === undefined &&
+    video.colorSpace === undefined &&
+    video.colorRange === undefined &&
+    video.fieldOrder === 'progressive' &&
+    video.bitDepth === 8 &&
+    video.chromaSubsampling === '420' &&
+    video.attachedPic === false &&
+    !!side &&
+    side.displayMatrixReported === false &&
+    side.rotateTagReported === false &&
+    side.rotationDegrees === undefined &&
+    side.hdrMarkers.length === 0 &&
+    side.types.every((type) => type.toLowerCase() === 'cpb properties')
+  );
+}
+
 function copiedH264(video: ExactSourceTrack): boolean {
   return (
     video.codec === 'h264' &&
@@ -178,9 +206,7 @@ function copiedH264(video: ExactSourceTrack): boolean {
       video.profile ?? ''
     ) &&
     video.pixelFormat === 'yuv420p' &&
-    video.colorTransfer === 'bt709' &&
-    video.colorPrimaries === 'bt709' &&
-    video.colorSpace === 'bt709' &&
+    copiedH264Color(video) &&
     !!video.level &&
     video.level <= 41 &&
     !!video.width &&

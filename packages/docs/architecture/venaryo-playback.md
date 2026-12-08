@@ -18,12 +18,12 @@ The eligible source is a server-resolved public HTTP(S) VOD file on a standard p
 
 | Mode | Video | Selected audio | Output |
 | --- | --- | --- | --- |
-| Remux | Copy eligible H.264, 8-bit SDR | Copy compatible mono/stereo AAC-LC, or no audio | MPEG-TS segments over HLS |
+| Remux | Copy eligible 8-bit H.264 (BT.709 or fully untagged) | Copy compatible mono/stereo AAC-LC, or no audio | MPEG-TS segments over HLS |
 | Audio only | Copy eligible H.264 | Convert mono/stereo AC-3, E-AC-3, FLAC, MP3 or Opus to AAC-LC | MPEG-TS HLS |
 | Video only | Convert eligible progressive SDR MPEG-2 in MPEG-TS or HEVC Main in MP4/MKV to H.264 | Copy eligible AAC when present | MPEG-TS HLS |
 | Full | Convert eligible progressive SDR MPEG-2 in MPEG-TS or HEVC Main in MP4/MKV to H.264 | Convert eligible AC-3 or E-AC-3 to AAC | MPEG-TS HLS |
 
-These are candidate shapes, not sufficient conditions. The exact probe and plan also enforce dimensions, profile, track selection, color information, and client capabilities. This is not a general-purpose HEVC/HDR/4K converter, adaptive bitrate ladder, subtitle burner, or hardware encoder service. The first-party path does not make those promises for external Jellyfin clients.
+Fully untagged H.264 is eligible for copy-only video paths when the probe positively identifies progressive 8-bit 4:2:0 video and reports no HDR or display transform markers. Missing color metadata remains unknown; remux does not assign a color standard. Partially tagged, conflicting or unsupported color descriptions remain outside this additional lane. This does not relax video encoding requirements. These are candidate shapes, not sufficient conditions. The exact probe and plan also enforce dimensions, profile, track selection, color information, and client capabilities. This is not a general-purpose HEVC/HDR/4K converter, adaptive bitrate ladder, subtitle burner, or hardware encoder service. The first-party path does not make those promises for external Jellyfin clients.
 
 ## HTTP observations and representation binding
 

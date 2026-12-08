@@ -400,6 +400,65 @@ describe('native Venaryo eligibility', () => {
     ).toBeUndefined();
   });
 
+  it('copies completely untagged progressive 8-bit H.264 without claiming a color standard', () => {
+    const [video, audio] = measured.tracks;
+    const untagged = {
+      ...video,
+      colorTransfer: undefined,
+      colorPrimaries: undefined,
+      colorSpace: undefined,
+      fieldOrder: 'progressive' as const,
+      bitDepth: 8,
+      chromaSubsampling: '420' as const,
+      reportedVideoSideData: {
+        types: [],
+        displayMatrixReported: false,
+        rotateTagReported: false,
+        hdrMarkers: [],
+      },
+    };
+    const source = { ...measured, tracks: [untagged, audio] };
+    expect(venaryoInitialPlan(source, device)).toMatchObject({
+      mode: 'remux',
+      video: { action: 'copy' },
+    });
+    expect(
+      venaryoAudioOnlyRequest(
+        { ...source, tracks: [untagged, { ...audio, codec: 'ac3' }] },
+        device
+      )
+    ).toMatchObject({ allowVideoCopy: true, allowVideoEncode: false });
+    for (const change of [
+      { colorTransfer: 'bt709' },
+      { colorTransfer: 'smpte2084' },
+      { colorRange: 'pc' as const },
+      { bitDepth: undefined },
+      { bitDepth: 10 },
+      { fieldOrder: undefined },
+      { fieldOrder: 'tt' as const },
+      { reportedVideoSideData: undefined },
+      {
+        reportedVideoSideData: {
+          ...untagged.reportedVideoSideData,
+          hdrMarkers: ['mastering-display' as const],
+        },
+      },
+      {
+        reportedVideoSideData: {
+          ...untagged.reportedVideoSideData,
+          displayMatrixReported: true,
+          types: ['Display Matrix'],
+        },
+      },
+    ])
+      expect(
+        venaryoInitialPlan(
+          { ...source, tracks: [{ ...untagged, ...change }, audio] },
+          device
+        )
+      ).toBeUndefined();
+  });
+
   it('refuses unproven colors, unsupported/unknown audio, subtitles and missing selected tracks', () => {
     const [video, audio] = measured.tracks;
     for (const tracks of [
@@ -852,7 +911,7 @@ describe('automatic remux profile eligibility before touching the add-on', () =>
 // Exercise policy -> actual probe -> native capability discovery -> exact HLS worker.
 // Owned clips contain only synthetic test patterns and audio. No network or service credentials.
 it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
-  'copies every decoded H.264 frame and converts FLAC, MP3 and Opus mono/stereo to AAC-LC',
+  'preserves H.264 frames for tagged audio conversion and untagged remux/audio-only media',
   async () => {
     const { HlsWorker } = await import(
       new URL('../../../../core/dist/playback/hls-worker.js', import.meta.url)
@@ -893,147 +952,192 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
         .filter((line) => /^\d+,/.test(line))
         .map((line) => line.split(',').at(-1)?.trim());
     try {
-      for (const [codec, encoder] of [
-        ['flac', 'flac'],
-        ['mp3', 'libmp3lame'],
-        ['opus', 'libopus'],
-      ] as const) {
-        for (const channels of [1, 2]) {
-          const name = `${codec}-${channels}`;
-          const path = join(root, `${name}.mkv`);
+      const tagged = (
+        [
+          ['flac', 'flac'],
+          ['mp3', 'libmp3lame'],
+          ['opus', 'libopus'],
+        ] as const
+      ).flatMap(([codec, encoder]) =>
+        [1, 2].map((channels) => ({
+          codec,
+          encoder,
+          channels,
+          suffix: 'mkv',
+          tagged: true,
+        }))
+      );
+      const untagged = (['mkv', 'mp4', 'ts'] as const).flatMap((suffix) =>
+        (['aac', 'ac3'] as const).map((codec) => ({
+          codec,
+          encoder: codec,
+          channels: 2,
+          suffix,
+          tagged: false,
+        }))
+      );
+      for (const { codec, encoder, channels, suffix, tagged: hasColorTags } of [
+        ...tagged,
+        ...untagged,
+      ]) {
+        const name = `${codec}-${channels}-${suffix}-${hasColorTags ? 'tagged' : 'untagged'}`;
+        const path = join(root, `${name}.${suffix}`);
+        native(ffmpeg, [
+          '-nostdin',
+          '-v',
+          'error',
+          '-xerror',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=160x96:rate=12',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:sample_rate=48000',
+          '-t',
+          '4',
+          '-c:v',
+          'libx264',
+          '-g',
+          '12',
+          '-threads:v',
+          '1',
+          '-pix_fmt',
+          'yuv420p',
+          ...(hasColorTags
+            ? [
+                '-color_primaries',
+                'bt709',
+                '-color_trc',
+                'bt709',
+                '-colorspace',
+                'bt709',
+              ]
+            : []),
+          '-c:a',
+          encoder,
+          '-ac',
+          String(channels),
+          path,
+        ]);
+        const reader = {
+          size: (await stat(path)).size,
+          async open(start: number, end: number, signal: AbortSignal) {
+            return createReadStream(path, { start, end: end - 1, signal });
+          },
+        };
+        const observation: ExactSourceObservation = await prober.probe(reader);
+        const audio = observation.tracks.find(
+          (track) => track.type === 'audio'
+        );
+        expect(audio).toMatchObject({ codec, channels });
+        const video = observation.tracks.find(
+          (track) => track.type === 'video'
+        );
+        expect(video).toBeDefined();
+        if (!hasColorTags)
+          expect(video).toMatchObject({
+            colorTransfer: undefined,
+            colorPrimaries: undefined,
+            colorSpace: undefined,
+            colorRange: undefined,
+          });
+        const request =
+          codec === 'aac'
+            ? undefined
+            : venaryoAudioOnlyRequest(observation, device);
+        if (codec !== 'aac') expect(request, name).toBeDefined();
+        const plan =
+          codec === 'aac'
+            ? venaryoInitialPlan(observation, device)
+            : request
+              ? venaryoAudioOnlyPlan(
+                  request,
+                  await software.candidate(observation, request, life.signal)
+                )
+              : undefined;
+        expect(plan, name).toMatchObject({
+          mode: codec === 'aac' ? 'remux' : 'audio-only',
+          video: { action: 'copy', codec: 'h264' },
+          audio: { action: codec === 'aac' ? 'copy' : 'encode', codec: 'aac' },
+        });
+        if (!plan)
+          throw new Error('Expected an available native audio-only plan');
+        const artifact = await worker.package(
+          {
+            reader,
+            format: observation.format,
+            durationSeconds: observation.durationSeconds,
+          },
+          plan
+        );
+        try {
+          const dest = join(root, name);
+          await mkdir(dest);
+          const manifest = await artifact.open('index.m3u8');
+          if (!manifest) throw new Error('Expected HLS manifest');
+          const list = Buffer.concat(
+            await manifest.stream.toArray()
+          ).toString();
+          expect(list).toContain('#EXT-X-ENDLIST');
+          const playlist = join(dest, 'index.m3u8');
+          await writeFile(playlist, list);
+          const segments = list
+            .split('\n')
+            .filter((line) => /^segment-\d+\.ts$/.test(line));
+          expect(segments.length).toBeGreaterThan(0);
+          for (const segment of segments) {
+            const file = await artifact.open(segment);
+            if (!file) throw new Error('Expected HLS segment');
+            await pipeline(file.stream, createWriteStream(join(dest, segment)));
+          }
+          const { streams } = JSON.parse(
+            native(ffprobe, [
+              '-v',
+              'error',
+              '-show_entries',
+              'stream=codec_name,profile,channels,sample_rate,color_range,color_space,color_transfer,color_primaries',
+              '-of',
+              'json',
+              playlist,
+            ])
+          );
+          expect(streams).toEqual([
+            expect.objectContaining({ codec_name: 'h264' }),
+            expect.objectContaining({
+              codec_name: 'aac',
+              profile: 'LC',
+              channels,
+              sample_rate: '48000',
+            }),
+          ]);
+          if (!hasColorTags)
+            for (const field of [
+              'color_range',
+              'color_space',
+              'color_transfer',
+              'color_primaries',
+            ])
+              expect([undefined, 'unknown']).toContain(streams[0][field]);
+          const originalFrames = hashes(path);
+          expect(originalFrames.length).toBe(48);
+          expect(hashes(playlist), name).toEqual(originalFrames);
           native(ffmpeg, [
             '-nostdin',
             '-v',
             'error',
             '-xerror',
-            '-f',
-            'lavfi',
             '-i',
-            'testsrc2=size=160x96:rate=12',
+            playlist,
+            '-map',
+            '0:a:0',
             '-f',
-            'lavfi',
-            '-i',
-            'sine=frequency=440:sample_rate=48000',
-            '-t',
-            '4',
-            '-c:v',
-            'libx264',
-            '-g',
-            '12',
-            '-threads:v',
-            '1',
-            '-pix_fmt',
-            'yuv420p',
-            '-color_primaries',
-            'bt709',
-            '-color_trc',
-            'bt709',
-            '-colorspace',
-            'bt709',
-            '-c:a',
-            encoder,
-            '-ac',
-            String(channels),
-            path,
+            'null',
+            '-',
           ]);
-          const reader = {
-            size: (await stat(path)).size,
-            async open(start: number, end: number, signal: AbortSignal) {
-              return createReadStream(path, { start, end: end - 1, signal });
-            },
-          };
-          const observation: ExactSourceObservation =
-            await prober.probe(reader);
-          const audio = observation.tracks.find(
-            (track) => track.type === 'audio'
-          );
-          expect(audio).toMatchObject({ codec, channels });
-          const request = venaryoAudioOnlyRequest(observation, device);
-          expect(request, name).toBeDefined();
-          if (!request) throw new Error('Expected exact audio-only policy');
-          const candidate = await software.candidate(
-            observation,
-            request,
-            life.signal
-          );
-          const plan = venaryoAudioOnlyPlan(request, candidate);
-          expect(plan, name).toMatchObject({
-            mode: 'audio-only',
-            video: { action: 'copy', codec: 'h264' },
-            audio: { action: 'encode', codec: 'aac' },
-          });
-          if (!plan)
-            throw new Error('Expected an available native audio-only plan');
-          const artifact = await worker.package(
-            {
-              reader,
-              format: observation.format,
-              durationSeconds: observation.durationSeconds,
-            },
-            plan
-          );
-          try {
-            const dest = join(root, name);
-            await mkdir(dest);
-            const manifest = await artifact.open('index.m3u8');
-            if (!manifest) throw new Error('Expected HLS manifest');
-            const list = Buffer.concat(
-              await manifest.stream.toArray()
-            ).toString();
-            expect(list).toContain('#EXT-X-ENDLIST');
-            const playlist = join(dest, 'index.m3u8');
-            await writeFile(playlist, list);
-            const segments = list
-              .split('\n')
-              .filter((line) => /^segment-\d+\.ts$/.test(line));
-            expect(segments.length).toBeGreaterThan(0);
-            for (const segment of segments) {
-              const file = await artifact.open(segment);
-              if (!file) throw new Error('Expected HLS segment');
-              await pipeline(
-                file.stream,
-                createWriteStream(join(dest, segment))
-              );
-            }
-            const { streams } = JSON.parse(
-              native(ffprobe, [
-                '-v',
-                'error',
-                '-show_entries',
-                'stream=codec_name,profile,channels,sample_rate',
-                '-of',
-                'json',
-                playlist,
-              ])
-            );
-            expect(streams).toEqual([
-              expect.objectContaining({ codec_name: 'h264' }),
-              expect.objectContaining({
-                codec_name: 'aac',
-                profile: 'LC',
-                channels,
-                sample_rate: '48000',
-              }),
-            ]);
-            const originalFrames = hashes(path);
-            expect(originalFrames.length).toBe(48);
-            expect(hashes(playlist), name).toEqual(originalFrames);
-            native(ffmpeg, [
-              '-nostdin',
-              '-v',
-              'error',
-              '-xerror',
-              '-i',
-              playlist,
-              '-map',
-              '0:a:0',
-              '-f',
-              'null',
-              '-',
-            ]);
-          } finally {
-            await artifact.release();
-          }
+        } finally {
+          await artifact.release();
         }
       }
     } finally {

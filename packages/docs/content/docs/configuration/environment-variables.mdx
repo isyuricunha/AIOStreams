@@ -120,9 +120,12 @@ Proxied and service-backed streams, torrents, Usenet, and live/playlist sources
 remain outside this path.
 
 The browser must support MPEG-TS HLS playback with the emitted codecs. Remux
-and `audio-only` require independently measured H.264 SDR video (8-bit 4:2:0,
-BT.709, up to 1080p and level 4.1). Remux can copy compatible AAC-LC mono or
-stereo audio when audio is selected. Original direct playback and legacy routes
+and `audio-only` copy independently measured H.264 video (8-bit 4:2:0,
+up to 1080p and level 4.1). The established BT.709 lane remains available.
+Fully untagged progressive video is also eligible when the probe reports no HDR
+or display transform markers. Missing color metadata is not assigned a color
+standard, and partially tagged video does not qualify for this additional lane.
+Remux can copy compatible AAC-LC mono or stereo audio when audio is selected. Original direct playback and legacy routes
 are unchanged.
 
 #### Native software conversion
