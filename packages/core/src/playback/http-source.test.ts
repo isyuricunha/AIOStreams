@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import { request } from 'undici';
+import { ExactSourceProber } from './exact-source-probe.js';
 import { test } from 'node:test';
 import { StreamHealthEngine, type HealthSource } from './health.js';
 import {
@@ -676,4 +681,381 @@ test('a redirected representation validator travels only to the exact issuing UR
     resolvedSource.url,
     destination,
   ]);
+});
+
+const oldModified = 'Mon, 07 Dec 2026 12:00:00 GMT';
+const responseDate = 'Mon, 07 Dec 2026 12:02:00 GMT';
+
+function datedPartial(
+  start: number,
+  end: number,
+  extra: Record<string, string> = {}
+) {
+  return response(
+    206,
+    {
+      'content-range': `bytes ${start}-${end - 1}/${media.length}`,
+      'content-length': String(end - start),
+      'last-modified': oldModified,
+      date: responseDate,
+      ...extra,
+    },
+    Readable.from([media.subarray(start, end)])
+  );
+}
+
+test('public progressive source accepts a sufficiently old Last-Modified without ETag, conditionally reading the same bytes', async () => {
+  let reads = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url, headers) => {
+      assert.equal(url.href, resolvedSource.url);
+      if (++reads === 1) {
+        assert.equal(headers['if-unmodified-since'], undefined);
+        return datedPartial(0, 4096);
+      }
+      assert.equal(headers['if-unmodified-since'], oldModified);
+      assert.equal(headers['if-match'], undefined);
+      return datedPartial(16, 32);
+    }
+  );
+  const file = await reader.openProgressiveReader(resolvedSource, signal());
+  const stream = await file.open(16, 32, signal());
+  assert.deepEqual(
+    Buffer.concat(await stream.toArray()),
+    media.subarray(16, 32)
+  );
+  assert.equal(reads, 2);
+});
+
+test('public Last-Modified fallback rejects absent, weak, ambiguous and too-recent validators', async () => {
+  for (const extra of [
+    { etag: 'W/"fixture"' },
+    { etag: 'invalid' },
+    { date: oldModified },
+    { date: 'Mon, 07 Dec 2026 12:00:59 GMT' },
+    { date: 'invalid' },
+    { date: 'Sat, 01 Jan 10000 00:00:00 GMT' },
+    { 'last-modified': '2026-12-07' },
+    { 'last-modified': '' },
+  ]) {
+    const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+      datedPartial(0, 4096, extra)
+    );
+    await assert.rejects(
+      reader.openProgressiveReader(resolvedSource, signal()),
+      reason('missing-validator')
+    );
+  }
+  const strict = createHttpSourceOperations([grant], {}, async () =>
+    datedPartial(0, 4096)
+  );
+  await assert.rejects(
+    strict.openProgressiveReader(source, signal()),
+    reason('invalid-range')
+  );
+});
+
+test('date-validated ranges fail before delivery if the validator, size or conditional status changes', async () => {
+  for (const next of [
+    () =>
+      datedPartial(16, 32, {
+        'last-modified': 'Mon, 07 Dec 2026 12:01:00 GMT',
+      }),
+    () => datedPartial(16, 32, { etag: '"different"' }),
+    () => datedPartial(16, 32, { 'last-modified': '' }),
+    () => datedPartial(16, 32, { 'content-range': 'bytes 16-31/5121' }),
+    () => response(412),
+  ]) {
+    let count = 0;
+    const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+      ++count === 1 ? datedPartial(0, 4096) : next()
+    );
+    const file = await reader.openProgressiveReader(resolvedSource, signal());
+    await assert.rejects(file.open(16, 32, signal()), reason('changed'));
+  }
+});
+
+test('date validator stays scoped to the exact final redirect URL', async () => {
+  const destination = 'https://cdn.example/file';
+  let reads = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url, headers) => {
+      if (url.href === resolvedSource.url) {
+        assert.equal(headers['if-unmodified-since'], undefined);
+        return response(302, { location: destination });
+      }
+      assert.equal(url.href, destination);
+      if (++reads === 1) {
+        assert.equal(headers['if-unmodified-since'], undefined);
+        return datedPartial(0, 4096);
+      }
+      assert.equal(headers['if-unmodified-since'], oldModified);
+      return datedPartial(16, 32);
+    }
+  );
+  const file = await reader.openProgressiveReader(resolvedSource, signal());
+  assert.deepEqual(
+    Buffer.concat(await (await file.open(16, 32, signal())).toArray()),
+    media.subarray(16, 32)
+  );
+  assert.equal(reads, 2);
+});
+
+test('public health recognizes an HLS prefix without following playlist entries or admitting it to progressive processing', async () => {
+  const playlist = Buffer.from(
+    '#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4,\nhttps://other.example/segment.ts\n'
+  );
+  let calls = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url) => {
+      assert.equal(url.href, resolvedSource.url);
+      calls++;
+      return response(
+        200,
+        { 'content-type': 'application/vnd.apple.mpegurl' },
+        Readable.from([playlist])
+      );
+    }
+  );
+  const health = await new StreamHealthEngine(reader.probeTransport).probe(
+    resolvedSource
+  );
+  assert.equal(health.verdict, 'reachable-media-candidate');
+  assert.ok(
+    health.verdict === 'reachable-media-candidate' && health.medium === 'hls'
+  );
+  assert.equal(calls, 1);
+  await assert.rejects(
+    reader.openProgressiveReader(resolvedSource, signal()),
+    reason('unsupported-media')
+  );
+  assert.equal(calls, 2);
+});
+
+test('attachment delivery remains a media candidate without leaking upstream filenames', async () => {
+  const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+    response(
+      200,
+      {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="fixture-secret.mp4"',
+      },
+      Readable.from([media])
+    )
+  );
+  const health = await new StreamHealthEngine(reader.probeTransport).probe(
+    resolvedSource
+  );
+  assert.equal(health.verdict, 'reachable-media-candidate');
+  assert.equal(health.disposition, 'attachment');
+  assert.doesNotMatch(JSON.stringify(health), /fixture-secret/);
+  assert.equal(health.range, 'ignored');
+});
+
+test('public opening diagnoses Range, missing validators, provider documents and status separately', async () => {
+  const cases = [
+    [() => response(200, {}, Readable.from([media])), 'range-ignored'],
+    [() => partial(0, 4096, 'W/"fixture"'), 'missing-validator'],
+    [
+      () =>
+        response(
+          200,
+          { 'content-type': 'video/mp4' },
+          Readable.from([Buffer.from('<html>denied</html>')])
+        ),
+      'error-document',
+    ],
+    [
+      () =>
+        response(200, {}, Readable.from([Buffer.from('{"error":"network"}')])),
+      'error-document',
+    ],
+    [() => response(403), 'access-denied'],
+    [() => response(404), 'missing'],
+    [() => response(503), 'http-status'],
+  ] as const;
+  for (const [makeResponse, expected] of cases) {
+    const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+      makeResponse()
+    );
+    const result = await reader.inspectProgressiveOpening(resolvedSource, {
+      signal: signal(),
+    });
+    assert.deepEqual(result, { kind: 'inconclusive', reason: expected });
+  }
+});
+
+test(
+  'real HTTP range responses without ETag feed native FFprobe with a date-bound representation',
+  {
+    timeout: 30_000,
+    skip: ['/usr/bin/ffmpeg', '/usr/bin/ffprobe'].some(
+      (bin) =>
+        spawnSync(bin, ['-version'], { timeout: 2000, stdio: 'ignore' })
+          .status !== 0
+    ),
+  },
+  async () => {
+    const fixture = spawnSync(
+      '/usr/bin/ffmpeg',
+      [
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x96:rate=12',
+        '-t',
+        '2',
+        '-c:v',
+        'libx264',
+        '-threads:v',
+        '1',
+        '-an',
+        '-movflags',
+        'frag_keyframe+empty_moov',
+        '-f',
+        'mp4',
+        'pipe:1',
+      ],
+      { timeout: 10_000, maxBuffer: 1024 * 1024 }
+    );
+    assert.equal(fixture.status, 0, fixture.stderr?.toString());
+    const bytes = fixture.stdout;
+    assert(bytes.length > 4096);
+    const received: Array<{ range: string; condition?: string }> = [];
+    let rejectAfter: number | undefined;
+    const server = createServer((req, res) => {
+      const range = req.headers.range ?? '';
+      if (rejectAfter !== undefined && received.length >= rejectAfter) {
+        res.writeHead(412).end();
+        return;
+      }
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      received.push({ range, condition: req.headers['if-unmodified-since'] });
+      if (!match) {
+        res.writeHead(400).end();
+        return;
+      }
+      if (
+        req.headers['if-unmodified-since'] &&
+        req.headers['if-unmodified-since'] !== oldModified
+      ) {
+        res.writeHead(412).end();
+        return;
+      }
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]) + 1, bytes.length);
+      res.writeHead(206, {
+        date: responseDate,
+        'last-modified': oldModified,
+        'content-range': `bytes ${start}-${end - 1}/${bytes.length}`,
+        'content-length': end - start,
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="fixture.mp4"',
+      });
+      res.end(bytes.subarray(start, end));
+    });
+    const listening = once(server, 'listening');
+    server.listen(0, '127.0.0.1');
+    await listening;
+    const address = server.address();
+    assert(address && typeof address === 'object');
+    const probe = new ExactSourceProber({ ffprobePath: '/usr/bin/ffprobe' });
+    try {
+      // Test-only wire adapter to an owned loopback fixture. Production public
+      // reader still rejects loopback and uses restricted socket DNS resolution.
+      const reader = createHttpSourceOperations(
+        [],
+        resolvedOptions,
+        async (_, url, headers, abort) => {
+          assert.equal(url.href, resolvedSource.url);
+          return request(`http://127.0.0.1:${address.port}/fixture`, {
+            method: 'GET',
+            headers,
+            signal: abort,
+          });
+        }
+      );
+      const file = await reader.openProgressiveReader(resolvedSource, signal());
+      const observed = await probe.probe(file);
+      assert.equal(observed.container, 'mp4');
+      assert.equal(observed.tracks[0].codec, 'h264');
+      assert.equal(observed.size, bytes.length);
+      assert(received.length >= 2);
+      assert.equal(received[0].condition, undefined);
+      assert(received.slice(1).every((r) => r.condition === oldModified));
+      // Allow the second probe's prefix; fail the native FFprobe's subsequent HTTP request.
+      rejectAfter = received.length + 1;
+      await assert.rejects(
+        probe.probe(file),
+        (error: unknown) =>
+          error instanceof Error &&
+          'httpReason' in error &&
+          error.httpReason === 'changed'
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+);
+
+test('ambiguous advisory headers cannot invalidate a media prefix or a strong ETag opening', async () => {
+  const make = () => {
+    const part = partial(0, 4096);
+    return {
+      ...part,
+      headers: {
+        ...part.headers,
+        'content-disposition': ['inline', 'attachment'],
+        'last-modified': [oldModified, oldModified],
+        date: [responseDate, responseDate],
+      },
+    };
+  };
+  const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+    make()
+  );
+  const health = await new StreamHealthEngine(reader.probeTransport).probe(
+    resolvedSource
+  );
+  assert.equal(health.verdict, 'reachable-media-candidate');
+  assert.equal(health.disposition, undefined);
+  const opened = await reader.openProgressiveReader(resolvedSource, signal());
+  assert.equal(opened.size, media.length);
+  const noTag = createHttpSourceOperations([], resolvedOptions, async () => {
+    const part = make();
+    return { ...part, headers: { ...part.headers, etag: undefined } };
+  });
+  assert.equal(
+    (await new StreamHealthEngine(noTag.probeTransport).probe(resolvedSource))
+      .verdict,
+    'reachable-media-candidate'
+  );
+});
+
+test('public status failures after opening remain distinct from invalid ranges', async () => {
+  for (const [status, expected] of [
+    [401, 'access-denied'],
+    [403, 'access-denied'],
+    [404, 'missing'],
+    [410, 'missing'],
+    [503, 'http-status'],
+    [200, 'range-ignored'],
+  ] as const) {
+    let count = 0;
+    const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+      ++count === 1 ? partial(0, 4096) : response(status)
+    );
+    const file = await reader.openProgressiveReader(resolvedSource, signal());
+    await assert.rejects(file.open(16, 32, signal()), reason(expected));
+  }
 });

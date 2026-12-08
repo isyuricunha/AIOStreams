@@ -73,6 +73,12 @@ export class HttpSourceError extends Error {
       | 'timeout'
       | 'transport'
       | 'invalid-range'
+      | 'range-ignored'
+      | 'missing-validator'
+      | 'access-denied'
+      | 'missing'
+      | 'http-status'
+      | 'error-document'
       | 'changed'
       | 'unsupported-media'
   ) {
@@ -299,6 +305,18 @@ function discard(body: WireBody): void {
   body.destroy();
 }
 
+function publicStatusError(status: number): HttpSourceError {
+  return new HttpSourceError(
+    status === 401 || status === 403
+      ? 'access-denied'
+      : status === 404 || status === 410
+        ? 'missing'
+        : status === 412
+          ? 'changed'
+          : 'http-status'
+  );
+}
+
 function singleHeader(
   response: WireResponse,
   name: string
@@ -308,11 +326,56 @@ function singleHeader(
   return value;
 }
 
-type MediaRange = { size: number; length: number; etag?: string };
+type RepresentationValidator =
+  | { readonly kind: 'etag'; readonly value: string }
+  | { readonly kind: 'last-modified'; readonly value: string };
+
+type MediaRange = {
+  size: number;
+  length: number;
+  validator?: RepresentationValidator;
+};
+
+/** Accept only canonical IMF-fixdate. Never rely on Date.parse's permissive input formats. */
+function httpDate(value: string | undefined): number | undefined {
+  if (
+    !value ||
+    !/^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/.test(
+      value
+    )
+  )
+    return undefined;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toUTCString() === value
+    ? time
+    : undefined;
+}
+
+function representationValidator(
+  response: WireResponse,
+  publicSource: boolean
+): RepresentationValidator | undefined {
+  const tag = singleHeader(response, 'etag');
+  if (tag && /^"[\x21\x23-\x7e]{1,254}"$/.test(tag))
+    return { kind: 'etag', value: tag };
+  // A weak or malformed ETag is not permission to downgrade the validator.
+  // The private/explicit-grant lane continues to require a strong ETag.
+  if (!publicSource || tag !== undefined) return undefined;
+  const modified = singleHeader(response, 'last-modified');
+  const last = httpDate(modified);
+  const date = httpDate(singleHeader(response, 'date'));
+  // RFC 9110 §8.8.2.2 permits a sufficiently separated Date/Last-Modified
+  // pair as a strong validator. Use a conservative 60-second margin.
+  if (last === undefined || date === undefined || date - last < 60_000)
+    return undefined;
+  return { kind: 'last-modified', value: modified! };
+}
 function validRange(
   response: WireResponse,
   start: number,
-  end: number
+  end: number,
+  publicSource = false,
+  inspectValidator = true
 ): MediaRange {
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(
     singleHeader(response, 'content-range') ?? ''
@@ -332,10 +395,13 @@ function validRange(
   ) {
     throw new HttpSourceError('invalid-range');
   }
-  const rawTag = singleHeader(response, 'etag');
-  const etag =
-    rawTag && /^"[\x21\x23-\x7e]{1,254}"$/.test(rawTag) ? rawTag : undefined;
-  return { size, length, etag };
+  return {
+    size,
+    length,
+    ...(inspectValidator && {
+      validator: representationValidator(response, publicSource),
+    }),
+  };
 }
 
 function mime(response: WireResponse): string | undefined {
@@ -487,7 +553,10 @@ export function createHttpSourceOperations(
     start: number,
     end: number,
     signal: AbortSignal,
-    validator?: { readonly url: string; readonly etag: string }
+    validator?: {
+      readonly url: string;
+      readonly value: RepresentationValidator;
+    }
   ): Promise<Connection> {
     let current = source.url;
     let grant = source.grant;
@@ -504,7 +573,9 @@ export function createHttpSourceOperations(
         {
           ...headers,
           ...(validator?.url === current.href
-            ? { 'if-match': validator.etag }
+            ? validator.value.kind === 'etag'
+              ? { 'if-match': validator.value.value }
+              : { 'if-unmodified-since': validator.value.value }
             : {}),
         },
         signal
@@ -560,7 +631,11 @@ export function createHttpSourceOperations(
       );
       body = response.body;
       if (response.statusCode !== 200 && response.statusCode !== 206) {
-        if (requireRange) throw new HttpSourceError('invalid-range');
+        if (requireRange) {
+          if (!source.grant.resolvedPublic)
+            throw new HttpSourceError('invalid-range');
+          throw publicStatusError(response.statusCode);
+        }
         if (response.statusCode < 200 || response.statusCode > 599)
           throw new HttpSourceError('transport');
         return { status: response.statusCode, prefix: undefined };
@@ -569,13 +644,22 @@ export function createHttpSourceOperations(
       if (encoding && encoding.toLowerCase() !== 'identity')
         throw new HttpSourceError('unsupported-media');
       const contentType = mime(response);
-      if (isManifest(contentType))
+      if (
+        isManifest(contentType) &&
+        (requireRange || !source.grant.resolvedPublic)
+      )
         throw new HttpSourceError('unsupported-media');
       const range =
         response.statusCode === 206
-          ? validRange(response, 0, bytes)
+          ? validRange(
+              response,
+              0,
+              bytes,
+              source.grant.resolvedPublic === true,
+              requireRange
+            )
           : undefined;
-      if (requireRange && !range?.etag)
+      if (requireRange && !range?.validator && !source.grant.resolvedPublic)
         throw new HttpSourceError('invalid-range');
       const prefix = Buffer.alloc(range?.length ?? bytes);
       let written = 0;
@@ -593,14 +677,41 @@ export function createHttpSourceOperations(
       if (range && written !== range.length)
         throw new HttpSourceError('invalid-range');
       const sample = prefix.subarray(0, written);
-      // This first path deliberately supports only progressive sources. Do not return playlist content for probing.
-      if (/^\s*#EXTM3U\b/i.test(sample.toString('utf8')))
+      // Public health probes may recognize a playlist prefix, but never
+      // expand it or admit it to the progressive FFmpeg reader.
+      if (
+        (requireRange || !source.grant.resolvedPublic) &&
+        /^\s*#EXTM3U\b/i.test(sample.toString('utf8'))
+      )
         throw new HttpSourceError('unsupported-media');
+      if (requireRange && source.grant.resolvedPublic) {
+        const text = sample.toString('utf8').trimStart();
+        if (
+          !isProgressive(sample) &&
+          (/^<(?:!doctype\s+html\b|html\b|head\b|body\b)/i.test(text) ||
+            /^(?:\{\s*(?:"|\})|\[\s*(?:\{|\]|"))/.test(text))
+        )
+          throw new HttpSourceError('error-document');
+        if (!isProgressive(sample))
+          throw new HttpSourceError('unsupported-media');
+        if (!range) throw new HttpSourceError('range-ignored');
+        if (!range.validator) throw new HttpSourceError('missing-validator');
+      }
+      // Advisory metadata must never prevent otherwise valid playback.
+      const rawDisposition = response.headers['content-disposition'];
+      const disposition =
+        typeof rawDisposition === 'string'
+          ? rawDisposition.split(';')[0].trim().toLowerCase()
+          : undefined;
       return {
         status: response.statusCode,
         prefix: sample,
         range,
         contentType,
+        disposition:
+          disposition === 'attachment' || disposition === 'inline'
+            ? disposition
+            : undefined,
         finalUrl,
       };
     } catch (error) {
@@ -621,11 +732,11 @@ export function createHttpSourceOperations(
     if (
       !result.prefix ||
       !isProgressive(result.prefix) ||
-      !result.range?.etag ||
+      !result.range?.validator ||
       !result.finalUrl
     )
       throw new HttpSourceError('unsupported-media');
-    const { size, etag } = result.range;
+    const { size, validator } = result.range;
     const expectedUrl = result.finalUrl;
     return Object.freeze({
       size,
@@ -647,7 +758,7 @@ export function createHttpSourceOperations(
             start,
             end,
             lifetime.signal,
-            { url: expectedUrl, etag }
+            { url: expectedUrl, value: validator }
           );
           const response = connection.response;
           body = response.body;
@@ -656,8 +767,21 @@ export function createHttpSourceOperations(
             connection.finalUrl !== expectedUrl
           )
             throw new HttpSourceError('changed');
-          const observed = validRange(response, start, end);
-          if (observed.size !== size || observed.etag !== etag)
+          if (authorized.grant.resolvedPublic && response.statusCode !== 206)
+            throw response.statusCode === 200
+              ? new HttpSourceError('range-ignored')
+              : publicStatusError(response.statusCode);
+          const observed = validRange(
+            response,
+            start,
+            end,
+            authorized.grant.resolvedPublic === true
+          );
+          if (
+            observed.size !== size ||
+            observed.validator?.kind !== validator.kind ||
+            observed.validator.value !== validator.value
+          )
             throw new HttpSourceError('changed');
           const encoding = singleHeader(response, 'content-encoding');
           if (
@@ -728,6 +852,9 @@ export function createHttpSourceOperations(
               : {}),
             ...(result.contentType
               ? { 'content-type': result.contentType }
+              : {}),
+            ...(result.disposition
+              ? { 'content-disposition': result.disposition }
               : {}),
           },
         }

@@ -45,6 +45,8 @@ type Classification =
 export type StreamHealth = Readonly<
   Classification & {
     range: 'supported' | 'ignored' | 'unknown';
+    /** Only a safe disposition category, never an upstream filename. */
+    disposition?: 'inline' | 'attachment';
     observedAt: number;
     latencyMs: number;
   }
@@ -74,11 +76,13 @@ const unsupported = {
 function observed(
   start: number,
   value: Classification,
-  range: StreamHealth['range'] = 'unknown'
+  range: StreamHealth['range'] = 'unknown',
+  disposition?: StreamHealth['disposition']
 ): StreamHealth {
   return Object.freeze({
     ...value,
     range,
+    ...(disposition ? { disposition } : {}),
     observedAt: Date.now(),
     latencyMs: Math.max(0, Math.round(performance.now() - start)),
   });
@@ -216,6 +220,11 @@ async function inspect(
   if (signal.aborted) return observed(start, cancelled);
   if (status === 206 && prefix.length !== budget)
     return observed(start, invalidRange);
+  const disposition = response.headers
+    .get('content-disposition')
+    ?.split(';')[0]
+    .trim()
+    .toLowerCase();
   return observed(
     start,
     classify(
@@ -225,7 +234,10 @@ async function inspect(
         .trim()
         .toLowerCase()
     ),
-    range
+    range,
+    disposition === 'attachment' || disposition === 'inline'
+      ? disposition
+      : undefined
   );
 }
 

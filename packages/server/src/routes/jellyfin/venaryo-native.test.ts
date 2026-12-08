@@ -19,6 +19,19 @@ const { playerOrigin, publicGrant, privateGrant } = vi.hoisted(() => {
 });
 const harness = vi.hoisted(() => ({
   playbackLog: vi.fn(),
+  exactError: class extends Error {
+    constructor(
+      readonly code: string,
+      readonly httpReason?: string
+    ) {
+      super('fixture probe error');
+    }
+  },
+  httpError: class extends Error {
+    constructor(readonly reason: string) {
+      super('fixture sensitive URL');
+    }
+  },
   config: {
     jellyfin: { enabled: true },
     bootstrap: {
@@ -56,6 +69,8 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock('@aiostreams/core', () => ({
   config: harness.config,
+  HttpSourceError: harness.httpError,
+  ExactSourceProbeError: harness.exactError,
   PLAYBACK_MEMO_TTL: 4 * 60 * 60,
   createLogger: () => ({
     info: harness.playbackLog,
@@ -398,6 +413,46 @@ describe('named Venaryo prepare diagnostics', () => {
     );
     expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toMatch(
       /fixture-private-addon|media\.example/
+    );
+  });
+
+  it.each([
+    'range-ignored',
+    'missing-validator',
+    'access-denied',
+    'error-document',
+    'timeout',
+  ] as const)(
+    'logs typed HTTP admission failure without leaking a URL (%s)',
+    async (reason) => {
+      const { prepare, lease } = configureNativeFixture([]);
+      const raw = new harness.httpError(reason);
+      lease.observe.mockRejectedValueOnce(raw);
+      await expect(prepare()).rejects.toBe(raw);
+      expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          reason: `mediated-http-${reason}`,
+          result: 'failed',
+        }),
+        'Venaryo playback'
+      );
+      expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
+        'fixture sensitive URL'
+      );
+    }
+  );
+
+  it('logs the sanitized HTTP reason preserved by exact source probing', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    const raw = new harness.exactError('input-read', 'changed');
+    lease.observe.mockRejectedValueOnce(raw);
+    await expect(prepare()).rejects.toBe(raw);
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        reason: 'mediated-http-changed',
+        result: 'failed',
+      }),
+      'Venaryo playback'
     );
   });
 

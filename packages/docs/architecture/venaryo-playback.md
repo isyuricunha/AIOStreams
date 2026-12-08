@@ -25,6 +25,14 @@ The eligible source is a server-resolved public HTTP(S) VOD file on a standard p
 
 These are candidate shapes, not sufficient conditions. The exact probe and plan also enforce dimensions, profile, track selection, color information, and client capabilities. This is not a general-purpose HEVC/HDR/4K converter, adaptive bitrate ladder, subtitle burner, or hardware encoder service. The first-party path does not make those promises for external Jellyfin clients.
 
+## HTTP observations and representation binding
+
+Health probes read a bounded prefix and classify actual bytes rather than trusting a filename or MIME alone. Public HLS playlist prefixes are recognized but are never expanded by this probe or sent to the progressive worker. The observation records only the normalized attachment/inline disposition, not the upstream filename. Attachment delivery is not evidence of an incompatible codec.
+
+For the progressive worker, a strong ETag is preferred. Public sources with no ETag may use canonical Last-Modified and Date values separated by at least 60 seconds, following [RFC 9110 §8.8.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.2.2). A conditional request is scoped to the exact final URL, and every read checks the original validator, length and range boundaries. A changed or missing validator fails closed. HTTP validators are origin assertions, not cryptographic content hashes: a provider that incorrectly reuses a modification timestamp for a different representation can evade date validation. A single-response sequential input path is needed for origins with no reliable validator. Explicit/private grants still require strong ETags. Range-ignoring origins remain direct-play candidates but cannot enter the current seekable worker; a separate bounded sequential-input design is needed.
+
+Named preparation logs distinguish upstream access denial, missing resources, HTTP status errors, HTML/JSON error documents, ignored or invalid ranges, missing or changed validators, timeouts, transport failures and unsupported media. These diagnostics are fixed reason codes, not provider messages, URLs or credentials. An inconclusive opening is not proof that the source is absent.
+
 ## Operator controls
 
 | Setting | What to expect |

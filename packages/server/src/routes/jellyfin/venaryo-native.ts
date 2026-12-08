@@ -1,6 +1,8 @@
 import type { Request, RequestHandler } from 'express';
 import {
   config as appConfig,
+  HttpSourceError,
+  ExactSourceProbeError,
   preparePlaybackAttempts,
   TICKS_PER_MS,
   UserRepository,
@@ -253,7 +255,13 @@ export function initializeVenaryoPlayback(): void {
         }
         return unavailable('mediated-no-plan');
       } catch (error) {
-        if (signal.aborted)
+        const httpReason =
+          error instanceof HttpSourceError
+            ? error.reason
+            : error instanceof ExactSourceProbeError
+              ? error.httpReason
+              : undefined;
+        if (signal.aborted || httpReason === 'cancelled')
           playbackLogs.attempt(
             'unknown',
             'mediated-prepare-cancelled',
@@ -262,7 +270,9 @@ export function initializeVenaryoPlayback(): void {
         else
           playbackLogs.attempt(
             'unknown',
-            'mediated-prepare-error',
+            httpReason
+              ? `mediated-http-${httpReason === 'http-status' ? 'status' : httpReason}`
+              : 'mediated-prepare-error',
             logSource
           )('failed');
         throw error;

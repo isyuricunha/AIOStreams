@@ -4,6 +4,7 @@ import { addAbortSignal, Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { withLoopbackUrl, type FileReader } from '../media-info/loopback.js';
 import type { HlsInputFormat } from './hls-worker.js';
+import { HttpSourceError } from './http-source.js';
 
 type Container = 'mp4' | 'mov' | 'mkv' | 'webm' | 'mpegts';
 
@@ -97,7 +98,10 @@ type ProbeFailure =
   | 'timeout';
 
 export class ExactSourceProbeError extends Error {
-  constructor(readonly code: ProbeFailure) {
+  constructor(
+    readonly code: ProbeFailure,
+    readonly httpReason?: HttpSourceError['reason']
+  ) {
     super(`Exact source probe: ${code}`);
     this.name = 'ExactSourceProbeError';
   }
@@ -209,7 +213,10 @@ class InputBudget {
         this.job.abort(
           error instanceof ExactSourceProbeError
             ? error
-            : new ExactSourceProbeError('input-read')
+            : new ExactSourceProbeError(
+                'input-read',
+                error instanceof HttpSourceError ? error.reason : undefined
+              )
         );
       throw failure(this.job.signal);
     }
@@ -748,6 +755,7 @@ export class ExactSourceProber {
       if (controller.signal.aborted) throw failure(controller.signal);
       return observation(result, media, input.reader.size);
     } catch (error) {
+      if (controller.signal.aborted) throw failure(controller.signal);
       throw error instanceof ExactSourceProbeError
         ? error
         : new ExactSourceProbeError('inconclusive');
