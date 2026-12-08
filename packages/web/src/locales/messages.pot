@@ -6540,3 +6540,15 @@ msgstr ""
 #: src/app/settings/account.tsx
 msgid "This session ended. Sign in again to change your PIN."
 msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy"
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy. Try again shortly."
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "Your sign-in is still saved. Try again shortly."
+msgstr ""

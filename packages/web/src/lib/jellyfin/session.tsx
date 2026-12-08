@@ -46,8 +46,8 @@ export function useSession(): SessionValue {
 export type SessionPhase =
   | { kind: 'loading' }
   | { kind: 'signed-out' }
-  /** Signed in, but the server did not answer; nothing is forgotten. */
-  | { kind: 'unreachable' }
+  /** Temporary server failure; nothing is forgotten. */
+  | { kind: 'unreachable'; busy?: true }
   /** Each user says what picking it asks for. */
   | {
       kind: 'picking';
@@ -317,9 +317,15 @@ export function useSessionPhase(base: string, askAll?: () => void) {
         await startOver(startPath());
       }
       if (!__STANDALONE__ && hasConfigSessionCookie() && !signedOut(base)) {
-        const auth = await configSessionToken<WebTokenResult>().catch(
-          () => null
-        );
+        let auth: WebTokenResult | null = null;
+        try {
+          auth = await configSessionToken<WebTokenResult>();
+        } catch (error) {
+          if (error instanceof JellyfinError && error.status === 503) {
+            if (!cancelled) setPhase({ kind: 'unreachable', busy: true });
+            return;
+          }
+        }
         if (auth && 'needsPin' in auth) {
           if (!cancelled)
             setPhase({

@@ -36,6 +36,8 @@ function signInError(err: unknown): string {
     return t`That did not match. Try again.`;
   if (err instanceof JellyfinError && err.status === 429)
     return t`Too many tries. Wait a moment, then try again.`;
+  if (err instanceof JellyfinError && err.status === 503)
+    return t`The server is busy. Try again shortly.`;
   if (err instanceof ConnectionError) return t`Can't reach the server`;
   return (err as Error | undefined)?.message || t`Sign in failed`;
 }
@@ -328,13 +330,15 @@ export function SignInPage({
   );
 }
 
-/** A server that did not answer; trying again keeps any sign-in. */
+/** A server with a temporary problem; trying again keeps any sign-in. */
 export function Unreachable({
   address,
+  busy,
   onRetry,
   onChangeServer,
 }: {
   address: string;
+  busy?: boolean;
   onRetry: () => void;
   onChangeServer?: () => void;
 }) {
@@ -346,12 +350,21 @@ export function Unreachable({
         className={cn(AUTH_CARD, 'text-center')}
       >
         <h1 data-ui="page-title" className="text-xl font-semibold">
-          <Trans>Can’t reach the server</Trans>
+          {busy ? (
+            <Trans>The server is busy</Trans>
+          ) : (
+            <Trans>Can’t reach the server</Trans>
+          )}
         </h1>
         <p className="text-sm text-[--muted] [overflow-wrap:anywhere]">
-          <Trans>
-            {address} did not answer. Check that it is running, then try again.
-          </Trans>
+          {busy ? (
+            <Trans>Your sign-in is still saved. Try again shortly.</Trans>
+          ) : (
+            <Trans>
+              {address} did not answer. Check that it is running, then try
+              again.
+            </Trans>
+          )}
         </p>
         <Button
           intent="white"
@@ -743,7 +756,11 @@ export function UserPicker({
       await onPick(u, secret);
       return true;
     } catch (err) {
-      setError(secret ? t`That did not match. Try again.` : signInError(err));
+      setError(
+        secret && !(err instanceof JellyfinError && err.status === 503)
+          ? t`That did not match. Try again.`
+          : signInError(err)
+      );
       setBusy(null);
       return false;
     }

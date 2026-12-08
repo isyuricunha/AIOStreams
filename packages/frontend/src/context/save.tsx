@@ -22,6 +22,7 @@ import {
   profilesOf,
 } from '../../../core/src/utils/profiles';
 import { computeUserDataDiff } from '../utils/diff/userData';
+import { reconcileRestoredProfilePins } from '@/lib/profile-backup';
 import { toast } from 'sonner';
 import { Modal } from '@aiostreams/ui/modal';
 import { Button } from '@aiostreams/ui/button';
@@ -313,6 +314,9 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
 
       setLoading(true);
       try {
+        const submittedPins = backupRestore
+          ? userData.profiles?.map(({ id, lock }) => ({ id, lock }))
+          : undefined;
         const result = await updateUserConfig(
           uuid,
           userData,
@@ -335,7 +339,11 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
           if (savedPins)
             setUserData((current) => ({
               ...current,
-              profiles: preserveProfilePins(current.profiles, savedPins),
+              profiles: reconcileRestoredProfilePins(
+                current.profiles,
+                submittedPins,
+                savedPins
+              ),
             }));
           clearBackupRestore(backupRestore);
         }

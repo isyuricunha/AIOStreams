@@ -414,6 +414,43 @@ it('retries a cold sibling session across PIN rotation and treats persistent cha
       }
       return result;
     };
+    const issued = await fetch(f.origin + '/api/v1/user/session', {
+      method: 'POST',
+      headers: {
+        Authorization:
+          'Basic ' + Buffer.from(f.uuid + ':' + f.password).toString('base64'),
+      },
+    });
+    expect(issued.status).toBe(200);
+    const cookie = issued.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ');
+    expect(cookie.includes('aiostreams.config-session=')).toBe(true);
+    const webToken = (pin?: string) =>
+      fetch(f.peerOrigin + '/api/v1/jellyfin/web/token', {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: pin ? JSON.stringify({ pin }) : undefined,
+      });
+    const busyBoot = await churn(() => webToken());
+    expect(busyBoot.status).toBe(503);
+    expect(busyBoot.headers.get('Retry-After')).toBe('1');
+    expect(busyBoot.headers.get('Cache-Control')).toBe('no-store');
+    expect(await busyBoot.json()).toMatchObject({
+      success: false,
+      data: null,
+      error: { code: 'SERVICE_UNAVAILABLE' },
+    });
+    const unlockedPrompt = await webToken();
+    expect(unlockedPrompt.status).toBe(200);
+    expect(await unlockedPrompt.json()).toMatchObject({
+      success: true,
+      data: { needsPin: true },
+    });
+    expect((await webToken(f.wrong)).status).toBe(401);
+    expect((await webToken(f.ownerPin)).status).toBe(200);
+
     const busy = await churn(() => peer.send('/Users/Me', token));
     expect(busy.status).toBe(503);
     expect(busy.headers.get('Retry-After')).toBe('1');

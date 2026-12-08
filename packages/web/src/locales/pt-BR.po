@@ -6320,3 +6320,15 @@ msgstr "Salvar PIN"
 #: src/app/settings/account.tsx
 msgid "This session ended. Sign in again to change your PIN."
 msgstr "Sua sessão terminou. Entre de novo para alterar o PIN."
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy"
+msgstr "O servidor está ocupado"
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy. Try again shortly."
+msgstr "O servidor está ocupado. Tente de novo em instantes."
+
+#: src/app/sign-in/page.tsx
+msgid "Your sign-in is still saved. Try again shortly."
+msgstr "Seu acesso continua salvo. Tente de novo em instantes."
