@@ -44,9 +44,9 @@ VENARYO_FFMPEG_PATH=/usr/bin/ffmpeg
 FFPROBE_PATH=/usr/bin/ffprobe
 ```
 
-The paths do not enable processing. Leave `VENARYO_HTTP_PLAYBACK_ENABLED=false`
-while validating and follow the existing viewer/origin authorization settings
-before opting in. For a source checkout with frozen workspace dependencies
+Processing is enabled by default for eligible authenticated, server-resolved
+public HTTP(S) sources when the runtime is available. Set `VENARYO_HTTP_PLAYBACK_ENABLED=false` to explicitly
+disable it during operator maintenance. For a source checkout with frozen workspace dependencies
 installed, run the existing local fixtures from the repository root:
 
 ```sh

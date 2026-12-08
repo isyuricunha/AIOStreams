@@ -176,7 +176,7 @@ describe('native Venaryo route gating', () => {
     expect(advertisesVenaryoPlayback(request())).toBe(false);
   });
 
-  it('advertises only a mounted, granted first-party HTTPS viewer and tears it down', async () => {
+  it('advertises to authenticated first-party HTTPS viewers without static grants and tears down', async () => {
     harness.config.bootstrap.venaryoPlayback.enabled = true;
     harness.createRuntime.mockReturnValue({ close: harness.closeRuntime });
     harness.createHls.mockReturnValue({
@@ -195,7 +195,7 @@ describe('native Venaryo route gating', () => {
       advertisesVenaryoPlayback(
         request('AIOStreams Web', true, 'another-viewer')
       )
-    ).toBe(false);
+    ).toBe(true);
     const next = vi.fn();
     venaryoPlaybackRouter(request(), {} as Response, next);
     expect(harness.router).toHaveBeenCalledOnce();
@@ -204,7 +204,7 @@ describe('native Venaryo route gating', () => {
     expect(harness.closeRuntime).toHaveBeenCalledOnce();
     expect(advertisesVenaryoPlayback(request())).toBe(false);
   });
-  it('advertises only to the HTTPS browser principal with a private-only grant', () => {
+  it('advertises public processing independently of private grants and preserves browser authentication gates', () => {
     const bootstrap = harness.config.bootstrap;
     bootstrap.venaryoPlayback.enabled = true;
     bootstrap.venaryoPlayback.origins = [privateGrant];
@@ -221,7 +221,6 @@ describe('native Venaryo route gating', () => {
     for (const req of [
       request('Jellyfin for Android'),
       request('AIOStreams Web', false),
-      request('AIOStreams Web', true, 'other-viewer'),
       request('AIOStreams Web', true, 'fixture-profile', {
         Origin: 'https://different.example.test',
       }),
@@ -238,51 +237,37 @@ describe('native Venaryo route gating', () => {
     }
   });
 
-  it('does not advertise the private grant without the flag or exact HTTPS origin, including a mixed config', async () => {
+  it('mounts public processing with no static origins, but does not enable the private transport without its explicit configuration', async () => {
     const bootstrap = harness.config.bootstrap;
     bootstrap.venaryoPlayback.enabled = true;
     bootstrap.venaryoAutoMediatedSelectionEnabled = true;
-    bootstrap.venaryoPlayback.origins = [privateGrant];
+    bootstrap.venaryoPlayback.origins = [];
     harness.createRuntime.mockReturnValue({
       inspectSource: vi.fn(),
       close: harness.closeRuntime,
     });
     harness.createHls.mockReturnValue({ close: harness.close });
     initializeVenaryoPlayback();
-    expect(harness.createRuntime).not.toHaveBeenCalled();
-    bootstrap.venaryoPrivateMediaHeaders = true;
-    bootstrap.baseUrl = playerOrigin.replace('https:', 'http:');
-    initializeVenaryoPlayback();
-    expect(harness.createRuntime).not.toHaveBeenCalled();
-    bootstrap.baseUrl = playerOrigin;
-    const wrong = { ...privateGrant, origin: 'https://different.example.test' };
-    bootstrap.venaryoPlayback.origins = [wrong];
-    initializeVenaryoPlayback();
-    expect(harness.createRuntime).not.toHaveBeenCalled();
-    expect(advertisesVenaryoAutomaticMediated(request())).toBe(false);
-
-    const otherPublic = { ...publicGrant, principalScope: 'public-viewer' };
-    bootstrap.venaryoPlayback.origins = [wrong, otherPublic];
-    initializeVenaryoPlayback();
-    expect(harness.createRuntime).toHaveBeenCalledOnce();
-    expect(advertisesVenaryoPlayback(request())).toBe(false);
-    expect(advertisesVenaryoAutomaticMediated(request())).toBe(false);
-    expect(
-      advertisesVenaryoPlayback(
-        request('AIOStreams Web', true, 'public-viewer')
-      )
-    ).toBe(true);
-
+    expect(harness.createRuntime).toHaveBeenCalledExactlyOnceWith(
+      bootstrap.venaryoPlayback,
+      'ffprobe',
+      undefined,
+      playerOrigin
+    );
+    expect(advertisesVenaryoPlayback(request())).toBe(true);
+    expect(advertisesVenaryoAutomaticMediated(request())).toBe(true);
+    expect(advertisesVenaryoPlayback(request('AIOStreams Web', true, ''))).toBe(
+      false
+    );
     await closeVenaryoPlayback();
-    bootstrap.venaryoPlayback.origins = [privateGrant, otherPublic];
-    bootstrap.venaryoPrivateMediaHeaders = false;
+    bootstrap.venaryoPlayback.origins = [privateGrant];
     initializeVenaryoPlayback();
-    expect(advertisesVenaryoPlayback(request())).toBe(false);
-    expect(
-      advertisesVenaryoPlayback(
-        request('AIOStreams Web', true, 'public-viewer')
-      )
-    ).toBe(true);
+    expect(harness.createRuntime).toHaveBeenLastCalledWith(
+      bootstrap.venaryoPlayback,
+      'ffprobe',
+      undefined,
+      playerOrigin
+    );
   });
 
   it('keeps automatic playback off without its separate opt-in for a private viewer', () => {
@@ -761,9 +746,48 @@ it('prepares an automatic candidate with its exact private grant and no public c
     revision: 'fixture-revision',
   };
   const input = { itemId: target.itemId, deviceProfile: {} };
-  harness.sourceUrl.mockReturnValue(publicGrant.origin + '/fixture.mp4');
+  harness.resolveLeading.mockResolvedValueOnce({
+    msid: target.sourceId,
+    subtitles: [],
+    needs: 'headers',
+    requestHeaders: { Referer: 'https://provider.example.test' },
+  });
+  harness.sourceUrl.mockReturnValue(
+    publicGrant.origin + '/header-dependent.mp4'
+  );
   await expect(
     armed.prepareAutomatic(proof, input, signal)
+  ).resolves.toBeUndefined();
+  expect(inspectSource).not.toHaveBeenCalled();
+
+  harness.sourceUrl.mockReturnValue(
+    publicGrant.origin + '/fixture.mp4?signature=fixture'
+  );
+  const publicPrepared = await armed.prepareAutomatic(proof, input, signal);
+  expect(publicPrepared).toMatchObject({ target, container: 'mpegts' });
+  expect(inspectSource).toHaveBeenCalledExactlyOnceWith(
+    {
+      principalScope: proof.snapshot.userId,
+      credentialScope: 'public-direct',
+      url: publicGrant.origin + '/fixture.mp4?signature=fixture',
+    },
+    expect.any(AbortSignal)
+  );
+  await publicPrepared.release();
+  inspectSource.mockClear();
+
+  // A different viewer's private grant does not grant access to the private asset.
+  const privateUrl = playerOrigin + '/af/r/' + '1'.repeat(32) + '.mp4';
+  harness.sourceUrl.mockReturnValue(privateUrl);
+  await expect(
+    armed.prepareAutomatic(
+      {
+        ...proof,
+        snapshot: { userId: 'other-viewer' },
+      },
+      input,
+      signal
+    )
   ).resolves.toBeUndefined();
   expect(inspectSource).not.toHaveBeenCalled();
 

@@ -4,12 +4,12 @@ import { toast } from 'sonner';
 import { Drawer } from '@aiostreams/ui/drawer';
 import { Modal } from '@aiostreams/ui/modal';
 import { useMediaQuery } from '@aiostreams/ui/hooks/media-query';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PRELOADED_MS,
   usePlaybackInfoOptions,
 } from '@/lib/jellyfin/playback-info';
-import { useItem } from '@/lib/jellyfin/queries';
+import { useItem, useKey } from '@/lib/jellyfin/queries';
 import {
   downloadsHost,
   useAddDownloads,
@@ -19,6 +19,11 @@ import {
 import { chosenPlayer } from '@/lib/playback/player-choice';
 import { streamsItself } from '@/lib/playback/stream';
 import { stageVenaryoAutomaticIntent } from '@/lib/playback/venaryo-automatic';
+import {
+  discoverVenaryoAutomatic,
+  firstPartyBase,
+} from '@/lib/playback/venaryo-hls';
+import { canLoadGrowingVod } from '@/lib/playback/venaryo-hls-browser';
 import { useSession } from '@/lib/jellyfin/session';
 import { party } from '@/lib/party/party';
 import {
@@ -40,6 +45,8 @@ import { useArtBackground } from '@/lib/artwork/background';
 import { ArtWash } from '@/components/shell/art-wash';
 
 interface PickerValue {
+  /** Authenticated background capability, never a user preference. */
+  automaticAvailable: boolean;
   /** Lists the item's versions; nothing is resolved until this is called. */
   open(
     item: BaseItemDto,
@@ -166,6 +173,21 @@ export function VersionPickerProvider({
   const [autoPick] = useSetting(settings.playback.autoPlayFirst);
   const { client } = useSession();
   const { base } = client;
+  const automatic = useQuery({
+    queryKey: [...useKey(), 'venaryo-automatic-capability'],
+    enabled:
+      currentHost().name === 'browser' &&
+      !!client.token &&
+      !!firstPartyBase(base, window.location.href),
+    queryFn: async ({ signal }) =>
+      (await discoverVenaryoAutomatic(client, window.location.href, signal)) &&
+      !signal.aborted &&
+      (await canLoadGrowingVod()) &&
+      !signal.aborted,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const automaticAvailable = automatic.data === true;
   const latest = React.useRef({
     straight,
     queryClient,
@@ -176,6 +198,7 @@ export function VersionPickerProvider({
     autoPick,
     base,
     client,
+    automaticAvailable,
   });
   latest.current = {
     straight,
@@ -187,6 +210,7 @@ export function VersionPickerProvider({
     autoPick,
     base,
     client,
+    automaticAvailable,
   };
 
   const value = React.useMemo<PickerValue>(() => {
@@ -208,13 +232,13 @@ export function VersionPickerProvider({
         party.state()?.status !== 'live'
       ) {
         if (
+          latest.current.automaticAvailable &&
           !last &&
           startMs === 0 &&
           !playlist &&
           item.Type === 'Movie' &&
           currentHost().name === 'browser' &&
           chosenPlayer().kind === 'app' &&
-          settings.playback.venaryoAutomatic.read() &&
           settings.player.quality.read() === 0
         ) {
           stageVenaryoAutomaticIntent(item.Id!, latest.current.client);
@@ -289,6 +313,7 @@ export function VersionPickerProvider({
       else go();
     };
     return {
+      automaticAvailable,
       askIfUnaired,
       open: (item, opts) =>
         askIfUnaired(opts?.playing ? [] : [item], () =>
@@ -345,7 +370,7 @@ export function VersionPickerProvider({
         );
       },
     };
-  }, []);
+  }, [automaticAvailable]);
   const item = request?.item;
   useArtBackground(item, true);
   const [artPages] = useSetting(settings.theme.artBackground);

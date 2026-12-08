@@ -20,7 +20,7 @@ function eligible(file: EngineFile): boolean {
   );
 }
 
-async function canLoadGrowingVod(): Promise<boolean> {
+export async function canLoadGrowingVod(): Promise<boolean> {
   if (
     typeof MediaSource === 'undefined' ||
     !MediaSource.isTypeSupported(H264_AAC)
@@ -83,19 +83,15 @@ export async function prepareVenaryoBrowserAutomatically(
   itemId: string,
   signal: AbortSignal
 ) {
-  if (
-    signal.aborted ||
-    playsWithWebGpu() ||
-    !(await canLoadGrowingVod()) ||
-    signal.aborted
-  )
-    return undefined;
+  if (signal.aborted || playsWithWebGpu()) return undefined;
   return openAutomaticVenaryoHls({
     client,
     pageUrl: window.location.href,
     enabled: true,
     itemId,
-    // Report real direct support; opting in doesn't assert a direct failure.
+    // The Play action was armed only after background authenticated discovery.
+    automaticCapability: true,
+    // Report real direct support; automatic preparation doesn't assert a direct failure.
     deviceProfile: deviceProfile(),
     signal,
   });

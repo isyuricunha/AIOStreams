@@ -76,11 +76,11 @@ Direct Play is the default. The client plays the original source when it can; br
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Direct Play**        | The selected client reads the original stream. No server-side audio or video conversion.                                                                                                  |
 | **Remux**              | The web fallback copies eligible H.264 video and, if present, compatible AAC audio into MPEG-TS segments delivered over HLS. Remuxing does not re-encode either track.                    |
-| **Software transcode** | Optional modes convert eligible mono or stereo AC-3/E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. These modes are not general-purpose transcoding or hardware acceleration. |
+| **Software transcode** | Native modes convert eligible mono or stereo AC-3/E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. These modes are not general-purpose transcoding or hardware acceleration. |
 
-The managed fallback is off by default. It requires an authenticated first-party web session on the configured HTTPS origin, an explicit grant for the source origin, and an eligible progressive source. The Docker quick start includes FFmpeg and FFprobe; their presence does not enable the worker. External Jellyfin and Stremio clients are not guaranteed to use this fallback.
+The managed fallback requires an authenticated first-party web session on the configured HTTPS origin and an eligible progressive source. The Docker quick start includes FFmpeg and FFprobe. Workers start only for a verified playback plan. External Jellyfin and Stremio clients are not guaranteed to use this fallback.
 
-Automatic first-Play preparation is a separate opt-in for the leading movie source. It does not scan the entire list, change your ranking, or override manual selection. [Read the exact playback rules and limits](packages/docs/architecture/venaryo-playback.md).
+Native remux and software conversion are enabled by default for eligible public HTTP(S) addon sources, without per-addon origin configuration. Automatic first-Play preparation considers the leading movie source, with a five-second client request budget before normal playback resumes. It does not scan the entire list, change your ranking, or override manual selection. [Read the exact playback rules and limits](packages/docs/architecture/venaryo-playback.md).
 
 ## Configuration and operations
 

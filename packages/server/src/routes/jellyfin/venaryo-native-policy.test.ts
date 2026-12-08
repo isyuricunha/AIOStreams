@@ -102,13 +102,27 @@ const device = {
 };
 
 describe('native Venaryo eligibility', () => {
-  it('accepts only verified direct headerless HTTPS source records', () => {
+  it('accepts server-resolved HTTP(S) files, preserving signed queries and rejecting other source types', () => {
     expect(publicVenaryoSource(record)).toBe(record.url);
+    expect(
+      publicVenaryoSource({
+        ...record,
+        url: 'http://media.example.test/movie.mp4',
+      })
+    ).toBe('http://media.example.test/movie.mp4');
+    expect(
+      publicVenaryoSource({ ...record, url: record.url + '?fixture=opaque' })
+    ).toBe(record.url + '?fixture=opaque');
     for (const source of [
-      { ...record, url: 'http://media.example.test/movie.mp4' },
-      { ...record, url: record.url + '?fixture=opaque' },
       { ...record, live: true },
-      { ...record, requestHeaders: { 'X-Fixture': 'fixture' } },
+      { ...record, url: 'https://user:pass@media.example.test/movie.mp4' },
+      { ...record, url: record.url + '#fragment' },
+      { ...record, needs: 'torrent' as const },
+      {
+        ...record,
+        needs: 'headers' as const,
+        requestHeaders: { Referer: 'https://example.test' },
+      },
       { ...record, extension: { ...record.extension, proxied: true } },
       { ...record, extension: { ...record.extension, proxied: undefined } },
       { ...record, extension: { ...record.extension, type: 'debrid' } },

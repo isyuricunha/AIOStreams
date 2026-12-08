@@ -10,6 +10,7 @@ export interface AutomaticPreparationAuthority<Snapshot> {
     readonly origin: string;
     readonly credentialScope: string;
   }[];
+  readonly resolvedPublic?: true;
   readonly revision: string;
   readonly snapshot: Snapshot;
 }
@@ -140,7 +141,7 @@ export async function prepareAutomaticVenaryo<Snapshot, Source, Prepared>(
   if (
     intent.mode !== 'automatic-mediated' ||
     !authority?.viewerScope ||
-    !authority.origins.length ||
+    (!authority.resolvedPublic && !authority.origins.length) ||
     !authority.revision ||
     !idPattern.test(intent.itemId) ||
     signal.aborted

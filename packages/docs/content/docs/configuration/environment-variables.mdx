@@ -81,13 +81,13 @@ These configure the logger.
 Venaryo provides an experimental MPEG-TS HLS fallback in the built-in AIOStreams
 web player. If the browser rejects original playback before it starts, the
 fallback tries the same source once. It first tries to repackage compatible
-tracks without re-encoding them (remux). The optional software modes below
+tracks without re-encoding them (remux). The native software modes below
 allow conversion for specific, verified audio and video formats. If the source
 is ineligible or the fallback fails, the player keeps its normal
 playback and source fallback behavior. This does not add support for external
 Jellyfin, Stremio, or native app clients.
 
-The feature is off by default. It requires the Jellyfin-compatible server, a
+The feature is enabled by default but grants no access on its own. It requires the Jellyfin-compatible server, a
 signed-in viewer using the same HTTPS origin as the server, and a `BASE_URL` set
 to the **exact** HTTPS origin (for example, `https://player.example.com`; no path,
 query, or fragment). A trusted reverse proxy must preserve the public host and
@@ -97,41 +97,28 @@ an addon, a player, or the dashboard.
 
 | Variable                          | Default                 | Purpose                                                                                                                                                                                                                                                         |
 | --------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VENARYO_HTTP_PLAYBACK_ENABLED`   | `false`                 | Turn on the browser fallback for viewers and origins explicitly granted below. The flag alone grants access to no source.                                                                                                                                       |
-| `VENARYO_HTTP_PLAYBACK_ORIGINS`   | `[]`                    | JSON list of up to 32 viewer-and-origin grants. An empty list leaves original playback unchanged.                                                                                                                                                               |
+| `VENARYO_HTTP_PLAYBACK_ENABLED`   | `true`                 | Native browser fallback; operator override to disable processing. Source authorization is derived from authenticated resolution.                                                                                                                                       |
+| `VENARYO_HTTP_PLAYBACK_ORIGINS`   | `[]`                    | Optional protected private-media grants, up to 32 entries. Public addon streams require no entries.                                                                                                                                                               |
 | `VENARYO_FFMPEG_PATH`             | `/usr/local/bin/ffmpeg` | Absolute POSIX path to a trusted executable in the application runtime. The Venaryo image sets this to `/usr/bin/ffmpeg`; the minimal production target has no FFmpeg. The metadata probe uses the existing `FFPROBE_PATH`. Both executables must be available. |
 | `VENARYO_FFMPEG_MAX_CONCURRENT`   | `1`                     | Maximum active workers per process, from 1 to 4. The total of reserved, active and retained artifacts is capped at twice this value.                                                                                                                            |
 | `VENARYO_FFMPEG_MAX_INPUT_BYTES`  | `2147483648` (2 GiB)    | Input budget per job, from 1 byte to 32 GiB. Applies both to source size at admission and to the sum of reserved input ranges.                                                                                                                                  |
 | `VENARYO_FFMPEG_MAX_OUTPUT_BYTES` | `536870912` (512 MiB)   | Cumulative output writes per job, from 1 byte to 8 GiB, including each playlist rewrite.                                                                                                                                                                        |
 
-**Grant one viewer access to one origin.** Sign into the built-in web app as that
-viewer and use the `Id` from the authenticated `GET /Users/Me` response for that
-Jellyfin connection as `principalScope`. Use only that ID, not the display name,
-password, token, or cookies. Set `credentialScope` to `public-direct` and `origin`
-to the media server's exact HTTPS origin, including its port if nondefault. The
-following values are illustrative; replace the ID and hostname with verified
-ones:
+**Public addon sources do not require manual grants.** The server resolves the
+exact item and source under the authenticated viewer's configuration. It never
+accepts an arbitrary media URL from the player. The optional origin list is
+reserved for the separate protected private media gateway.
 
-```json
-[
-  {
-    "principalScope": "0123456789abcdef0123456789abcdef",
-    "credentialScope": "public-direct",
-    "origin": "https://media.example.com"
-  }
-]
-```
-
-**Source and media restrictions.** The server resolves the selected movie or
-episode source as the viewer. The source URL must be a public, direct HTTPS file
-with no custom headers, user credentials, query parameters, or fragment. It must
-provide seekable byte ranges (`206 Partial Content`) and a stable strong `ETag`
-for the same bytes throughout probing and playback. Redirects must stay on the
-original exact origin, even if another origin has a separate grant. TLS and
-public-address checks still apply. Grants cannot contain paths, query strings,
-headers, wildcards, IP literals, or private-network exceptions. Proxied and
-service-backed streams, torrents, Usenet, and live/playlist sources do not use
-this path.
+**Source and media restrictions.** Public HTTP and HTTPS progressive files on
+standard ports are eligible. Signed query strings are preserved. The transport can scope supported provider request headers to the original HTTPS origin only; header-dependent sources remain outside the current browser preparation path until selection and recovery are integrated. A
+cross-origin redirect drops all provider headers, validates the new destination,
+and never downgrades HTTPS to HTTP. The transport checks public DNS addresses
+at socket lookup, rejects private addresses and the application's own host,
+and bounds redirects and reads. URL userinfo and fragments are rejected.
+The source must provide seekable byte ranges (`206 Partial Content`) and a
+stable strong `ETag` for the same bytes throughout probing and playback.
+Proxied and service-backed streams, torrents, Usenet, and live/playlist sources
+remain outside this path.
 
 The browser must support MPEG-TS HLS playback with the emitted codecs. Remux
 and `audio-only` require independently measured H.264 SDR video (8-bit 4:2:0,
@@ -139,18 +126,17 @@ BT.709, up to 1080p and level 4.1). Remux can copy compatible AAC-LC mono or
 stereo audio when audio is selected. Original direct playback and legacy routes
 are unchanged.
 
-#### Optional software conversion
+#### Native software conversion
 
-Set `VENARYO_SOFTWARE_TRANSCODE_MODES` to the exact mode or comma-separated modes
-you want to allow, then restart. Clear the list and restart to disable all
-encoding; remux remains available when HTTP playback and the viewer grant
-allow it. Allowing `audio-only,video-only` does **not** allow `full`.
+All three conversion modes are enabled by default. Operators may restrict
+`VENARYO_SOFTWARE_TRANSCODE_MODES` to exact modes and restart. Clear the list and restart to disable all
+encoding; remux remains available for eligible authorized sources. Allowing `audio-only,video-only` does **not** allow `full`.
 
 | Mode         | What the fallback does                                                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC.                                              |
 | `video-only` | Encodes eligible MPEG-2 video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                           |
-| `full`       | Encodes eligible MPEG-2 video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. Requires an explicit `full` opt-in. |
+| `full`       | Encodes eligible MPEG-2 video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. The `full` mode must be allowed. |
 
 Video encoding is limited to tagged MPEG-2 Main video in an MPEG-TS source:
 progressive 8-bit 4:2:0 SDR, limited-range BT.709, square pixels, a matching
@@ -159,7 +145,7 @@ and average rates no higher than 30 fps. The encoder uses H.264 Main at level
 4.0, with a 4 Mb/s target, 6 Mb/s peak constraint and 12 Mbit rate-control buffer.
 It does not scale the picture, change the frame rate, or rotate the image.
 
-The server must verify the exact source, signed viewer and origin grant, client
+The server must verify the exact source, authenticated viewer, client
 limits, selected tracks, and local software capabilities. It does not guess
 channel counts, downmix surround sound, substitute tracks, tone-map HDR, or
 burn subtitles. HEVC, HDR, interlaced video, and unrecognized video metadata
@@ -170,15 +156,13 @@ concurrency bound, not a machine-wide CPU limit.
 
 #### Prepare the first movie source on the server
 
-To opt in, set `VENARYO_AUTO_MEDIATED_SELECTION_ENABLED=true` and restart.
-Venaryo HTTP playback must already be enabled and the signed-in viewer must
-have a matching `public-direct` grant. In the same-origin HTTPS web app,
-enable **Prepare automatic playback on the server** under **Settings →
-Playback → Versions**. The operator flag and the browser's device setting
-are both off by default. The option applies only when **Play** starts a movie
+Automatic preparation is enabled by default. Venaryo HTTP playback must
+remain enabled and the source must be eligible under the signed-in viewer's
+configuration. No browser setting or public origin entry is required. Operators can disable preparation with
+`VENARYO_AUTO_MEDIATED_SELECTION_ENABLED=false` and restart. The option applies only when **Play** starts a movie
 from the beginning with the first version, without an explicit or remembered
 choice. It does not run just because a title page opens or during active
-playback. Automatic preparation requires Media Source Extensions (MSE) with
+playback. A five-second browser request deadline covers preparation, including source resolution; if it expires, native playback resumes. Automatic preparation requires Media Source Extensions (MSE) with
 H.264 and AAC-LC support. Compatible browsers that play HLS natively without
 MSE retain the existing fallback for a specific source if its normal playback
 fails; they do not use automatic preparation.
@@ -193,8 +177,7 @@ ruled out. If the first source cannot be verified or prepared, the player uses
 its existing flow with the original source order. Ordinary direct playback,
 manually chosen and remembered versions, resumes, and other clients are
 unchanged.
-To turn this off, disable the browser setting or set the operator flag to
-`false` and restart. The other playback options keep their own gates.
+To turn this off, set the operator flag to `false` and restart. The other playback options keep their own gates.
 
 A repeated range counts again against the input budget. A range reservation is
 not refunded if FFmpeg closes the read early, so a job can exhaust its budget
@@ -204,7 +187,7 @@ volume for all reserved, active, and retained artifacts. Sessions and staged
 segments have bounded lifetimes and can be released early; they are not durable
 storage or a promise of uninterrupted playback.
 
-Before enabling this in an installation, verify both binaries and a representative
+For an installation, verify both binaries and a representative
 eligible file through the intended browser and proxy. A feature flag or successful
 build does not establish end-to-end or production compatibility. To roll back,
 turn off the flag and restart cleanly. No settings database migration is required.

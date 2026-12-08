@@ -197,7 +197,7 @@ test('bootstrap forwards disabled, empty and bounded settings without changing u
   ]);
 });
 
-test('automatic mediated selection remains off unless explicitly enabled inside the HTTP grant envelope', () => {
+test('automatic mediated selection honors explicit operator overrides independently of static grants', () => {
   const publicGrant = JSON.stringify([
     { ...valid, credentialScope: 'public-direct' },
   ]);
@@ -205,8 +205,8 @@ test('automatic mediated selection remains off unless explicitly enabled inside 
   const cases = [
     { auto: 'false', http: 'true', grants: publicGrant, enabled: false },
     { auto: 'true', http: 'false', grants: publicGrant, enabled: false },
-    { auto: 'true', http: 'true', grants: '', enabled: false },
-    { auto: 'true', http: 'true', grants: otherGrant, enabled: false },
+    { auto: 'true', http: 'true', grants: '', enabled: true },
+    { auto: 'true', http: 'true', grants: otherGrant, enabled: true },
     { auto: 'true', http: 'true', grants: publicGrant, enabled: true },
   ];
   for (const { auto, http, grants, enabled } of cases) {
@@ -235,4 +235,32 @@ test('automatic mediated selection remains off unless explicitly enabled inside 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim().split('\n').at(-1), String(enabled));
   }
+});
+
+test('native processing defaults enable all modes without static source grants', () => {
+  const env = { ...process.env };
+  delete env.VENARYO_HTTP_PLAYBACK_ENABLED;
+  delete env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED;
+  delete env.VENARYO_HTTP_PLAYBACK_ORIGINS;
+  delete env.VENARYO_SOFTWARE_TRANSCODE_MODES;
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--import',
+      './test/setup.ts',
+      '--input-type=module',
+      '-e',
+      'import dotenv from "dotenv"; dotenv.config = () => ({}); const { bootstrap } = await import("./src/config/bootstrap.ts"); console.log(JSON.stringify([bootstrap.venaryoPlayback.enabled, bootstrap.venaryoPlayback.origins, bootstrap.venaryoAutoMediatedSelectionEnabled, bootstrap.venaryoSoftwareTranscode.modes]));',
+    ],
+    { env, encoding: 'utf8', timeout: 10000 }
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)!), [
+    true,
+    [],
+    true,
+    ['audio-only', 'video-only', 'full'],
+  ]);
 });

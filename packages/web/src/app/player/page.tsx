@@ -318,7 +318,6 @@ export function PlayerPage({
           here.venaryoAutomatic &&
           here.attemptedMediatedSourceId &&
           current?.venaryoAutomatic === here.venaryoAutomatic &&
-          settings.playback.venaryoAutomatic.read() &&
           settings.player.quality.read() === 0
         );
       },

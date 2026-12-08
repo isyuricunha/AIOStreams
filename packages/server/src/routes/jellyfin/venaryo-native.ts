@@ -45,12 +45,9 @@ import {
 } from './venaryo-native-policy.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
-type PlaybackOrigins = typeof appConfig.bootstrap.venaryoPlayback.origins;
-
 interface Mounted {
   readonly origin: string;
   readonly automatic: boolean;
-  readonly eligibleOrigins: PlaybackOrigins;
   readonly hls: ReturnType<
     typeof createVenaryoHlsRouter<JellyfinRequestContext | undefined>
   >;
@@ -89,7 +86,6 @@ export function initializeVenaryoPlayback(): void {
         privateOrigin !== undefined &&
         grantOrigin === privateOrigin)
   );
-  if (eligibleOrigins.length === 0) return;
   function sourceScope(url: string) {
     return privateOrigin && privateMediaPath(url, privateOrigin)
       ? 'private-sidecar'
@@ -98,7 +94,8 @@ export function initializeVenaryoPlayback(): void {
   const runtime = createVenaryoRuntime(
     settings,
     appConfig.mediaInfo.ffprobePath,
-    privateOrigin
+    privateOrigin,
+    origin.origin
   );
   if (!runtime) return;
   const automatic =
@@ -303,6 +300,7 @@ export function initializeVenaryoPlayback(): void {
             snapshot,
             viewerScope: snapshot.userId,
             origins,
+            resolvedPublic: true,
             revision,
           },
           {
@@ -325,16 +323,19 @@ export function initializeVenaryoPlayback(): void {
               );
               if (!leading) return [];
               const url = publicVenaryoSource(leading);
-              // No unnamed selection that would change available subtitle
-              // behavior or rely on a different, unapproved HTTP origin.
+              // Preserve subtitle behavior and explicit authorization for private media.
+              // Public sources are authorized by this exact authenticated resolution.
               if (
                 !url ||
                 leading.subtitles.length !== 0 ||
-                !authority.origins.some(
-                  ({ credentialScope, origin }) =>
-                    credentialScope === sourceScope(url) &&
-                    origin === new URL(url).origin
-                )
+                leading.needs === 'headers' ||
+                Object.keys(leading.requestHeaders ?? {}).length !== 0 ||
+                (sourceScope(url) === 'private-sidecar' &&
+                  !authority.origins.some(
+                    ({ credentialScope, origin }) =>
+                      credentialScope === sourceScope(url) &&
+                      origin === new URL(url).origin
+                  ))
               )
                 return [{ id: leading.msid, delivery: 'native' }];
               return [
@@ -477,7 +478,7 @@ export function initializeVenaryoPlayback(): void {
     isCurrent: ({ uuid, profileId, revision }) =>
       UserRepository.isAuthorizationRevisionCurrent(uuid, profileId, revision),
   });
-  mounted = { origin: origin.origin, automatic, eligibleOrigins, hls, runtime };
+  mounted = { origin: origin.origin, automatic, hls, runtime };
 }
 
 /** Media cookies are processed only by this router, before generic Jellyfin auth. */
@@ -486,7 +487,7 @@ export const venaryoPlaybackRouter: RequestHandler = (req, res, next) => {
   else next();
 };
 
-/** Advertise only to a browser profile with an exact operator principal grant. */
+/** Advertise public processing only to an authenticated same-origin browser profile. */
 export function advertisesVenaryoPlayback(req: Request): boolean {
   const current = mounted;
   const ctx = req.jf;
@@ -503,9 +504,7 @@ export function advertisesVenaryoPlayback(req: Request): boolean {
     /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/.test(
       req.baseUrl
     ) &&
-    current.eligibleOrigins.some(
-      ({ principalScope }) => principalScope === ctx.userId
-    )
+    !!ctx.userId
   );
 }
 

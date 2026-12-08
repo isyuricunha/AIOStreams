@@ -132,6 +132,30 @@ describe('Venaryo server runtime composition', () => {
     expect(calls.createExact).not.toHaveBeenCalled();
   });
 
+  it('opens the server-resolved public lane without static grants and forwards only source-provided headers', async () => {
+    const runtime = createVenaryoRuntime(
+      { ...config, origins: [] },
+      process.execPath,
+      undefined,
+      'https://player.example.com'
+    )!;
+    expect(runtime).toBeDefined();
+    expect(calls.createReader).toHaveBeenCalledExactlyOnceWith([], {
+      resolvedPublic: { excludedOrigin: 'https://player.example.com' },
+    });
+    const publicSource = {
+      ...source,
+      credentialScope: 'public-direct',
+      headers: { Referer: 'https://provider.example.com' },
+    };
+    await runtime.openSource(publicSource);
+    expect(calls.openProgressiveReader).toHaveBeenCalledWith(
+      publicSource,
+      expect.any(AbortSignal)
+    );
+    await runtime.close();
+  });
+
   it('passes only scoped grants and bounded worker options without opening a source', async () => {
     const runtime = create({
       ...config,
@@ -143,7 +167,7 @@ describe('Venaryo server runtime composition', () => {
       ],
     })!;
     expect(calls.createReader).toHaveBeenCalledOnce();
-    expect(calls.createReader).toHaveBeenCalledWith([grant]);
+    expect(calls.createReader).toHaveBeenCalledWith([grant], undefined);
     expect(calls.createWorker).toHaveBeenCalledWith({
       ffmpegPath: config.ffmpegPath,
       maxConcurrent: config.maxConcurrent,

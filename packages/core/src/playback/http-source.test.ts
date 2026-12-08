@@ -497,3 +497,183 @@ test('an exact credentialed reader rejects even same-origin redirects without se
   );
   assert.deepEqual(paths, ['/file']);
 });
+
+const resolvedOptions = {
+  resolvedPublic: { excludedOrigin: 'https://player.example' },
+};
+const resolvedSource = {
+  principalScope: 'fixture-viewer',
+  credentialScope: 'public-direct',
+  url: 'https://unlisted.example/media?signature=opaque',
+};
+
+test('server-resolved public sources need no static grant and preserve opaque URLs and scoped headers', async () => {
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (g, url, headers) => {
+      assert.equal(g.origin.origin, 'https://unlisted.example');
+      assert.equal(url.href, resolvedSource.url);
+      assert.equal(headers.referer, 'https://provider.example');
+      return partial(0, 4096);
+    }
+  );
+  const file = await reader.openProgressiveReader(
+    {
+      ...resolvedSource,
+      headers: { Referer: 'https://provider.example' },
+    },
+    signal()
+  );
+  assert.equal(file.size, media.length);
+});
+
+test('resolved public HTTP sources work without exposing cleartext credential headers', async () => {
+  let calls = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url, headers) => {
+      calls++;
+      assert.equal(url.protocol, 'http:');
+      assert.equal(headers.authorization, undefined);
+      return partial(0, 4096);
+    }
+  );
+  const input = { ...resolvedSource, url: 'http://unlisted.example/file' };
+  await reader.openProgressiveReader(input, signal());
+  await assert.rejects(
+    reader.openProgressiveReader(
+      {
+        ...input,
+        headers: { Authorization: 'Bearer fixture' },
+      },
+      signal()
+    ),
+    reason('not-authorized')
+  );
+  assert.equal(calls, 1);
+});
+
+test('resolved redirects validate each new origin, drop all source headers, and forbid HTTPS downgrade', async () => {
+  let calls = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (g, url, headers) => {
+      calls++;
+      assert.equal(g.origin.origin, url.origin);
+      if (calls === 1) {
+        assert.equal(headers.authorization, 'Bearer fixture');
+        return response(302, {
+          location: 'https://cdn.example/file?token=opaque',
+        });
+      }
+      assert.equal(url.origin, 'https://cdn.example');
+      assert.equal(headers.authorization, undefined);
+      assert.equal(headers.referer, undefined);
+      return partial(0, 4096);
+    }
+  );
+  await reader.openProgressiveReader(
+    {
+      ...resolvedSource,
+      headers: {
+        Authorization: 'Bearer fixture',
+        Referer: 'https://provider.example',
+      },
+    },
+    signal()
+  );
+  assert.equal(calls, 2);
+  for (const location of [
+    'http://cdn.example/file',
+    'https://127.0.0.1/file',
+    'https://[::1]/file',
+    'https://169.254.169.254/file',
+    'https://player.example./file',
+    'https://cdn.example:8443/file',
+  ]) {
+    let attempts = 0;
+    const denied = createHttpSourceOperations([], resolvedOptions, async () => {
+      attempts++;
+      return response(302, { location });
+    });
+    await assert.rejects(
+      denied.openProgressiveReader(resolvedSource, signal()),
+      reason('not-authorized')
+    );
+    assert.equal(attempts, 1);
+  }
+});
+
+test('resolved lane rejects private addresses, unsafe headers and other credential scopes before transport', async () => {
+  const reader = createHttpSourceOperations([], resolvedOptions, async () => {
+    assert.fail('forbidden source reached transport');
+  });
+  for (const url of [
+    'http://127.1/file',
+    'http://10.0.0.1/file',
+    'http://100.64.0.1/file',
+    'http://[::ffff:127.0.0.1]/file',
+    'https://player.example/file',
+    'https://user:pass@unlisted.example/file',
+    'https://unlisted.example:444/file',
+  ]) {
+    await assert.rejects(
+      reader.openProgressiveReader({ ...resolvedSource, url }, signal()),
+      reason('not-authorized')
+    );
+  }
+  for (const headers of [
+    { Host: 'internal' },
+    { Authorization: 'bad\nheader' },
+  ]) {
+    await assert.rejects(
+      reader.openProgressiveReader({ ...resolvedSource, headers }, signal()),
+      reason('not-authorized')
+    );
+  }
+  await assert.rejects(
+    reader.openProgressiveReader(
+      {
+        ...resolvedSource,
+        credentialScope: 'private-sidecar',
+      },
+      signal()
+    ),
+    reason('not-authorized')
+  );
+});
+
+test('a redirected representation validator travels only to the exact issuing URL', async () => {
+  const destination = 'https://cdn.example/file?token=opaque';
+  const seen: string[] = [];
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url, headers) => {
+      seen.push(url.href);
+      if (url.href === resolvedSource.url) {
+        assert.equal(headers['if-match'], undefined);
+        return response(302, { location: destination });
+      }
+      assert.equal(url.href, destination);
+      if (seen.length === 2) {
+        assert.equal(headers['if-match'], undefined);
+        return partial(0, 4096);
+      }
+      assert.equal(headers['if-match'], '"fixture-v1"');
+      return partial(8, 24);
+    }
+  );
+  const file = await reader.openProgressiveReader(resolvedSource, signal());
+  const bytes = await file.open(8, 24, signal());
+  assert.deepEqual(Buffer.concat(await bytes.toArray()), media.subarray(8, 24));
+  assert.deepEqual(seen, [
+    resolvedSource.url,
+    destination,
+    resolvedSource.url,
+    destination,
+  ]);
+});

@@ -47,14 +47,7 @@ export const bootstrap = {
   // This startup gate is not a per-viewer grant or permission for direct delivery.
   venaryoAutoMediatedSelectionEnabled:
     Env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED &&
-    Env.VENARYO_HTTP_PLAYBACK_ENABLED &&
-    Env.VENARYO_HTTP_PLAYBACK_ORIGINS.some(
-      ({ credentialScope, origin }) =>
-        credentialScope === 'public-direct' ||
-        (Env.VENARYO_PRIVATE_MEDIA_HEADERS &&
-          origin === Env.BASE_URL &&
-          credentialScope === 'private-sidecar')
-    ),
+    Env.VENARYO_HTTP_PLAYBACK_ENABLED,
   venaryoSoftwareTranscode: Object.freeze({
     modes: Env.VENARYO_SOFTWARE_TRANSCODE_MODES,
     // Encoding consumes one slot inside the ordinary HLS worker budget, not outside it.

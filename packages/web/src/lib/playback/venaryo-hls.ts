@@ -24,6 +24,7 @@ interface PreparationOptions {
   readonly pageUrl: string;
   /** True only for opted-in playback through the first-party browser engine. */
   readonly enabled: boolean;
+  readonly automaticCapability?: true;
   readonly itemId: string;
   readonly deviceProfile: object;
   readonly signal?: AbortSignal;
@@ -62,6 +63,8 @@ const MOUNT =
   /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/;
 const DISCOVERY_TIMEOUT_MS = 2_500;
 const PREPARE_TIMEOUT_MS = 25_000;
+// Bound optional first-Play work from the HTTP request start, including addon resolution.
+const AUTOMATIC_PREPARE_TIMEOUT_MS = 5_000;
 const CONTROL_TIMEOUT_MS = 12_000;
 // The scoped cookie lives for at most 120 seconds. Renew it, not the
 // server-side job's absolute lifetime.
@@ -83,7 +86,10 @@ export function allowsVenaryoBrowserFallback({
   return host === 'browser' && appPlayer && quality === 0;
 }
 
-function firstPartyBase(base: string, pageUrl: string): string | undefined {
+export function firstPartyBase(
+  base: string,
+  pageUrl: string
+): string | undefined {
   try {
     const api = new URL(base);
     const page = new URL(pageUrl);
@@ -315,6 +321,33 @@ function preparedSource(
   };
 }
 
+/** Background discovery, never awaited by a Play action. The server reauthorizes Prepare. */
+export async function discoverVenaryoAutomatic(
+  client: Connection,
+  pageUrl: string,
+  signal: AbortSignal
+): Promise<boolean> {
+  const base = firstPartyBase(client.base, pageUrl);
+  if (!base || !client.token) return false;
+  const request = authenticatedRequests(
+    defaultTransport(),
+    client.authorization
+  );
+  return (
+    (await request(
+      'GET',
+      `${base}/System/Info`,
+      DISCOVERY_TIMEOUT_MS,
+      async (response) => {
+        if (response.status !== 200) return false;
+        const body: unknown = await response.json();
+        return object(body)?.VenaryoAutomaticMediated === true;
+      },
+      signal
+    )) === true
+  );
+}
+
 /** One authenticated Prepare, not an availability API or an independent media request. */
 export async function openAutomaticVenaryoHls(
   options: PreparationOptions,
@@ -398,7 +431,10 @@ async function prepareVenaryoHls(
     signal?.removeEventListener('abort', abort);
     transport.page?.removeEventListener('pagehide', abort);
   }
-  if (named?.capability !== true) {
+  if (
+    named?.capability !== true &&
+    (named || options.automaticCapability !== true)
+  ) {
     const capability = named ? 'VenaryoWebHls' : 'VenaryoAutomaticMediated';
     const supported = await request(
       'GET',
@@ -423,7 +459,7 @@ async function prepareVenaryoHls(
   const body = await request<unknown>(
     'POST',
     `${base}/Items/${itemId}/Venaryo/Prepare`,
-    PREPARE_TIMEOUT_MS,
+    named ? PREPARE_TIMEOUT_MS : AUTOMATIC_PREPARE_TIMEOUT_MS,
     (response) => (response.status === 200 ? response.json() : undefined),
     lifetime.signal,
     {

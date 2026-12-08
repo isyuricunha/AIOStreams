@@ -308,6 +308,9 @@ export function Header({
               <Button
                 data-ui="item-action"
                 data-name="play"
+                data-venaryo-automatic={
+                  picker.automaticAvailable ? 'ready' : 'native'
+                }
                 data-nav-start
                 intent="white"
                 className={cn(

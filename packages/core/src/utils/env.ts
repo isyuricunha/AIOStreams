@@ -292,20 +292,20 @@ export const Env = cleanEnv(process.env, {
     desc: 'Accept authenticated native media requests and exact internal reads for the same-origin private media gateway.',
   }),
   VENARYO_HTTP_PLAYBACK_ENABLED: bool({
-    default: false,
-    desc: 'Opt in to authorized Venaryo HTTP playback processing.',
+    default: true,
+    desc: 'Operator emergency override for authorized Venaryo HTTP playback processing.',
   }),
   VENARYO_HTTP_PLAYBACK_ORIGINS: venaryoOriginGrants({
     default: Object.freeze([]),
-    desc: 'Exact per-principal and per-credential HTTPS origins for Venaryo HTTP playback.',
+    desc: 'Optional explicit private-sidecar HTTPS grants; public addon sources need no origin entries.',
   }),
   VENARYO_AUTO_MEDIATED_SELECTION_ENABLED: bool({
-    default: false,
-    desc: 'Allow the first-party Venaryo route to consider authorized automatic mediated source selection.',
+    default: true,
+    desc: 'Operator override for authorized automatic mediated source selection.',
   }),
   VENARYO_SOFTWARE_TRANSCODE_MODES: venaryoSoftwareModes({
-    default: Object.freeze([]),
-    desc: 'Exact software conversion modes allowed when a supported Venaryo route explicitly enables them.',
+    default: Object.freeze(['audio-only', 'video-only', 'full'] as const),
+    desc: 'Operator limit on native software conversion modes for authorized sources.',
   }),
   VENARYO_FFMPEG_PATH: venaryoFfmpegPath({
     default: '/usr/local/bin/ffmpeg',

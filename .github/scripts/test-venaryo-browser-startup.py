@@ -156,8 +156,8 @@ async def verify(clip, tls, pin):
                 if (options?.cache === 'no-store' && String(resource).endsWith('/System/Info/Public')) window.testOfflineProbes++;
                 return fetchReal.call(this, resource, options);
               };
-              localStorage.setItem('aiostreams-web-venaryo-automatic', 'true');
               localStorage.setItem('aiostreams-web-skip-versions', 'true');
+              localStorage.setItem('aiostreams-web-venaryo-automatic', 'false');
               localStorage.setItem('aiostreams-web-player-engine', JSON.stringify('browser'));
               localStorage.setItem('jellyfin_credentials', JSON.stringify({Servers:[{
                 Id:'server', ManualAddress:location.origin+'/jellyfin', AccessToken:'fixture',
@@ -173,8 +173,10 @@ async def verify(clip, tls, pin):
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
-            page = await launch(f"#/item/{ITEM}")
-            await page.get_by_role("button", name="Play", exact=True).first.click(timeout=10_000)
+            page = await context.new_page()
+            async with page.expect_response(lambda r: r.url.endswith('/System/Info') and r.status == 200, timeout=10_000):
+                await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
+            await page.locator('button[data-venaryo-automatic="ready"]').first.click(timeout=10_000)
             await poll(lambda: events("prepared", event="fallback"), 35)
             observed, = events("prepared", event="fallback")
             assert observed["PlaySessionId"] == SESSION != GRANT

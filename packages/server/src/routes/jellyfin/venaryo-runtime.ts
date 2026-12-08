@@ -116,9 +116,11 @@ function resolveFfprobePath(path: string): string | undefined {
 export function createVenaryoRuntime(
   config: typeof bootstrap.venaryoPlayback,
   ffprobePath: string,
-  privateOrigin?: string
+  privateOrigin?: string,
+  resolvedPublicOrigin?: string
 ): VenaryoRuntime | undefined {
-  if (!config.enabled || config.origins.length === 0) return undefined;
+  if (!config.enabled || (!resolvedPublicOrigin && config.origins.length === 0))
+    return undefined;
 
   // Do not advertise the optional path if either executable is absent. This
   // checks availability only; it does not claim that a runtime can encode.
@@ -140,8 +142,8 @@ export function createVenaryoRuntime(
     maxRanges: 64,
   };
 
-  // Select fields explicitly: neither stored extras nor a caller can widen a
-  // grant to private addresses, insecure HTTP, or credential headers here.
+  // Select explicit grant fields; no stored extras can grant private addresses.
+  // The separate resolved-source lane enforces public DNS and scoped headers.
   const worker = new HlsWorker({
     ffmpegPath: config.ffmpegPath,
     maxConcurrent: config.maxConcurrent,
@@ -156,9 +158,12 @@ export function createVenaryoRuntime(
         principalScope,
         credentialScope,
         origin,
-      }))
+      })),
+    resolvedPublicOrigin
+      ? { resolvedPublic: { excludedOrigin: resolvedPublicOrigin } }
+      : undefined
   );
-  // The general HTTP grant never accepts caller-supplied credential headers.
+  // Only the authenticated resolver supplies source headers to the public lane.
   // The separate reader only serves an operator-granted, canonical HTTPS asset,
   // with a grant minted for this exact path and the authenticated viewer.
   const privateTransport = privateOrigin
@@ -179,8 +184,11 @@ export function createVenaryoRuntime(
       )
     : undefined;
   function selectTransport(input: HealthSource, actor?: PrivateMediaActor) {
-    const source = headerlessSource(input);
-    const path = privateOrigin && privateMediaPath(source.url, privateOrigin);
+    const path = privateOrigin && privateMediaPath(input.url, privateOrigin);
+    const source =
+      resolvedPublicOrigin && input.credentialScope === 'public-direct' && !path
+        ? input
+        : headerlessSource(input);
     if (!path || !privateTransport) return { reader: transport, source };
     if (
       !actor ||
@@ -332,7 +340,8 @@ export function createVenaryoRuntime(
       assertOpen(signal);
       if (privateOrigin && privateMediaPath(source.url, privateOrigin))
         throw new VenaryoRuntimeError('unsupported-source');
-      return health.probe(headerlessSource(source), scopedSignal(signal));
+      const selected = selectTransport(source);
+      return health.probe(selected.source, scopedSignal(signal));
     },
     async openSource(source, signal, actor) {
       assertOpen(signal);

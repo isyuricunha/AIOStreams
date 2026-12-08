@@ -23,6 +23,8 @@ export interface HttpSourceOptions {
   maxRangeBytes?: number;
   /** Credentialed, exact-representation readers must never follow a redirect. */
   rejectRedirects?: boolean;
+  /** Internal resolved-source lane; never enable for client-submitted URLs. */
+  resolvedPublic?: { readonly excludedOrigin: string };
 }
 
 export interface ProgressiveHttpReader {
@@ -236,6 +238,7 @@ interface Grant {
   credentialScope: string;
   headers: Set<string>;
   pinned?: LookupAddress;
+  resolvedPublic?: true;
 }
 
 function approvedGrant(input: HttpSourceGrant): Grant {
@@ -360,6 +363,32 @@ function isProgressive(prefix: Buffer): boolean {
   );
 }
 
+function resolvedPublicGrant(
+  source: HealthSource,
+  url: URL,
+  excludedOrigin: string
+): Grant {
+  const address = url.hostname.replace(/^\[|\]$/g, '');
+  if (
+    source.credentialScope !== 'public-direct' ||
+    !source.principalScope ||
+    source.principalScope.length > 256 ||
+    url.hostname.replace(/\.$/, '') ===
+      new URL(excludedOrigin).hostname.replace(/\.$/, '') ||
+    url.port ||
+    (isIP(address) !== 0 && !isPublicAddress(address))
+  )
+    throw new HttpSourceError('not-authorized');
+  // The socket's restrictedLookup rejects all non-public DNS answers.
+  return {
+    origin: new URL(url.origin),
+    principalScope: source.principalScope,
+    credentialScope: source.credentialScope,
+    headers: url.protocol === 'https:' ? HEADER_ALLOWLIST : new Set(),
+    resolvedPublic: true,
+  };
+}
+
 type Authorized = { grant: Grant; url: URL; headers: Record<string, string> };
 type Connection = { response: WireResponse; finalUrl: string };
 type Scope = { signal: AbortSignal; release(): void };
@@ -404,12 +433,19 @@ export function createHttpSourceOperations(
   let active = 0;
   function authorize(source: HealthSource): Authorized {
     const url = mediaUrl(source.url);
-    const grant = approved.find(
-      (g) =>
-        g.principalScope === source.principalScope &&
-        g.credentialScope === source.credentialScope &&
-        g.origin.origin === url.origin
-    );
+    const grant =
+      options.resolvedPublic && source.credentialScope === 'public-direct'
+        ? resolvedPublicGrant(
+            source,
+            url,
+            options.resolvedPublic.excludedOrigin
+          )
+        : approved.find(
+            (g) =>
+              g.principalScope === source.principalScope &&
+              g.credentialScope === source.credentialScope &&
+              g.origin.origin === url.origin
+          );
     if (!grant) throw new HttpSourceError('not-authorized');
     const headers: Record<string, string> = Object.create(null);
     const supplied = Object.entries(source.headers ?? {});
@@ -451,18 +487,28 @@ export function createHttpSourceOperations(
     start: number,
     end: number,
     signal: AbortSignal,
-    etag?: string
+    validator?: { readonly url: string; readonly etag: string }
   ): Promise<Connection> {
     let current = source.url;
-    const headers = {
+    let grant = source.grant;
+    let headers = {
       ...source.headers,
       'accept-encoding': 'identity',
       range: `bytes=${start}-${end - 1}`,
-      ...(etag ? { 'if-match': etag } : {}),
     };
     for (let hop = 0; ; hop++) {
       signal.throwIfAborted();
-      const response = await send(source.grant, current, headers, signal);
+      const response = await send(
+        grant,
+        current,
+        {
+          ...headers,
+          ...(validator?.url === current.href
+            ? { 'if-match': validator.etag }
+            : {}),
+        },
+        signal
+      );
       if (!REDIRECTS.has(response.statusCode))
         return { response, finalUrl: current.href };
       discard(response.body);
@@ -470,8 +516,29 @@ export function createHttpSourceOperations(
       if (options.rejectRedirects || !location || hop >= 2)
         throw new HttpSourceError('not-authorized');
       const next = mediaUrl(location, current);
-      if (next.origin !== source.grant.origin.origin)
-        throw new HttpSourceError('not-authorized');
+      if (next.origin !== grant.origin.origin) {
+        if (
+          !grant.resolvedPublic ||
+          !options.resolvedPublic ||
+          (current.protocol === 'https:' && next.protocol !== 'https:')
+        )
+          throw new HttpSourceError('not-authorized');
+        grant = resolvedPublicGrant(
+          {
+            principalScope: grant.principalScope,
+            credentialScope: grant.credentialScope,
+            url: next.href,
+          },
+          next,
+          options.resolvedPublic.excludedOrigin
+        );
+        // Never forward provider credentials, referer, or other supplied headers
+        // across an origin boundary (including a later redirect back).
+        headers = {
+          'accept-encoding': 'identity',
+          range: `bytes=${start}-${end - 1}`,
+        };
+      }
       current = next;
     }
   }
@@ -580,7 +647,7 @@ export function createHttpSourceOperations(
             start,
             end,
             lifetime.signal,
-            etag
+            { url: expectedUrl, etag }
           );
           const response = connection.response;
           body = response.body;
@@ -698,48 +765,105 @@ export function createHttpSourceOperations(
   };
 }
 
-/** An empty grant list makes no request, regardless of candidate URL. */
+/** An empty grant list denies requests unless the internal resolved-public lane is enabled. */
 export function createHttpSourceReader(
   grants: readonly HttpSourceGrant[],
   options: HttpSourceOptions = {}
 ): HttpSourceReader {
   const pools = new Map<Grant, Pool>();
+  const publicPools = new Map<string, { pool: Pool; active: number }>();
+  const retiring = new Set<Promise<void>>();
+  const maxPublicPools = 16;
   let closed = false;
+  function makePool(grant: Grant) {
+    return new Pool(grant.origin, {
+      connections: 2,
+      pipelining: 1,
+      maxHeaderSize: 8192,
+      keepAliveTimeout: 10_000,
+      keepAliveMaxTimeout: 30_000,
+      connect: {
+        lookup: restrictedLookup(grant.origin, grant.pinned),
+        rejectUnauthorized: true,
+        timeout: 5000,
+        allowH2: false,
+      },
+    });
+  }
+  function acquirePublic(grant: Grant) {
+    const key = JSON.stringify([grant.principalScope, grant.origin.origin]);
+    let entry = publicPools.get(key);
+    if (!entry) {
+      if (publicPools.size >= maxPublicPools) {
+        const idle = [...publicPools].find(([, value]) => value.active === 0);
+        if (!idle || retiring.size >= maxPublicPools)
+          throw new HttpSourceError('busy');
+        publicPools.delete(idle[0]);
+        const cleanup = idle[1].pool.destroy().catch(() => {});
+        retiring.add(cleanup);
+        void cleanup.finally(() => retiring.delete(cleanup));
+      }
+      entry = { pool: makePool(grant), active: 0 };
+    }
+    // Insertion order is the bounded LRU; never evict an in-flight response.
+    publicPools.delete(key);
+    publicPools.set(key, entry);
+    entry.active++;
+    return entry;
+  }
   const reader = createHttpSourceOperations(
     grants,
     options,
-    (grant, url, headers, signal) => {
+    async (grant, url, headers, signal) => {
       if (closed) throw new HttpSourceError('cancelled');
       // Do not use global dispatchers, proxy routing, internal auth injection or URL rewrites.
-      let pool = pools.get(grant);
-      if (!pool) {
-        pool = new Pool(grant.origin, {
-          connections: 2,
-          pipelining: 1,
-          maxHeaderSize: 8192,
-          connect: {
-            lookup: restrictedLookup(grant.origin, grant.pinned),
-            rejectUnauthorized: true,
-            timeout: 5000,
-            allowH2: false,
-          },
-        });
-        pools.set(grant, pool);
+      const publicEntry = grant.resolvedPublic
+        ? acquirePublic(grant)
+        : undefined;
+      let activePool = publicEntry?.pool ?? pools.get(grant);
+      if (!activePool) {
+        activePool = makePool(grant);
+        pools.set(grant, activePool);
       }
-      return pool.request({
-        path: url.href.slice(url.origin.length),
-        method: 'GET',
-        headers,
-        signal,
-      });
+      let released = false;
+      const release = () => {
+        if (!publicEntry || released) return;
+        released = true;
+        publicEntry.active--;
+      };
+      try {
+        const response = await activePool.request({
+          path: url.href.slice(url.origin.length),
+          method: 'GET',
+          headers,
+          signal,
+        });
+        if (grant.resolvedPublic) {
+          response.body.once('end', release);
+          response.body.once('close', release);
+          response.body.once('error', release);
+        }
+        return response;
+      } catch (error) {
+        release();
+        throw error;
+      }
     }
   );
   return {
     ...reader,
     async close() {
       closed = true;
-      await Promise.all(Array.from(pools.values(), (pool) => pool.destroy()));
+      await Promise.all([
+        ...[
+          ...pools.values(),
+          ...[...publicPools.values()].map((entry) => entry.pool),
+        ].map((pool) => pool.destroy()),
+        ...retiring,
+      ]);
       pools.clear();
+      publicPools.clear();
+      retiring.clear();
     },
   };
 }

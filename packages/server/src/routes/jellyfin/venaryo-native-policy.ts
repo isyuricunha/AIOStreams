@@ -24,7 +24,7 @@ export function publicVenaryoSource(
     source.notice ||
     source.live ||
     source.needs ||
-    Object.keys(source.requestHeaders ?? {}).length ||
+    Object.keys(source.requestHeaders ?? {}).length !== 0 ||
     source.extension.type !== constants.HTTP_STREAM_TYPE ||
     source.extension.proxied !== false ||
     source.extension.service ||
@@ -36,10 +36,10 @@ export function publicVenaryoSource(
     return undefined;
   const url = URL.parse(source.url);
   if (
-    url?.protocol !== 'https:' ||
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
     url.username ||
     url.password ||
-    url.search ||
     url.hash
   )
     return undefined;
