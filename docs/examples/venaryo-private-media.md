@@ -24,6 +24,9 @@ cache policy. Do not add a public route that can bypass the gateway. Confirm
 the public proxy does not cache these paths. Validate the candidate Caddyfile
 and keep the prior deployment configuration available for rollback.
 
+For native players and server-side remux/transcode, see the [private media
+compatibility and rollout checks](./venaryo-private-media-clients.md).
+
 Before production use, verify in isolation:
 
 1. An anonymous browser gets 401 for every affected asset type, including HEAD

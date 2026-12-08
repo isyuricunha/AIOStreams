@@ -16,9 +16,18 @@ if (directory)
     SECRET_KEY: randomBytes(32).toString('hex'),
     DATABASE_URI: `sqlite://${join(directory, 'fixture.sqlite')}`,
     DATA_FOLDER: directory,
-    BASE_URL: process.argv.includes('--media-control')
-      ? 'https://player.example.test'
-      : 'http://127.0.0.1:3000',
+    BASE_URL:
+      process.argv.includes('--private-media') &&
+      /^https:\/\/127\.0\.0\.1:\d{1,5}$/.test(
+        process.env.TEST_MEDIA_ORIGIN ?? ''
+      )
+        ? process.env.TEST_MEDIA_ORIGIN
+        : process.argv.includes('--media-control')
+          ? 'https://player.example.test'
+          : 'http://127.0.0.1:3000',
+    VENARYO_PRIVATE_MEDIA_HEADERS: process.argv.includes('--private-media')
+      ? 'true'
+      : 'false',
     LOG_LEVEL: 'info',
     JELLYFIN_PIN_SIGN_IN: 'true',
   });
@@ -137,6 +146,39 @@ try {
         command === 'release-config-read'
       )
         peer?.send(command);
+      if (
+        process.argv.includes('--private-media') &&
+        command?.type === 'fixture-worker-header'
+      ) {
+        // Test IPC only; the real fixture's own owner, profile and fixed MP4.
+        const { readToken } = await import('@aiostreams/core');
+        const { privateMediaActor, workerMediaHeader } =
+          await import('../../src/routes/jellyfin/venaryo-private-media-grants.ts');
+        const claim = readToken(command.token);
+        if (claim?.u !== uuid || claim?.k !== 'viewer')
+          throw new Error('Unexpected fixture identity');
+        const account = await UserRepository.getUserWithAuthorizationRevision(
+          uuid,
+          password,
+          'viewer',
+          claim.l
+        );
+        const actor = privateMediaActor(
+          {
+            uuid,
+            profile: { id: 'viewer' },
+            token: command.token,
+            apiKey: null,
+          },
+          account.revision
+        );
+        process.send?.({
+          header: workerMediaHeader(
+            '/af/r/' + '5'.padStart(32, '0') + '.mp4',
+            actor
+          ),
+        });
+      }
       if (command === 'bump-config') {
         const saved = await UserRepository.getRawUser(uuid, password);
         saved.addonName = `Concurrent preference ${++configSave}`;

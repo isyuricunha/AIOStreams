@@ -11,6 +11,10 @@ import {
   venaryoRequestBearer,
   type JellyfinRequestContext,
 } from './context.js';
+import {
+  privateMediaPath,
+  privateMediaActor,
+} from './venaryo-private-media-grants.js';
 import { decodeForRequest } from './items.js';
 import {
   resolveVenaryoLeadingSource,
@@ -68,8 +72,11 @@ export function initializeVenaryoPlayback(): void {
   if (
     !settings.enabled ||
     !settings.origins.some(
-      ({ credentialScope }) =>
-        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE
+      ({ credentialScope, origin }) =>
+        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
+        (appConfig.bootstrap.venaryoPrivateMediaHeaders &&
+          origin === appConfig.bootstrap.baseUrl &&
+          credentialScope === 'private-sidecar')
     )
   )
     return;
@@ -79,9 +86,18 @@ export function initializeVenaryoPlayback(): void {
     origin.origin !== appConfig.bootstrap.baseUrl
   )
     return;
+  const privateOrigin = appConfig.bootstrap.venaryoPrivateMediaHeaders
+    ? origin.origin
+    : undefined;
+  function sourceScope(url: string) {
+    return privateOrigin && privateMediaPath(url, privateOrigin)
+      ? 'private-sidecar'
+      : VENARYO_PUBLIC_CREDENTIAL_SCOPE;
+  }
   const runtime = createVenaryoRuntime(
     settings,
-    appConfig.mediaInfo.ffprobePath
+    appConfig.mediaInfo.ffprobePath,
+    privateOrigin
   );
   if (!runtime) return;
   const automatic =
@@ -134,7 +150,7 @@ export function initializeVenaryoPlayback(): void {
         ? { ...accepted, snapshot: accepted.snapshot }
         : undefined;
     },
-    async prepareExactSource({ snapshot }, request, signal) {
+    async prepareExactSource({ snapshot, revision }, request, signal) {
       if (!snapshot) return undefined;
       const { itemId, sourceId } = request.target;
       let logSource: { sourceId: string; addon?: string } | undefined;
@@ -169,10 +185,13 @@ export function initializeVenaryoPlayback(): void {
         const lease = await runtime.openSource(
           {
             principalScope: snapshot.userId,
-            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            credentialScope: sourceScope(url),
             url,
           },
-          signal
+          signal,
+          ...(privateOrigin && privateMediaPath(url, privateOrigin)
+            ? ([privateMediaActor(snapshot, revision)] as const)
+            : [])
         );
         const observed = await lease.observe(signal);
         const remux = venaryoInitialPlan(
@@ -310,7 +329,7 @@ export function initializeVenaryoPlayback(): void {
                 !settings.origins.some(
                   ({ principalScope, credentialScope, origin }) =>
                     principalScope === authority.viewerScope &&
-                    credentialScope === authority.credentialScope &&
+                    credentialScope === sourceScope(url) &&
                     origin === new URL(url).origin
                 )
               )
@@ -321,7 +340,7 @@ export function initializeVenaryoPlayback(): void {
                   delivery: 'mediated',
                   source: {
                     principalScope: authority.viewerScope,
-                    credentialScope: authority.credentialScope,
+                    credentialScope: sourceScope(url),
                     url,
                   },
                 },
@@ -339,7 +358,11 @@ export function initializeVenaryoPlayback(): void {
                 // not a health ping followed by reopening another resource.
                 const lease = await runtime.inspectSource(
                   candidate.source,
-                  leaseSignal
+                  leaseSignal,
+                  ...(privateOrigin &&
+                  privateMediaPath(candidate.source.url, privateOrigin)
+                    ? ([privateMediaActor(owner, revision)] as const)
+                    : [])
                 );
                 if (!lease) return { kind: 'unknown' };
                 const observed = await lease.observe(leaseSignal);

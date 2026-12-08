@@ -32,6 +32,7 @@ export const bootstrap = {
   buildCommitTime: Env.BUILD_COMMIT_TIME,
   systemLifecycleEnabled: Env.SYSTEM_LIFECYCLE_ENABLED,
   // Operator-only: no values are read from or exposed through SettingsStore.
+  venaryoPrivateMediaHeaders: Env.VENARYO_PRIVATE_MEDIA_HEADERS,
   venaryoPlayback: Object.freeze({
     enabled: Env.VENARYO_HTTP_PLAYBACK_ENABLED,
     origins: Env.VENARYO_HTTP_PLAYBACK_ORIGINS,
@@ -46,7 +47,11 @@ export const bootstrap = {
     Env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED &&
     Env.VENARYO_HTTP_PLAYBACK_ENABLED &&
     Env.VENARYO_HTTP_PLAYBACK_ORIGINS.some(
-      ({ credentialScope }) => credentialScope === 'public-direct'
+      ({ credentialScope, origin }) =>
+        credentialScope === 'public-direct' ||
+        (Env.VENARYO_PRIVATE_MEDIA_HEADERS &&
+          origin === Env.BASE_URL &&
+          credentialScope === 'private-sidecar')
     ),
   venaryoSoftwareTranscode: Object.freeze({
     modes: Env.VENARYO_SOFTWARE_TRANSCODE_MODES,
