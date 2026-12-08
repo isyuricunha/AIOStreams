@@ -487,11 +487,7 @@ async function prepareVenaryoHls(
       forgetLifetime();
       return undefined;
     }
-    if (directRelay && supported.VenaryoDirectRelay !== true) {
-      if (directRelay === true) {
-        forgetLifetime();
-        return undefined;
-      }
+    if (directRelay === 'prefer' && supported.VenaryoDirectRelay !== true) {
       // An older server can still convert using its existing named protocol.
       directRelay = undefined;
       requestProfile = { ...deviceProfile, DirectPlayProfiles: [] };

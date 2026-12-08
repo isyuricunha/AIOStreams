@@ -441,7 +441,7 @@ test('relay retirement precedes conversion and preserves current pause and seek 
   await tick();
   engine.setPaused(true);
   engine.seek(8_000);
-  send(unsupported);
+  send({ ...unsupported, positionMs: 5_000 });
   await tick();
   assert.equal(requests.length, 1);
   retired.resolve();
@@ -450,4 +450,21 @@ test('relay retirement precedes conversion and preserves current pause and seek 
   assert.equal(loads[2].paused, true);
   assert.equal(loads[2].startMs, 8_000);
   engine.close();
+});
+
+test('keeps terminal failure type while reporting the observed managed HLS diagnostic', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send({
+    type: 'failed',
+    error: 'network',
+    diagnostic: { reason: 'native-network' },
+  });
+  h.lease.resolve(h.converted);
+  await tick();
+  const diagnostic = { reason: 'hls-network', httpStatus: 503 } as const;
+  h.send({ type: 'failed', error: 'HLS failed', diagnostic });
+  assert.deepEqual(h.events, [
+    { type: 'failed', error: 'network', diagnostic },
+  ]);
 });

@@ -17,6 +17,7 @@ interface Attempt {
   phase: 'original' | 'opening' | 'remux' | 'proxy' | 'failed';
   tried: boolean;
   started: boolean;
+  seekRequested?: true;
   abort: AbortController;
   unsupported?: Unsupported;
   originalFailure?: Extract<EngineEvent, { type: 'failed' }>;
@@ -57,7 +58,11 @@ export function venaryoHlsFallback(
             error: attempt.unsupported.reason,
           });
       } else if (attempt.originalFailure) {
-        emit(attempt.originalFailure);
+        emit(
+          diagnostic
+            ? { ...attempt.originalFailure, diagnostic }
+            : attempt.originalFailure
+        );
       } else if (attempt.unsupported) {
         if (attempt.file.source.VenaryoRequiresMediation)
           emit({
@@ -162,7 +167,7 @@ export function venaryoHlsFallback(
       current = attempt;
       attempt.abort = new AbortController();
       attempt.started = false;
-      if (positionMs !== undefined)
+      if (positionMs !== undefined && !attempt.seekRequested)
         attempt.file = { ...attempt.file, startMs: positionMs };
       // DELETE retires the server slot before opening a replacement grant.
       try {
@@ -222,7 +227,7 @@ export function venaryoHlsFallback(
           attempt.phase = 'opening';
           attempt.unsupported = unsupported;
           if (event.type === 'failed') attempt.originalFailure = event;
-          if (unsupported.positionMs !== undefined)
+          if (unsupported.positionMs !== undefined && !attempt.seekRequested)
             attempt.file = { ...attempt.file, startMs: unsupported.positionMs };
           void open(attempt, unsupported);
           return;
@@ -235,10 +240,14 @@ export function venaryoHlsFallback(
       if (
         !current ||
         (current.phase !== 'opening' &&
-          !(current.phase === 'proxy' && !current.started))
+          !(
+            (current.phase === 'proxy' || current.phase === 'original') &&
+            !current.started
+          ))
       )
-        return;
+        return false;
       current.file = { ...current.file, ...change };
+      return true;
     }
 
     return {
@@ -285,7 +294,7 @@ export function venaryoHlsFallback(
         engine.setPaused(paused);
       },
       seek(startMs, snapMs) {
-        update({ startMs });
+        if (update({ startMs }) && current) current.seekRequested = true;
         engine.seek(startMs, snapMs);
       },
       setSubtitles(subtitles) {

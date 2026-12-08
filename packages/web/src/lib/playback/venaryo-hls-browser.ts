@@ -78,7 +78,9 @@ export function venaryoBrowserPlayback(
         (!file.source.VenaryoRequiresMediation &&
           !!el.canPlayType(NATIVE_HLS) &&
           !!el.canPlayType(H264_AAC)) ||
-        (await canLoadGrowingVod());
+        // Do not fetch a renderer chunk before negotiating original bytes.
+        // The video engine loads the HLS renderer only if it receives HLS.
+        (canRelay ? canOfferGrowingVod() : await canLoadGrowingVod());
       if ((!canRelay && !canConvert) || signal.aborted) return undefined;
       const directRelay = canRelay ? (canConvert ? 'prefer' : true) : undefined;
       return openVenaryoHls({

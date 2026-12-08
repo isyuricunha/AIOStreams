@@ -638,3 +638,21 @@ test('older servers use the legacy conversion request without probing twice', as
   ]);
   await handle?.close();
 });
+
+test('relay-only clients retain the existing protocol without the preferred-relay discovery flag', async () => {
+  const { capability: _capability, ...options } = initial;
+  const io = harness((request) =>
+    request.method === 'GET'
+      ? Response.json({ VenaryoWebHls: true })
+      : request.method === 'POST'
+        ? Response.json({
+            PlaySessionId: grant,
+            VenaryoDirectUrl: path + '/source.mp4',
+          })
+        : new Response(null, { status: 204 })
+  );
+  const handle = await openVenaryoHls({ ...options, directRelay: true }, io);
+  assert.equal(handle?.delivery, 'proxy');
+  assert.equal((await io.calls[1].json()).VenaryoDirectRelay, true);
+  await handle?.close();
+});
