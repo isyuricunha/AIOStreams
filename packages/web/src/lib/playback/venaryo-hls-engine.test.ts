@@ -368,3 +368,24 @@ test('startup network failure tries original bytes through the relay, then conve
   engine.close();
   assert.equal(released, 2);
 });
+
+test('a running proxy lease failure invokes native position-aware recovery', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve({ ...h.converted, delivery: 'proxy' });
+  await tick();
+  h.send(start);
+  const position = { type: 'position', positionMs: 9000 } as const;
+  h.send(position);
+  h.revoke();
+  await tick();
+  assert.deepEqual(h.events, [
+    start,
+    position,
+    { type: 'failed', error: unsupported.reason },
+  ]);
+  assert.equal(h.preparations, 1);
+  assert.equal(h.released, 1);
+  assert.equal(h.closed, 1);
+});

@@ -85,8 +85,13 @@ export function venaryoHlsFallback(
           () => {
             if (attemptSignal.aborted) return;
             if (attempt.phase === 'proxy') {
-              retryConverted(attempt);
-              return;
+              if (!attempt.started) {
+                retryConverted(attempt);
+                return;
+              }
+              // The controller already tracks the current playhead. Do not
+              // reopen a running source using the original startup position.
+              attempt.phase = 'remux';
             }
             failed(attempt, undefined, { reason: 'hls-lease-renewal-failed' });
           },
