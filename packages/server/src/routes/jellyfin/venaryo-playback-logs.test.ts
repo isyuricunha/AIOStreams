@@ -529,6 +529,27 @@ describe('independent first-party browser receipts', () => {
     expect(JSON.stringify(records)).not.toContain(grant.SessionId);
   });
 
+  it('records named remux renewal loss terminally only on an unclosed startup receipt', () => {
+    const { log, records } = recorder();
+    const offer = log.plan(scope, source)!;
+    const canceled = log.begin(scope, offer)!;
+    const exhausted = log.begin(scope, offer)!;
+    log.observed(scope, canceled, 'closed', undefined, undefined);
+    log.observed(scope, canceled, 'failed', 'hls-lease-renewal-failed', 503);
+    log.observed(scope, exhausted, 'fallback', 'hls-lease-renewal-failed', 503);
+    log.observed(scope, exhausted, 'failed', 'hls-lease-renewal-failed', 503);
+    log.observed(scope, exhausted, 'failed', 'hls-lease-renewal-failed', 503);
+    const failures = records.filter(
+      (r) => r.reason === 'hls-lease-renewal-failed'
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      attemptId: exhausted,
+      result: 'client-reported-failure',
+    });
+    expect(failures[0]).not.toHaveProperty('httpStatus');
+  });
+
   it('bounds accepted claims and never assigns an unknown receipt to another attempt', () => {
     const { log, records } = recorder({ maxPlans: 1 });
     const grant = log.plan(scope, source)!;

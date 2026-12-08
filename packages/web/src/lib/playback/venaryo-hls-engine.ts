@@ -1,7 +1,9 @@
 import type { EngineEvent, EngineFactory, EngineFile } from './engine.js';
+import type { StartupDiagnostic } from './startup-diagnostic.js';
 import type { VenaryoHlsPlayback } from './venaryo-hls.js';
 
 type Unsupported = Extract<EngineEvent, { type: 'unplayable' }>;
+type RendererError = Extract<EngineEvent, { type: 'failed' | 'unplayable' }>;
 
 type Prepare = (
   file: EngineFile,
@@ -33,7 +35,11 @@ export function venaryoHlsFallback(
       void attempt.remux?.close();
     }
 
-    function failed(attempt: Attempt, event?: EngineEvent) {
+    function failed(
+      attempt: Attempt,
+      event?: RendererError,
+      diagnostic: StartupDiagnostic | undefined = event?.diagnostic
+    ) {
       if (current !== attempt || attempt.phase !== 'remux') return;
       attempt.phase = 'failed';
       engine.close();
@@ -48,10 +54,6 @@ export function venaryoHlsFallback(
             error: attempt.unsupported.reason,
           });
       } else if (attempt.unsupported) {
-        const diagnostic =
-          event &&
-          (event.type === 'failed' || event.type === 'unplayable') &&
-          event.diagnostic;
         emit(
           diagnostic
             ? { ...attempt.unsupported, diagnostic }
@@ -64,7 +66,9 @@ export function venaryoHlsFallback(
       let playback: VenaryoHlsPlayback | undefined;
       try {
         playback = await prepare(attempt.file, attempt.abort.signal, () =>
-          failed(attempt)
+          // Classify only the renderer that actually lost its lease. Keep the
+          // original user-facing error and existing engine/version recovery.
+          failed(attempt, undefined, { reason: 'hls-lease-renewal-failed' })
         );
       } catch {
         // The existing unsupported result remains authoritative.

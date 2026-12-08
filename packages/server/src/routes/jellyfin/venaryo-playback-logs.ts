@@ -421,7 +421,9 @@ export function createPlaybackLogs(
       const fallback = event === 'fallback' && receipt.prepared;
       if (
         (!fallback && event !== 'failed') ||
-        (reason === 'hls-lease-renewal-failed' && !fallback) ||
+        (reason === 'hls-lease-renewal-failed' &&
+          receipt.prepared &&
+          !fallback) ||
         !CLIENT_REASONS.some((allowed) => allowed === reason)
       )
         return;

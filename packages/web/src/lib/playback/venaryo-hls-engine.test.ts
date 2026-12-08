@@ -227,3 +227,31 @@ test('the slow warning does not preempt a later genuine fallback or log its firs
   assert.deepEqual(h.events, [delay, start]);
   h.engine.close();
 });
+
+test('named remux losing its lease before playback propagates the final renderer reason exactly once', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send({ ...unsupported, diagnostic: { reason: 'native-source-unusable' } });
+  h.lease.resolve(h.converted);
+  await tick();
+  h.revoke();
+  h.revoke();
+  assert.deepEqual(h.events, [
+    { ...unsupported, diagnostic: { reason: 'hls-lease-renewal-failed' } },
+  ]);
+  assert.equal(h.closed, 1);
+  assert.equal(h.released, 1);
+});
+
+test('cancelling a named remux before playback ignores the old renewal callback', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send({ ...unsupported, diagnostic: { reason: 'native-source-unusable' } });
+  h.lease.resolve(h.converted);
+  await tick();
+  h.engine.close();
+  h.revoke();
+  assert.equal(h.signal?.aborted, true);
+  assert.deepEqual(h.events, []);
+  assert.equal(h.released, 1);
+});

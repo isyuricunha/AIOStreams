@@ -62,8 +62,10 @@ best-effort and cannot create a watch session or mark the app offline.
   source alone does not prove a codec mismatch or an HTTP status.
 - client-renderer-fallback means a prepared HLS renderer handed control back to
   native selection. It does not establish that the source itself failed.
-  Failed renewal before playback uses hls-lease-renewal-failed; cancelling or
-  leaving a player never emits that reason.
+  Failed renewal before playback uses hls-lease-renewal-failed. The same reason
+  can appear as a terminal failure when a named source's remux cannot play and
+  its renderer chain is exhausted. Cancelling or leaving a player never emits
+  that reason.
 
 Only a numeric HTTP error status supplied by an actual HLS network failure is
 reported. No source URLs, headers, provider messages, or raw viewer/session/item

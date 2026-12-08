@@ -24,9 +24,10 @@ GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
 SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
-    ("native", "slow", "invalid", "switch", "next", "offline", "prepared"), 1)}
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named"), 1)}
 NAMES = {v: k for k, v in SOURCES.items()}
 HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
+NAMED_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['named']}/{GRANT}"
 TITLE = {
     "Id": ITEM, "Type": "Movie", "Name": "Synthetic clip", "MediaType": "Video",
     "RunTimeTicks": 40_000_000, "UserData": {}, "MediaStreams": [],
@@ -57,6 +58,7 @@ async def verify(clip, tls, pin):
     unblock = asyncio.Event()
     available = asyncio.Event()
     origin = ""
+    named_renewals = []
 
     async def http(req):
         path = req.path.removeprefix("/jellyfin")
@@ -77,7 +79,7 @@ async def verify(clip, tls, pin):
                 await available.wait()
             elif case == "switch":
                 await unblock.wait()
-            elif case == "invalid":
+            elif case in ("invalid", "named"):
                 return web.Response(body=b"invalid clip", content_type="video/mp4")
             return web.FileResponse(clip)
         if path.endswith("/PlaybackInfo"):
@@ -86,6 +88,10 @@ async def verify(clip, tls, pin):
                 "Id": sid, "Name": NAMES[sid], "Type": "Default", "Protocol": "Http",
                 "Container": "mp4", "SupportsDirectPlay": True, "SupportsTranscoding": False,
                 "Path": origin + "/media/" + NAMES[sid], "MediaStreams": [], "VenaryoOfferId": "offer-" + sid,
+                **({"aiostreams": {"id": sid, "type": "http", "name": "Synthetic", "description": "",
+                                 "addon": "", "visualTags": [], "audioTags": [], "audioChannels": [],
+                                 "languages": []}} if NAMES[sid] == "named" else {}),
+
             }]})
         if path.endswith("/Venaryo/Prepare") and body.get("VenaryoAutomaticMediated"):
             sid = SOURCES["prepared"]
@@ -96,10 +102,19 @@ async def verify(clip, tls, pin):
                                 "DefaultSubtitleStreamIndex": -1, "aiostreams": {"id": sid},
                                 "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264", "Width": 96, "Height": 64}]},
             })
+        if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["named"]:
+            return web.json_response({"PlaySessionId": GRANT, "TranscodingUrl": NAMED_HLS + "/index.m3u8"})
+        if path == NAMED_HLS + "/index.m3u8":
+            await asyncio.sleep(4)
+            raise web.HTTPGatewayTimeout()
+        if path == NAMED_HLS + "/Lease":
+            assert 'Token="fixture"' in req.headers.get("Authorization", "")
+            named_renewals.append(True)
+            raise web.HTTPServiceUnavailable()
         if path == HLS + "/index.m3u8":
             raise web.HTTPServiceUnavailable()
         if path == "/System/Info":
-            return web.json_response({"VenaryoAutomaticMediated": True})
+            return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True})
         if path == "/Users/Me":
             return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": {}, "Policy": {}})
         if path.endswith("/Items") and req.query.get("Ids"):
@@ -167,6 +182,20 @@ async def verify(clip, tls, pin):
             await poll(lambda: events("native", event="started"))
             await page.close()
 
+            page = await context.new_page()
+            await page.add_init_script("""(() => {
+              // Accelerate only this scenario's lease interval, not manifest
+              // delivery or the startup watchdog.
+              const originalTimeout = window.setTimeout;
+              window.setTimeout = (fn, ms, ...a) => originalTimeout(fn, ms === 60_000 ? 500 : ms, ...a);
+            })()""")
+            await page.goto(origin + "/jellyfin/web/" + play("named"), wait_until="domcontentloaded")
+            await poll(lambda: events("named", event="failed"))
+            terminal, = events("named", event="failed")
+            assert terminal["Reason"] == "hls-lease-renewal-failed" and "HttpStatus" not in terminal
+            assert named_renewals and not events("named", "") and not events("named", event="fallback")
+            await page.close()
+
             start = asyncio.get_running_loop().time()
             page = await launch(play("slow"))
             await poll(lambda: events("slow", event="delayed"), 40)
@@ -214,4 +243,4 @@ if __name__ == "__main__":
         ], check=True)
         tls, pin = synthetic_tls(tmp)
         asyncio.run(verify(clip, tls, pin))
-    print("Verified: prepared HLS 503 fell back to native; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
+    print("Verified: automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
