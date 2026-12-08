@@ -190,3 +190,33 @@ for codec in ac3 eac3 dca truehd; do
   ' "$output/audio.pcm"
   printf 'Verified six separately decoded AAC-LC channels from %s fixture\n' "$codec"
 done
+
+# The shipped binary must support a single-input, dual-output SubRip remux.
+# The selected VTT is a worker-internal artifact; no HTTP/player support implied.
+output="$scratch/subrip"
+mkdir -p "$output/plain" "$output/selected"
+printf '1\n00:00:00,500 --> 00:00:01,500\nAlternate only\n' > "$output/alternate.srt"
+printf '1\n00:00:00,700 --> 00:00:01,900\nSelected cue\n\n2\n00:00:03,000 --> 00:00:04,000\nLate cue\n' > "$output/selected.srt"
+"$ffmpeg" -nostdin -v error -xerror \
+  -f lavfi -i testsrc2=size=160x96:rate=12 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -i "$output/alternate.srt" -i "$output/selected.srt" -t 5 \
+  -map 0:v -map 1:a -map 2:s -map 3:s -c:v libx264 -threads:v 1 -g 12 \
+  -c:a aac -c:s srt -disposition:s:0 0 -disposition:s:1 forced "$output/source.mkv"
+for lane in plain selected; do
+  set --
+  if [ "$lane" = selected ]; then set -- -map 0:3 -vn -an -dn -map_metadata -1 -map_chapters -1 -c:s webvtt -f webvtt pipe:1; fi
+  "$ffmpeg" -nostdin -v error -xerror -f matroska -i "$output/source.mkv" \
+    -map 0:0 -map 0:1 -c copy -sn -dn -map_metadata -1 -map_chapters -1 \
+    -f hls -hls_time 2 -hls_playlist_type event \
+    -hls_segment_filename "$output/$lane/segment-%06d.ts" "$output/$lane/index.m3u8" "$@" > "$output/$lane/subtitle.vtt"
+done
+cmp "$output/plain/index.m3u8" "$output/selected/index.m3u8"
+for segment in "$output/plain"/segment-*.ts; do cmp "$segment" "$output/selected/$(basename "$segment")"; done
+node -e '
+  const assert=require("node:assert/strict"), fs=require("node:fs");
+  const text=fs.readFileSync(process.argv[1],"utf8"); assert(text.startsWith("WEBVTT\n")); assert(text.includes("Selected cue") && text.includes("Late cue")); assert(!text.includes("Alternate only"));
+  const times=[...text.matchAll(/(\d\d):(\d\d)\.(\d{3}) --> (\d\d):(\d\d)\.(\d{3})/g)].map(m=>[+m[1]*60000+ +m[2]*1000+ +m[3],+m[4]*60000+ +m[5]*1000+ +m[6]]);
+  assert.equal(times.length,2);assert.equal(times[1][0]-times[0][0],2300);assert.equal(times[0][1]-times[0][0],1200);assert.equal(times[1][1]-times[1][0],1000);
+' "$output/selected/subtitle.vtt"
+printf 'Verified single-pass selected SubRip to WebVTT with byte-identical HLS segments\n'

@@ -1359,3 +1359,206 @@ upload.write(Buffer.alloc(1024), () => {
     }
   }
 );
+
+test(
+  'selected SubRip is extracted in the same remux, with exact audio/video and bounded private artifact lifetime',
+  { timeout: 30_000, skip: !ffmpeg || !ffprobe },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg!, tempRoot: staging });
+    try {
+      const plain = join(root, 'plain.mkv');
+      makeFixture(plain, 'libx264', 'aac');
+      const first = join(root, 'first.srt'),
+        second = join(root, 'second.srt');
+      await writeFile(
+        first,
+        '1\n00:00:00,500 --> 00:00:01,500\nAlternate only\n'
+      );
+      await writeFile(
+        second,
+        '1\n00:00:00,700 --> 00:00:01,900\nOlá, mundo!\n\n2\n00:00:03,000 --> 00:00:04,000\nSelected late cue\n'
+      );
+      const path = join(root, 'source.mkv');
+      run(ffmpeg!, [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-i',
+        plain,
+        '-i',
+        first,
+        '-i',
+        second,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0',
+        '-map',
+        '1:0',
+        '-map',
+        '2:0',
+        '-c',
+        'copy',
+        '-disposition:s:0',
+        '0',
+        '-disposition:s:1',
+        'forced',
+        path,
+      ]);
+      const input = await localInput(path);
+      const { ExactSourceProber } = await import('./exact-source-probe.js');
+      const observation = await new ExactSourceProber({
+        ffprobePath: ffprobe!,
+      }).probe(input.reader);
+      const selected = observation.tracks.find(
+        (t) => t.type === 'subtitle' && t.forced === true
+      );
+      assert(selected && selected.index === 3 && selected.codec === 'subrip');
+      const plan = negotiate('mpegts');
+      assert.equal(plan.mode, 'remux');
+      for (const track of [
+        { ...selected, index: 0 },
+        { ...selected, index: 1 },
+        { ...selected, index: -1 },
+        { ...selected, codec: 'ass' },
+        { ...selected, type: 'audio' },
+      ])
+        assert.throws(
+          () => worker.start({ ...input, subtitleSource: track }, plan),
+          expects('unsupported-plan')
+        );
+      assert.throws(
+        () =>
+          worker.start(
+            { ...input, format: 'mov', subtitleSource: selected },
+            plan
+          ),
+        expects('unsupported-plan')
+      );
+      assert.throws(
+        () =>
+          worker.start(
+            { ...input, subtitleSource: selected },
+            negotiate('fmp4')
+          ),
+        expects('unsupported-plan')
+      );
+      const baseline = await worker.package(
+        { ...input, durationSeconds: observation.durationSeconds },
+        plan
+      );
+      assert.equal(await baseline.open('subtitle.vtt'), undefined);
+      const baselineManifest = await text(baseline);
+      const baselineSegments: Buffer[] = [];
+      for (const name of baselineManifest
+        .split('\n')
+        .filter((x) => /^segment-\d{6}\.ts$/.test(x))) {
+        const file = await baseline.open(name);
+        assert(file);
+        baselineSegments.push(Buffer.concat(await file.stream.toArray()));
+      }
+      await baseline.release();
+      const job = worker.start(
+        {
+          ...input,
+          durationSeconds: observation.durationSeconds,
+          subtitleSource: selected,
+        },
+        plan
+      );
+      const artifact = await job.ready;
+      await job.done;
+      assert.equal(await text(artifact), baselineManifest);
+      const names = baselineManifest
+        .split('\n')
+        .filter((x) => /^segment-\d{6}\.ts$/.test(x));
+      assert(names.length > 1);
+      for (const [i, name] of names.entries()) {
+        const file = await artifact.open(name);
+        assert(file);
+        assert.deepEqual(
+          Buffer.concat(await file.stream.toArray()),
+          baselineSegments[i]
+        );
+      }
+      const sub = await artifact.open('subtitle.vtt');
+      assert(sub);
+      assert.equal(sub.contentType, 'text/vtt; charset=utf-8');
+      const body = Buffer.concat(await sub.stream.toArray()).toString('utf8');
+      assert.match(body, /^WEBVTT\r?\n/);
+      assert.match(body, /Olá, mundo!/);
+      assert.match(body, /Selected late cue/);
+      assert.doesNotMatch(body, /Alternate only/);
+      const cueTimes = [
+        ...body.matchAll(/(\d\d):(\d\d)\.(\d{3}) --> (\d\d):(\d\d)\.(\d{3})/g),
+      ].map((m) => [
+        Number(m[1]) * 60000 + Number(m[2]) * 1000 + Number(m[3]),
+        Number(m[4]) * 60000 + Number(m[5]) * 1000 + Number(m[6]),
+      ]);
+      assert.equal(cueTimes.length, 2);
+      // Compare relative cue spacing and durations; HLS-to-browser origin is a separate contract.
+      assert.equal(cueTimes[1][0] - cueTimes[0][0], 2300);
+      assert.equal(cueTimes[0][1] - cueTimes[0][0], 1200);
+      assert.equal(cueTimes[1][1] - cueTimes[1][0], 1000);
+      await artifact.release();
+      assert.equal(await artifact.open('subtitle.vtt'), undefined);
+      assert.deepEqual(await readdir(staging), []);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'subtitle capture rejects an oversized stream, reaps the process and does not expose a partial artifact',
+  { timeout: 10_000, skip: !ffmpeg },
+  async () => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const fake = join(root, 'oversized-encoder');
+    // A controlled fault injector for the stdout boundary, not media evidence.
+    await writeFile(
+      fake,
+      '#!/bin/sh\nprintf "WEBVTT\\n\\n"\n/usr/bin/head -c 1048577 /dev/zero\n',
+      { mode: 0o700 }
+    );
+    const worker = new HlsWorker({ ffmpegPath: fake, tempRoot: staging });
+    const input: HlsInput = {
+      format: 'matroska',
+      durationSeconds: 1,
+      reader: {
+        size: 16,
+        async open() {
+          return Readable.from([Buffer.alloc(16)]);
+        },
+      },
+      subtitleSource: { type: 'subtitle', index: 2, codec: 'subrip' },
+    };
+    try {
+      const plan = negotiate('mpegts');
+      const low = new HlsWorker({
+        ffmpegPath: fake,
+        tempRoot: staging,
+        maxOutputBytes: 1024 * 1024,
+      });
+      try {
+        assert.throws(() => low.start(input, plan), expects('output-limit'));
+      } finally {
+        await low.close();
+      }
+      const job = worker.start(input, plan);
+      await assert.rejects(job.ready, expects('output-limit'));
+      await assert.rejects(job.done, expects('output-limit'));
+      assert.deepEqual(await readdir(staging), []);
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);

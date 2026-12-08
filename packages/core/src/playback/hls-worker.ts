@@ -1,7 +1,14 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, open, readFile, rename, rm } from 'node:fs/promises';
+import {
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import {
   createServer,
   type IncomingMessage,
@@ -108,6 +115,8 @@ export interface HlsInput {
   /** Required only for explicit video encoding; no guessed parameters or implicit conversion. */
   videoEncodeSource?: HlsVideoEncodeSource;
   surroundEncodeSource?: HlsSurroundEncodeSource;
+  /** Exact selected SubRip track from this pinned reader. Internal remux lane only. */
+  subtitleSource?: Readonly<{ type: string; index: number; codec?: string }>;
 }
 
 export interface HlsWorkerOptions {
@@ -157,7 +166,7 @@ export interface HlsFile {
 
 export interface HlsArtifact {
   playlistName: 'index.m3u8';
-  /** Read only a filename in this job's verified current playlist, never a local path. */
+  /** Only files admitted by this job's verified playlist or completed internal sidecar. Never a local path. */
   open(name: string): Promise<HlsFile | undefined>;
   /** Stop an unfinished job, reap FFmpeg, close readers and remove staging. */
   release(): Promise<void>;
@@ -189,6 +198,8 @@ type Limits = Required<Omit<HlsWorkerOptions, 'ffmpegPath' | 'tempRoot'>>;
 const MIB = 1024 * 1024;
 const WINDOW = MIB;
 const MANIFEST_LIMIT = MIB;
+const SUBTITLE_LIMIT = MIB;
+const subtitleName = 'subtitle.vtt';
 const MAX_FILES = 4096;
 const MAX_WRITES = 24;
 const MAX_QUEUED_UPLOAD_BYTES = 16 * MIB;
@@ -366,6 +377,22 @@ function validate(
       ))
   )
     throw new HlsWorkerError('unsupported-plan');
+  if (
+    input.subtitleSource &&
+    (input.format !== 'matroska' ||
+      plan.mode !== 'remux' ||
+      plan.container !== 'mpegts' ||
+      plan.video.action !== 'copy' ||
+      (plan.audio && plan.audio.action !== 'copy') ||
+      input.subtitleSource.type !== 'subtitle' ||
+      input.subtitleSource.codec !== 'subrip' ||
+      !validIndex(input.subtitleSource.index) ||
+      input.subtitleSource.index === plan.video.index ||
+      input.subtitleSource.index === plan.audio?.index)
+  )
+    throw new HlsWorkerError('unsupported-plan');
+  if (input.subtitleSource && limits.maxOutputBytes <= SUBTITLE_LIMIT)
+    throw new HlsWorkerError('output-limit');
 }
 
 function failure(signal: AbortSignal) {
@@ -900,6 +927,28 @@ function ffmpegArgs(
     '-hls_segment_filename',
     `${sink}segment-%06d.${segmentExtension(plan.container)}`,
     `${sink}${playlistName}`,
+    // A second output of the SAME process; never reopen or separately scan
+    // the remote media just to obtain its text track.
+    ...(input.subtitleSource
+      ? [
+          '-map',
+          `0:${input.subtitleSource.index}`,
+          '-vn',
+          '-an',
+          '-dn',
+          '-map_metadata',
+          '-1',
+          '-map_chapters',
+          '-1',
+          '-c:s',
+          'webvtt',
+          '-t',
+          String(limits.maxDurationSeconds),
+          '-f',
+          'webvtt',
+          'pipe:1',
+        ]
+      : []),
   ];
 }
 
@@ -907,17 +956,35 @@ async function runFfmpeg(
   path: string,
   args: string[],
   cwd: string,
-  signal: AbortSignal
-): Promise<void> {
+  controller: AbortController,
+  captureSubtitle: boolean
+): Promise<Buffer | undefined> {
+  const { signal } = controller;
   if (signal.aborted) throw failure(signal);
   const child = spawn(path, args, {
     cwd,
-    stdio: 'ignore',
+    stdio: captureSubtitle ? ['ignore', 'pipe', 'ignore'] : 'ignore',
     // No inherited proxies, tokens, credentials, or process switches.
     env: { LANG: 'C', LC_ALL: 'C' },
     windowsHide: true,
     shell: false,
   });
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  if (captureSubtitle) {
+    child.stdout!.on('data', (chunk: Buffer) => {
+      if (signal.aborted) return;
+      if (bytes + chunk.length > SUBTITLE_LIMIT) {
+        controller.abort(new HlsWorkerError('output-limit'));
+        return;
+      }
+      bytes += chunk.length;
+      chunks.push(chunk);
+    });
+    child.stdout!.on('error', () =>
+      controller.abort(new HlsWorkerError('output-invalid'))
+    );
+  }
   let spawnFailed = false;
   let kill: NodeJS.Timeout | undefined;
   const stop = () => {
@@ -942,10 +1009,26 @@ async function runFfmpeg(
     signal.removeEventListener('abort', stop);
     clearTimeout(kill);
   }
+  if (!captureSubtitle) return;
+  const result = Buffer.concat(chunks, bytes);
+  // Only complete, UTF-8 WebVTT from the selected encoder is retained. It is
+  // not a browser-facing asset yet; timeline mapping is a separate contract.
+  try {
+    const body = new TextDecoder('utf-8', { fatal: true }).decode(result);
+    if (
+      !/^WEBVTT\r?\n(?:\r?\n|$)/.test(body) ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(body)
+    )
+      throw new Error('invalid WebVTT');
+  } catch {
+    throw new HlsWorkerError('output-invalid');
+  }
+  return result;
 }
 
 const contentType = (name: string) => {
   if (name === playlistName) return 'application/vnd.apple.mpegurl';
+  if (name === subtitleName) return 'text/vtt; charset=utf-8';
   if (name.endsWith('.ts')) return 'video/mp2t';
   return 'video/mp4';
 };
@@ -1126,6 +1209,9 @@ export class HlsWorker {
     const reader = input.reader;
     input = {
       ...input,
+      ...(input.subtitleSource && {
+        subtitleSource: { ...input.subtitleSource },
+      }),
       reader: {
         size: reader.size,
         open: reader.open.bind(reader),
@@ -1238,7 +1324,12 @@ export class HlsWorker {
         directory,
         plan.container,
         input.durationSeconds,
-        this.limits,
+        input.subtitleSource
+          ? {
+              ...this.limits,
+              maxOutputBytes: this.limits.maxOutputBytes - SUBTITLE_LIMIT,
+            }
+          : this.limits,
         controller,
         () => {
           if (signal.aborted || !sink.last) return;
@@ -1254,17 +1345,28 @@ export class HlsWorker {
       );
       try {
         const destination = await sink.listen();
-        await withLoopbackUrl(reader, async (url) => {
-          await runFfmpeg(
+        const subtitles = await withLoopbackUrl(reader, (url) =>
+          runFfmpeg(
             this.ffmpegPath,
             ffmpegArgs(input, plan, this.limits, url, destination),
             directory,
-            signal
-          );
-        });
+            controller,
+            !!input.subtitleSource
+          )
+        );
         await sink.waitForFinal();
         if (signal.aborted) throw failure(signal);
         if (!sink.last?.complete) throw new HlsWorkerError('output-invalid');
+        if (subtitles) {
+          if (sink.last.files.size >= MAX_FILES)
+            throw new HlsWorkerError('output-limit');
+          await writeFile(join(directory, subtitleName), subtitles, {
+            flag: 'wx',
+            mode: 0o600,
+          });
+          if (signal.aborted) throw failure(signal);
+          artifact.files = new Set([...sink.last.files, subtitleName]);
+        }
       } finally {
         const cleanup = reader.stop();
         try {
