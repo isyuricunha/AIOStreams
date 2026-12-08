@@ -6481,3 +6481,59 @@ msgstr "Your watch history and totals."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr "YouTube video"
+
+#: src/app/settings/account.tsx
+msgid "Profile PIN"
+msgstr "Profile PIN"
+
+#: src/app/settings/account.tsx
+msgid "Change the PIN for the profile you're using."
+msgstr "Change the PIN for the profile you're using."
+
+#: src/app/settings/account.tsx
+msgid "Change PIN"
+msgstr "Change PIN"
+
+#: src/app/settings/account.tsx
+msgid "Check your current PIN. If you tried several times, wait a bit and try again."
+msgstr "Check your current PIN. If you tried several times, wait a bit and try again."
+
+#: src/app/settings/account.tsx
+msgid "Your profile changed. Sign in again and retry."
+msgstr "Your profile changed. Sign in again and retry."
+
+#: src/app/settings/account.tsx
+msgid "Could not change your PIN. Try again."
+msgstr "Could not change your PIN. Try again."
+
+#: src/app/settings/account.tsx
+msgid "PIN changed. Sign in with your new PIN."
+msgstr "PIN changed. Sign in with your new PIN."
+
+#: src/app/settings/account.tsx
+msgid "After saving, sign in again with your new PIN."
+msgstr "After saving, sign in again with your new PIN."
+
+#: src/app/settings/account.tsx
+msgid "Current PIN"
+msgstr "Current PIN"
+
+#: src/app/settings/account.tsx
+msgid "New PIN"
+msgstr "New PIN"
+
+#: src/app/settings/account.tsx
+msgid "Use 6 to 12 digits."
+msgstr "Use 6 to 12 digits."
+
+#: src/app/settings/account.tsx
+msgid "Use 4 to 12 digits."
+msgstr "Use 4 to 12 digits."
+
+#: src/app/settings/account.tsx
+msgid "Confirm new PIN"
+msgstr "Confirm new PIN"
+
+#: src/app/settings/account.tsx
+msgid "Save PIN"
+msgstr "Save PIN"

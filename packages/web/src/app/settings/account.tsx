@@ -11,7 +11,9 @@ import {
   ConfirmationDialog,
   useConfirmationDialog,
 } from '@aiostreams/ui/shared/confirmation-dialog';
+import { JellyfinError } from '@/lib/jellyfin/client';
 import { useSession } from '@/lib/jellyfin/session';
+import type { AiostreamsUser } from '@/lib/jellyfin/types';
 import { useOwnAvatar } from '@/lib/jellyfin/history';
 import { useCanSwitch } from '@/lib/profiles';
 import { configureUrl } from '@/lib/paths';
@@ -44,6 +46,8 @@ export function AccountSection() {
     staleTime: 5 * 60_000,
   });
   const [approving, setApproving] = React.useState(false);
+  const [changingPin, setChangingPin] = React.useState(false);
+  const minimum = (user as AiostreamsUser).aiostreams?.selfPinMinimum;
 
   return (
     <>
@@ -69,6 +73,20 @@ export function AccountSection() {
             <Trans>Sign out</Trans>
           </Button>
         </SettingsRow>
+        {minimum && (
+          <SettingsRow
+            label={t`Profile PIN`}
+            help={t`Change the PIN for the profile you're using.`}
+          >
+            <Button
+              intent="gray-outline"
+              className={button}
+              onClick={() => setChangingPin(true)}
+            >
+              <Trans>Change PIN</Trans>
+            </Button>
+          </SettingsRow>
+        )}
         {several && (
           <SettingsRow
             label={t`Switch profile`}
@@ -139,11 +157,123 @@ export function AccountSection() {
         </SettingsCard>
       )}
       <ConfirmationDialog {...confirmSignOut} />
+      {changingPin && minimum && (
+        <ChangePinDialog
+          minimum={minimum}
+          onClose={() => setChangingPin(false)}
+        />
+      )}
       <QuickConnectDialog
         open={approving}
         onClose={() => setApproving(false)}
       />
     </>
+  );
+}
+
+const cleanPin = (value: string) => value.replace(/\D/g, '').slice(0, 12);
+
+function ChangePinDialog({
+  minimum,
+  onClose,
+}: {
+  minimum: 4 | 6;
+  onClose(): void;
+}) {
+  const { client, signOut } = useSession();
+  const [current, setCurrent] = React.useState('');
+  const [next, setNext] = React.useState('');
+  const [confirmation, setConfirmation] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const canSave =
+    current.length >= 4 &&
+    next.length >= minimum &&
+    next === confirmation &&
+    current !== next;
+  const input = {
+    type: 'password',
+    inputMode: 'numeric' as const,
+    autoComplete: 'off',
+    maxLength: 12,
+    disabled: busy,
+  };
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canSave || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await client.post('/Users/Me/Pin', {
+        currentPin: current,
+        newPin: next,
+        confirmPin: confirmation,
+      });
+    } catch (failure) {
+      const status =
+        failure instanceof JellyfinError ? failure.status : undefined;
+      setError(
+        status === 403 || status === 429
+          ? t`Check your current PIN. If you tried several times, wait a bit and try again.`
+          : status === 409
+            ? t`Your profile changed. Sign in again and retry.`
+            : t`Could not change your PIN. Try again.`
+      );
+      setBusy(false);
+      return;
+    }
+    onClose();
+    toast.success(t`PIN changed. Sign in with your new PIN.`);
+    signOut();
+  };
+  return (
+    <Modal
+      data-ui="dialog"
+      data-name="change-pin"
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title={t`Change PIN`}
+      description={t`After saving, sign in again with your new PIN.`}
+    >
+      <form className="space-y-4" onSubmit={save}>
+        <TextInput
+          {...input}
+          label={t`Current PIN`}
+          value={current}
+          onValueChange={(value) => setCurrent(cleanPin(value))}
+          autoFocus
+        />
+        <TextInput
+          {...input}
+          label={t`New PIN`}
+          value={next}
+          onValueChange={(value) => setNext(cleanPin(value))}
+        />
+        <p className="text-sm text-[--muted]">
+          {minimum === 6 ? t`Use 6 to 12 digits.` : t`Use 4 to 12 digits.`}
+        </p>
+        <TextInput
+          {...input}
+          label={t`Confirm new PIN`}
+          value={confirmation}
+          onValueChange={(value) => setConfirmation(cleanPin(value))}
+        />
+        {error && (
+          <p role="alert" className="text-sm text-[--red]">
+            {error}
+          </p>
+        )}
+        <Button
+          type="submit"
+          intent="white"
+          className="w-full rounded-full"
+          disabled={!canSave || busy}
+          loading={busy}
+        >
+          <Trans>Save PIN</Trans>
+        </Button>
+      </form>
+    </Modal>
   );
 }
 

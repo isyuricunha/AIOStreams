@@ -46,6 +46,8 @@ docker compose pull
 docker compose up -d --no-build --wait
 ```
 
+Before running a database migration, stop the old replicas and bring them all back on the same release. Profile PIN changes rely on every replica checking the committed configuration revision. Restoring a pre-upgrade backup also restores the older PINs and other settings in it.
+
 Verify a saved profile, catalog, watch history, and playback through the client you use. To roll back, return to the recorded image or checkout and compatible configuration; if the storage schema changed, restore the matching backup. Never point two writable instances at the same database to compare them.
 
 #### Torrentio / strem.fun blocks
