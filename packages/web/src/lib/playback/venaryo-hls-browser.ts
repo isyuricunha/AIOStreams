@@ -2,6 +2,7 @@ import type { JellyfinClient } from '@/lib/jellyfin/client';
 import type { EngineFactory, EngineFile } from './engine';
 import { deviceProfile } from './device-profile';
 import { supportsManagedAacSurround } from './venaryo-audio-capabilities';
+import { permitsOptionalSubtitleOmission } from './venaryo-subtitle-policy';
 import { openAutomaticVenaryoHls, openVenaryoHls } from './venaryo-hls';
 import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
@@ -16,7 +17,12 @@ function eligible(file: EngineFile): boolean {
     return false;
   const tracks = source.MediaStreams ?? [];
   return (
-    !tracks.some((track) => track.Type === 'Subtitle' && !track.IsExternal) &&
+    (!tracks.some((track) => track.Type === 'Subtitle' && !track.IsExternal) ||
+      permitsOptionalSubtitleOmission(
+        file.prefs.SubtitleMode,
+        tracks,
+        source.DefaultSubtitleStreamIndex
+      )) &&
     tracks.filter((track) => track.Type === 'Audio').length <= 1
   );
 }
@@ -111,6 +117,12 @@ export function venaryoBrowserPlayback(
         ...(directRelay && { directRelay }),
         deviceProfile: {
           ...profile,
+          ...(canConvert &&
+            permitsOptionalSubtitleOmission(
+              file.prefs.SubtitleMode,
+              file.source.MediaStreams ?? [],
+              file.source.DefaultSubtitleStreamIndex
+            ) && { VenaryoOptionalSubtitlesOff: true }),
           DirectPlayProfiles: canRelay
             ? [
                 {

@@ -4,6 +4,7 @@ Run from the repo root after building packages/web. Requires ffmpeg with
 libx264, OpenSSL, aiohttp and Playwright. CHROME can name a Chromium executable.
 """
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -55,7 +56,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin):
+async def verify(clip, tls, pin, optional_subtitle_off=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -114,7 +115,10 @@ async def verify(clip, tls, pin):
                         "Id": source_id, "Name": NAMES[source_id], "Type": "Default", "Protocol": "Http",
                         "Container": "mp4", "SupportsDirectPlay": False, "SupportsDirectStream": False,
                         "SupportsTranscoding": False, "Path": "", "RequiredHttpHeaders": {},
-                        "VenaryoRequiresMediation": True, "MediaStreams": [],
+                        "VenaryoRequiresMediation": True,
+                        "MediaStreams": ([{"Type": "Subtitle", "Index": 2, "Codec": "subrip", "IsExternal": False,
+                                           "IsDefault": False, "IsForced": False}] if optional_subtitle_off else []),
+                        **({"DefaultSubtitleStreamIndex": -1} if optional_subtitle_off else {}),
                         "RunTimeTicks": 40_000_000,
                         "aiostreams": {"id": source_id, "type": "http", "name": "Synthetic", "description": "",
                                       "addon": "", "visualTags": [], "audioTags": [], "audioChannels": [], "languages": []},
@@ -188,7 +192,7 @@ async def verify(clip, tls, pin):
         if path == "/System/Info":
             return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
         if path == "/Users/Me":
-            return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": {}, "Policy": {}})
+            return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": ({"SubtitleMode": "None"} if optional_subtitle_off else {}), "Policy": {}})
         if path.endswith("/Items") and req.query.get("Ids"):
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
@@ -244,6 +248,18 @@ async def verify(clip, tls, pin):
 
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
+
+            if optional_subtitle_off:
+                page = await launch(play("header"))
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 0.2", timeout=20_000)
+                assert len(header_prepares) == 1
+                assert header_prepares[0]["DeviceProfile"]["VenaryoOptionalSubtitlesOff"] is True
+                assert header_prepares[0]["SubtitleStreamIndex"] == -1
+                assert header_segment_requests and not header_media_requests
+                await page.close()
+                await browser.close()
+                print("Verified: explicit subtitles-off preference admitted optional SubRip and managed playback advanced.")
+                return
 
             page = await context.new_page()
             async with page.expect_response(lambda r: r.url.endswith('/System/Info') and r.status == 200, timeout=10_000):
@@ -343,6 +359,9 @@ async def verify(clip, tls, pin):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--optional-subtitle-off", action="store_true", help="Run the focused optional SubRip preference scenario only")
+    args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
         clip = tmp / "clip.mp4"
@@ -356,5 +375,6 @@ if __name__ == "__main__":
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin))
-    print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off))
+    if not args.optional_subtitle_off:
+        print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

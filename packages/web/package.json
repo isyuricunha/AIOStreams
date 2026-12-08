@@ -9,7 +9,7 @@
     "build": "rsbuild build",
     "build:standalone": "rsbuild build --env-mode standalone",
     "typecheck": "tsc --noEmit",
-    "test:venaryo": "node --import tsx --test src/lib/jellyfin/direct-media-access.test.ts src/lib/playback/venaryo-hls.test.ts src/lib/playback/venaryo-hls-engine.test.ts src/lib/playback/venaryo-automatic.test.ts src/lib/playback/automatic-terminal-failover.test.ts src/lib/playback/vod-duration.test.ts src/lib/playback/video-hls-policy.test.ts src/lib/playback/venaryo-audio-capabilities.test.ts",
+    "test:venaryo": "node --import tsx --test src/lib/jellyfin/direct-media-access.test.ts src/lib/playback/venaryo-hls.test.ts src/lib/playback/venaryo-hls-engine.test.ts src/lib/playback/venaryo-automatic.test.ts src/lib/playback/automatic-terminal-failover.test.ts src/lib/playback/vod-duration.test.ts src/lib/playback/video-hls-policy.test.ts src/lib/playback/venaryo-audio-capabilities.test.ts src/lib/playback/venaryo-subtitle-policy.test.ts",
     "preview": "rsbuild preview",
     "lint": "eslint src",
     "i18n:extract": "lingui extract --clean && lingui extract-template"

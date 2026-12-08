@@ -217,13 +217,37 @@ function copiedH264(video: ExactSourceTrack): boolean {
   );
 }
 
+/** An opt-in to omit only positively optional SubRip tracks for a named
+ * managed session. This is not support for rendering embedded subtitles. */
+function optionalSubtitlesOff(deviceProfile: unknown): boolean {
+  return (
+    !!deviceProfile &&
+    typeof deviceProfile === 'object' &&
+    Object.hasOwn(deviceProfile, 'VenaryoOptionalSubtitlesOff') &&
+    (deviceProfile as Record<string, unknown>).VenaryoOptionalSubtitlesOff ===
+      true
+  );
+}
+
 function selectTracks(
   observation: ExactSourceObservation,
-  audioStreamIndex?: number
+  audioStreamIndex?: number,
+  omitOptionalSubtitles = false
 ) {
   if (
     observation.tracks.some(
-      (track) => track.type !== 'video' && track.type !== 'audio'
+      (track) =>
+        track.type !== 'video' &&
+        track.type !== 'audio' &&
+        !(
+          omitOptionalSubtitles &&
+          observation.format === 'matroska' &&
+          observation.container === 'mkv' &&
+          track.type === 'subtitle' &&
+          track.codec === 'subrip' &&
+          track.default === false &&
+          track.forced === false
+        )
     )
   )
     return undefined;
@@ -270,6 +294,7 @@ function tsPlaybackCapabilities(deviceProfile: unknown, channels?: number) {
 
 /** Screen a genuine client profile before any optional private resolution. */
 export function venaryoAutomaticRemuxClient(deviceProfile: unknown): boolean {
+  if (optionalSubtitlesOff(deviceProfile)) return false;
   const client = tsPlaybackCapabilities(deviceProfile);
   if (!client?.direct || !client.hls) return false;
   return (
@@ -389,7 +414,11 @@ export function venaryoInitialPlan(
   deviceProfile: unknown,
   audioStreamIndex?: number
 ): HlsPlaybackPlan | undefined {
-  const tracks = selectTracks(observation, audioStreamIndex);
+  const tracks = selectTracks(
+    observation,
+    audioStreamIndex,
+    optionalSubtitlesOff(deviceProfile)
+  );
   if (!tracks) return undefined;
   const { video, audio } = tracks;
   if (
@@ -422,7 +451,11 @@ export function venaryoAudioOnlyRequest(
   deviceProfile: unknown,
   audioStreamIndex?: number
 ): VenaryoSoftwareCandidateRequest | undefined {
-  const tracks = selectTracks(observation, audioStreamIndex);
+  const tracks = selectTracks(
+    observation,
+    audioStreamIndex,
+    optionalSubtitlesOff(deviceProfile)
+  );
   if (!tracks) return undefined;
   const { video, audio } = tracks;
   // Only the independently verified initial codec families. Do not downmix
@@ -508,7 +541,11 @@ export function venaryoVideoEncodeRequest(
   deviceProfile: unknown,
   audioStreamIndex?: number
 ): VenaryoSoftwareCandidateRequest | undefined {
-  const tracks = selectTracks(observation, audioStreamIndex);
+  const tracks = selectTracks(
+    observation,
+    audioStreamIndex,
+    optionalSubtitlesOff(deviceProfile)
+  );
   if (!tracks) return undefined;
   const { video, audio } = tracks;
   const allowedInput =

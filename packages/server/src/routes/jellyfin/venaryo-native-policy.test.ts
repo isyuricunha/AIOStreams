@@ -732,6 +732,82 @@ describe('native Venaryo eligibility', () => {
   });
 });
 
+describe('explicit optional subtitle omission', () => {
+  it('admits only fully observed optional MKV SubRip tracks with the explicit off claim', () => {
+    const [video, audio] = measured.tracks;
+    const sub = {
+      index: 2,
+      type: 'subtitle' as const,
+      codec: 'subrip',
+      default: false,
+      forced: false,
+    };
+    const source = {
+      ...measured,
+      format: 'matroska' as const,
+      container: 'mkv' as const,
+      tracks: [video, audio, sub],
+    };
+    const off = { ...device, VenaryoOptionalSubtitlesOff: true };
+    expect(venaryoInitialPlan(source, off)).toMatchObject({ mode: 'remux' });
+    for (const profile of [
+      device,
+      { ...off, VenaryoOptionalSubtitlesOff: false },
+      { ...off, VenaryoOptionalSubtitlesOff: 'true' },
+    ])
+      expect(venaryoInitialPlan(source, profile)).toBeUndefined();
+    for (const change of [
+      { default: true },
+      { forced: true },
+      { default: undefined },
+      { forced: undefined },
+      { codec: 'ass' },
+      { codec: 'hdmv_pgs_subtitle' },
+      { codec: undefined },
+    ])
+      expect(
+        venaryoInitialPlan(
+          { ...source, tracks: [video, audio, { ...sub, ...change }] },
+          off
+        )
+      ).toBeUndefined();
+    expect(
+      venaryoInitialPlan(
+        {
+          ...source,
+          tracks: [video, audio, sub, { ...sub, index: 3, forced: true }],
+        },
+        off
+      )
+    ).toBeUndefined();
+    expect(
+      venaryoInitialPlan({ ...source, format: 'mov', container: 'mp4' }, off)
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(
+        { ...source, format: 'mov', container: 'mp4' },
+        {
+          ...off,
+          DirectPlayProfiles: [
+            {
+              Type: 'Video',
+              Container: 'mp4',
+              VideoCodec: 'h264',
+              AudioCodec: 'aac',
+            },
+          ],
+        }
+      )
+    ).toBeUndefined();
+    expect(
+      venaryoAudioOnlyRequest(
+        { ...source, tracks: [video, { ...audio, codec: 'ac3' }, sub] },
+        off
+      )
+    ).toMatchObject({ allowVideoCopy: true, allowAudioEncode: true });
+  });
+});
+
 describe('narrow native Venaryo software audio policy', () => {
   const [video, aac] = measured.tracks;
   const stereo = { ...aac, codec: 'ac3', profile: undefined };
@@ -1154,6 +1230,7 @@ describe('automatic remux profile eligibility before touching the add-on', () =>
       { ...device, DirectPlayProfiles: undefined },
       { ...device, TranscodingProfiles: [] },
       { ...device, MaxStreamingBitrate: 6_000_000 },
+      { ...device, VenaryoOptionalSubtitlesOff: true },
     ])
       expect(venaryoAutomaticRemuxClient(profile)).toBe(false);
   });
@@ -1524,6 +1601,11 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
       // Different tones prove that the exact default and explicit alternate
       // selections really survive the worker's stream mapping.
       const multi = join(root, 'multi-default.mkv');
+      const subtitleFile = join(root, 'optional.srt');
+      await writeFile(
+        subtitleFile,
+        '1\n00:00:00,500 --> 00:00:02,000\nSynthetic optional subtitle\n'
+      );
       native(ffmpeg, [
         '-nostdin',
         '-v',
@@ -1605,42 +1687,128 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
       const first = pcm(multi, '0:1'),
         second = pcm(multi, '0:2');
       expect(first).not.toBe(second);
-      for (const [requested, selected] of [
-        [undefined, 2],
-        [1, 1],
+      const optional = join(root, 'multi-optional.mkv');
+      native(ffmpeg, [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-i',
+        multi,
+        '-i',
+        subtitleFile,
+        '-map',
+        '0',
+        '-map',
+        '1:0',
+        '-c',
+        'copy',
+        '-disposition:s:0',
+        '0',
+        optional,
+      ]);
+      const optionalReader = {
+        size: (await stat(optional)).size,
+        async open(start: number, end: number, signal: AbortSignal) {
+          return createReadStream(optional, { start, end: end - 1, signal });
+        },
+      };
+      const optionalObservation: ExactSourceObservation =
+        await prober.probe(optionalReader);
+      expect(
+        optionalObservation.tracks.find((track) => track.type === 'subtitle')
+      ).toMatchObject({ codec: 'subrip', default: false, forced: false });
+      expect(venaryoInitialPlan(optionalObservation, device)).toBeUndefined();
+      const forced = join(root, 'multi-forced.mkv');
+      native(ffmpeg, [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-i',
+        optional,
+        '-map',
+        '0',
+        '-c',
+        'copy',
+        '-disposition:s:0',
+        'forced',
+        forced,
+      ]);
+      const forcedObservation: ExactSourceObservation = await prober.probe({
+        size: (await stat(forced)).size,
+        async open(start: number, end: number, signal: AbortSignal) {
+          return createReadStream(forced, { start, end: end - 1, signal });
+        },
+      });
+      expect(
+        forcedObservation.tracks.find((track) => track.type === 'subtitle')
+          ?.forced
+      ).toBe(true);
+      const off = { ...device, VenaryoOptionalSubtitlesOff: true };
+      expect(venaryoInitialPlan(forcedObservation, off)).toBeUndefined();
+      for (const [input, exact, profile, label] of [
+        [reader, observation, device, 'plain'],
+        [optionalReader, optionalObservation, off, 'optional'],
       ] as const) {
-        const plan = venaryoInitialPlan(observation, device, requested);
-        expect(plan?.audio?.index).toBe(selected);
-        if (!plan) throw new Error('Expected exact selected remux');
-        const artifact = await worker.package(
-          {
-            reader,
-            format: observation.format,
-            durationSeconds: observation.durationSeconds,
-          },
-          plan
-        );
-        try {
-          const dest = join(root, `multi-output-${selected}`);
-          await mkdir(dest);
-          const manifest = await artifact.open('index.m3u8');
-          if (!manifest) throw new Error('Expected HLS manifest');
-          const list = Buffer.concat(
-            await manifest.stream.toArray()
-          ).toString();
-          const playlist = join(dest, 'index.m3u8');
-          await writeFile(playlist, list);
-          for (const segment of list
-            .split('\n')
-            .filter((line) => /^segment-\d+\.ts$/.test(line))) {
-            const file = await artifact.open(segment);
-            if (!file) throw new Error('Expected HLS segment');
-            await pipeline(file.stream, createWriteStream(join(dest, segment)));
+        for (const [requested, selected] of [
+          [undefined, 2],
+          [1, 1],
+        ] as const) {
+          const plan = venaryoInitialPlan(exact, profile, requested);
+          expect(plan?.audio?.index).toBe(selected);
+          if (!plan) throw new Error('Expected exact selected remux');
+          const artifact = await worker.package(
+            {
+              reader: input,
+              format: exact.format,
+              durationSeconds: exact.durationSeconds,
+            },
+            plan
+          );
+          try {
+            const dest = join(root, `multi-output-${label}-${selected}`);
+            await mkdir(dest);
+            const manifest = await artifact.open('index.m3u8');
+            if (!manifest) throw new Error('Expected HLS manifest');
+            const list = Buffer.concat(
+              await manifest.stream.toArray()
+            ).toString();
+            const playlist = join(dest, 'index.m3u8');
+            await writeFile(playlist, list);
+            for (const segment of list
+              .split('\n')
+              .filter((line) => /^segment-\d+\.ts$/.test(line))) {
+              const file = await artifact.open(segment);
+              if (!file) throw new Error('Expected HLS segment');
+              await pipeline(
+                file.stream,
+                createWriteStream(join(dest, segment))
+              );
+            }
+            const outputStreams = JSON.parse(
+              native(ffprobe, [
+                '-v',
+                'error',
+                '-show_entries',
+                'stream=codec_type',
+                '-of',
+                'json',
+                playlist,
+              ])
+            ).streams;
+            expect(
+              outputStreams.map(
+                (track: { codec_type: string }) => track.codec_type
+              )
+            ).toEqual(['video', 'audio']);
+            expect(pcm(playlist, '0:a:0')).toBe(
+              selected === 1 ? first : second
+            );
+            expect(hashes(playlist)).toEqual(hashes(multi));
+          } finally {
+            await artifact.release();
           }
-          expect(pcm(playlist, '0:a:0')).toBe(selected === 1 ? first : second);
-          expect(hashes(playlist)).toEqual(hashes(multi));
-        } finally {
-          await artifact.release();
         }
       }
     } finally {
