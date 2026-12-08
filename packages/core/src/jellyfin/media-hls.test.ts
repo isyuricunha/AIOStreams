@@ -14,7 +14,15 @@ import {
   sourceRecordFrom,
   withLivePlaybackMode,
 } from './media.js';
-import { allSourcesOf, writeMoreSources } from './memo.js';
+import {
+  allSourcesOf,
+  rememberPlaybackMode,
+  rememberedPlaybackMode,
+  resolveByItem,
+  resolveByPlaySession,
+  writeMoreSources,
+  writePlaybackMemo,
+} from './memo.js';
 import type { PlaybackMemo } from './types.js';
 
 const duration = 24 * 60_000;
@@ -163,4 +171,49 @@ test('extra cached versions receive the memo playback mode without changing thei
     main,
     extra,
   ]);
+
+  await t.test(
+    'confirmed evidence is scoped to the exact memo and does not overwrite it',
+    async () => {
+      const unresolved = { ...memo, liveContent: undefined };
+      const scope = 'resolved-viewer-scope';
+      await writePlaybackMemo(unresolved, scope);
+      const before = await resolveByPlaySession(unresolved.psid);
+      await rememberPlaybackMode(unresolved, scope, false);
+      assert.equal(await rememberedPlaybackMode(unresolved, scope), false);
+      assert.equal(
+        await rememberedPlaybackMode(unresolved, 'other-scope'),
+        undefined
+      );
+      assert.equal(
+        await rememberedPlaybackMode(
+          { ...unresolved, uuid: 'another-viewer' },
+          scope
+        ),
+        undefined
+      );
+      assert.equal(
+        await rememberedPlaybackMode(
+          { ...unresolved, itemId: 'another-item' },
+          scope
+        ),
+        undefined
+      );
+      assert.deepEqual(await resolveByPlaySession(unresolved.psid), before);
+      assert.deepEqual(
+        await resolveByItem(unresolved.uuid, scope, unresolved.itemId),
+        unresolved
+      );
+
+      const refreshed = { ...unresolved, psid: 'fixture-superseding-session' };
+      await writePlaybackMemo(refreshed, scope);
+      await rememberPlaybackMode(unresolved, scope, true); // Delayed old reader.
+      assert.equal(await rememberedPlaybackMode(unresolved, scope), true);
+      assert.equal(await rememberedPlaybackMode(refreshed, scope), undefined);
+      assert.equal(
+        (await resolveByItem(refreshed.uuid, scope, refreshed.itemId))?.psid,
+        refreshed.psid
+      );
+    }
+  );
 });

@@ -24,6 +24,11 @@ const memos = Cache.getInstance<string, PlaybackMemo>(
   'jellyfin-playback',
   MEMO_CAP
 );
+/* Only unclassified memos need this separate, session-bound evidence. */
+const playbackModes = Cache.getInstance<string, 'live' | 'vod'>(
+  'jellyfin-playback-mode',
+  MEMO_CAP
+);
 /* A stream URL names only its source, so a pointer must outlive its memo. */
 const pointers = Cache.getInstance<string, MemoPointer>(
   'jellyfin-playback-ptr',
@@ -52,6 +57,37 @@ export function memoScope(userData: UserData, updatedAt: string): string {
 
 function itemKey(uuid: string, scope: string, itemId: string) {
   return `${uuid}|${scope}|${itemId}`;
+}
+
+function playbackModeKey(memo: PlaybackMemo, scope: string) {
+  return `${itemKey(memo.uuid, scope, memo.itemId)}|${memo.psid}`;
+}
+
+/** A delayed reader can only record evidence for the exact session it saw. */
+export async function rememberPlaybackMode(
+  memo: PlaybackMemo,
+  scope: string,
+  live: boolean
+): Promise<void> {
+  await playbackModes
+    .set(
+      playbackModeKey(memo, scope),
+      live ? 'live' : 'vod',
+      PLAYBACK_MEMO_TTL,
+      true
+    )
+    .catch(() => undefined);
+}
+
+export async function rememberedPlaybackMode(
+  memo: PlaybackMemo,
+  scope: string
+): Promise<boolean | undefined> {
+  if (memo.liveContent !== undefined) return memo.liveContent;
+  const mode = await playbackModes
+    .get(playbackModeKey(memo, scope), PLAYBACK_MEMO_TTL)
+    .catch(() => undefined);
+  return mode === undefined ? undefined : mode === 'live';
 }
 
 /** Whether a memo's sources may be reused rather than resolved again. */

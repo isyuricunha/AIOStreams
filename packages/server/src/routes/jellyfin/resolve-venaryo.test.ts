@@ -7,11 +7,25 @@ const fixture = vi.hoisted(() => {
   const chosen = 'a6'.repeat(16);
   const extra = 'a6' + '8'.repeat(30);
   const legacyPointers = new Map<string, string>();
+  const knownMode = new Map<string, boolean>();
+  type ModeMemo = { itemId: string; psid: string; liveContent?: boolean };
+  const modeKey = (memo: ModeMemo, scope: string) =>
+    `${scope}|${memo.itemId}|${memo.psid}`;
   return {
     itemId,
     chosen,
     extra,
     legacyPointers,
+    knownMode,
+    rememberMode: vi.fn(
+      async (memo: ModeMemo, scope: string, live: boolean) => {
+        knownMode.set(modeKey(memo, scope), live);
+      }
+    ),
+    rememberedMode: vi.fn(
+      async (memo: ModeMemo, scope: string) =>
+        memo.liveContent ?? knownMode.get(modeKey(memo, scope))
+    ),
     readLegacy: vi.fn(async () => undefined),
     writeMore: vi.fn(async () => {}),
     writeLegacy: vi.fn(async (memo: { sources: Array<{ msid: string }> }) => {
@@ -78,6 +92,8 @@ vi.mock('@aiostreams/core', () => ({
     live,
   }),
   resolveByItem: fixture.readLegacy,
+  rememberPlaybackMode: fixture.rememberMode,
+  rememberedPlaybackMode: fixture.rememberedMode,
   writeMoreSources: fixture.writeMore,
   writePlaybackMemo: fixture.writeLegacy,
 }));
@@ -133,6 +149,7 @@ const movie = {
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.legacyPointers.clear();
+  fixture.knownMode.clear();
   fixture.legacyPointers.set(fixture.chosen, 'existing legacy memo');
   fixture.legacyPointers.set(fixture.extra, 'existing older legacy version');
 });
@@ -318,6 +335,8 @@ describe('private Venaryo selected-source resolution', () => {
       ).resolves.toMatchObject({ category: 'live', live });
       expect(fixture.readLegacy).not.toHaveBeenCalled();
       expect(fixture.writeLegacy).not.toHaveBeenCalled();
+      expect(fixture.rememberMode).not.toHaveBeenCalled();
+      expect(fixture.rememberedMode).not.toHaveBeenCalled();
     }
   );
 
@@ -520,6 +539,48 @@ describe('private Venaryo selected-source resolution', () => {
     ).resolves.toMatchObject({
       liveContent: false,
       sources: [{ live: false }],
+    });
+  });
+
+  it('does not revert to live after a recovered read confirms a VOD and metadata drops again', async () => {
+    const first = await resolvePlayback(context(true), movie, { force: true });
+    expect(first?.liveContent).toBeUndefined();
+    expect(first?.sources[0]).toMatchObject({
+      msid: fixture.chosen,
+      live: true,
+    });
+
+    vi.clearAllMocks();
+    fixture.readLegacy.mockResolvedValueOnce(first as never);
+    const recovered = context(true);
+    recovered.metas.set(
+      `${movie.t}|${movie.i}`,
+      Promise.resolve({ id: movie.i, type: movie.t })
+    );
+    await expect(
+      readPlaybackMemo(recovered, fixture.itemId)
+    ).resolves.toMatchObject({
+      createdAt: first?.createdAt,
+      psid: first?.psid,
+      liveContent: false,
+      sources: [{ msid: fixture.chosen, live: false }],
+    });
+    expect(fixture.rememberMode).toHaveBeenCalledExactlyOnceWith(
+      first,
+      recovered.scope(),
+      false
+    );
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(first?.liveContent).toBeUndefined();
+
+    fixture.readLegacy.mockResolvedValueOnce(first as never);
+    const renewed = await resolvePlayback(context(true), movie, {
+      force: true,
+    });
+    expect(renewed?.liveContent).toBe(false);
+    expect(renewed?.sources[0]).toMatchObject({
+      msid: fixture.chosen,
+      live: false,
     });
   });
 

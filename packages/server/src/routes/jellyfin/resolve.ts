@@ -19,6 +19,8 @@ import {
   noticeRecordFrom,
   parseRuntimeMs,
   playableSources,
+  rememberPlaybackMode,
+  rememberedPlaybackMode,
   rememberShowEpisodes,
   requestTitleMetadata,
   labelFrom,
@@ -100,10 +102,15 @@ export async function readPlaybackMemo(
 ): Promise<PlaybackMemo | undefined> {
   const memo = await resolveByItem(ctx.uuid, scope, itemId);
   if (!memo || memo.liveContent !== undefined) return memo;
-  const liveContent = await liveContentEvidence(ctx, memo.descriptor);
+  const remembered = await rememberedPlaybackMode(memo, scope);
+  const liveContent =
+    remembered ?? (await liveContentEvidence(ctx, memo.descriptor));
   // It may be a real channel identified by a hint or guide. Without metadata
   // keep the old playback behavior and let the next request try again.
   if (liveContent === undefined) return memo;
+  // Never replace the playback memo or its pointers from a read.
+  if (remembered === undefined)
+    await rememberPlaybackMode(memo, scope, liveContent);
   return {
     ...memo,
     liveContent,
@@ -384,7 +391,11 @@ async function resolveUncached(
     evidence === undefined && scope !== undefined
       ? await resolveByItem(ctx.uuid, scope, itemId)
       : undefined;
-  const liveContent = evidence ?? previous?.liveContent;
+  const liveContent =
+    evidence ??
+    (previous && scope !== undefined
+      ? await rememberedPlaybackMode(previous, scope)
+      : undefined);
   const previousModes = new Map(
     previous?.sources.map((source) => [source.msid, source.live])
   );
