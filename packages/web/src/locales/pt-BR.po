@@ -1407,6 +1407,10 @@ msgstr "Não foi possível salvar essa configuração"
 msgid "Could not start a party"
 msgstr "Não foi possível iniciar uma sessão em grupo"
 
+#: src/lib/playback/use-player.ts
+msgid "Could not verify access to this video. Check your connection and try again."
+msgstr "Não foi possível verificar o acesso a este vídeo. Confira sua conexão e tente de novo."
+
 #: src/lib/party/follow.ts
 msgid "Couldn't open {title}."
 msgstr "Não foi possível abrir {title}."
@@ -2029,10 +2033,6 @@ msgstr "Use esta opção com um receiver conectado por cabo óptico ou HDMI ARC.
 #: src/app/settings/interface.tsx
 msgid "For clocks and times of day, such as the player's clock and the TV guide."
 msgstr "Define o formato de hora no relógio do player e no guia de programação."
-
-#: src/app/settings/playback.tsx
-msgid "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
-msgstr ""
 
 #: src/lib/playback/controller.ts
 msgid "Forced"
@@ -3920,10 +3920,6 @@ msgstr "Pôsteres e grades"
 msgid "Posters, backdrops, logos and photos."
 msgstr "Pôsteres, imagens de fundo, logotipos e fotos."
 
-#: src/app/settings/playback.tsx
-msgid "Prepare automatic playback on the server"
-msgstr ""
-
 #: src/app/settings/theme.tsx
 msgid "Presets"
 msgstr "Temas predefinidos"
@@ -4789,6 +4785,10 @@ msgstr "Falha ao entrar"
 msgid "Sign out"
 msgstr "Sair"
 
+#: src/lib/playback/use-player.ts
+msgid "Sign out and sign in again to play this video."
+msgstr "Saia da sua conta e entre de novo para reproduzir este vídeo."
+
 #: src/app/servers/page.tsx
 msgid "Sign out of {targetName}?"
 msgstr "Sair de {targetName}?"
@@ -4804,6 +4804,10 @@ msgstr "Sair deste servidor?"
 #: src/app/servers/page.tsx
 msgid "Signed out"
 msgstr "Desconectado"
+
+#: src/lib/jellyfin/session.tsx
+msgid "Signed out on this device. Server sign-out could not be confirmed."
+msgstr ""
 
 #: src/app/settings/subtitles.tsx
 #: src/lib/playback/controller.ts
@@ -5522,6 +5526,10 @@ msgstr "O mesmo para episódios marcados como recapitulação."
 #: src/lib/playback/transcoding.ts
 msgid "the server could not convert this version"
 msgstr "o servidor não conseguiu converter esta versão"
+
+#: src/lib/playback/use-player.ts
+msgid "The server denied access to this video. Try another account or contact the server administrator."
+msgstr "O servidor negou acesso a este vídeo. Tente outra conta ou fale com o administrador do servidor."
 
 #: src/app/sign-in/page.tsx
 msgid "The server is busy"
@@ -6591,15 +6599,3 @@ msgstr "Seu histórico de exibição e totais."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr ""
-
-#: src/lib/playback/use-player.ts
-msgid "Could not verify access to this video. Check your connection and try again."
-msgstr "Não foi possível verificar o acesso a este vídeo. Confira sua conexão e tente de novo."
-
-#: src/lib/playback/use-player.ts
-msgid "Sign out and sign in again to play this video."
-msgstr "Saia da sua conta e entre de novo para reproduzir este vídeo."
-
-#: src/lib/playback/use-player.ts
-msgid "The server denied access to this video. Try another account or contact the server administrator."
-msgstr "O servidor negou acesso a este vídeo. Tente outra conta ou fale com o administrador do servidor."

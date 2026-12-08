@@ -1403,6 +1403,10 @@ msgstr "Could not save that setting"
 msgid "Could not start a party"
 msgstr "Could not start a party"
 
+#: src/lib/playback/use-player.ts
+msgid "Could not verify access to this video. Check your connection and try again."
+msgstr "Could not verify access to this video. Check your connection and try again."
+
 #: src/lib/party/follow.ts
 msgid "Couldn't open {title}."
 msgstr "Couldn't open {title}."
@@ -2025,10 +2029,6 @@ msgstr "For a receiver on an optical or ARC link, which gets other surround form
 #: src/app/settings/interface.tsx
 msgid "For clocks and times of day, such as the player's clock and the TV guide."
 msgstr "For clocks and times of day, such as the player's clock and the TV guide."
-
-#: src/app/settings/playback.tsx
-msgid "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
-msgstr "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
 
 #: src/lib/playback/controller.ts
 msgid "Forced"
@@ -3910,10 +3910,6 @@ msgstr "Posters and grids"
 msgid "Posters, backdrops, logos and photos."
 msgstr "Posters, backdrops, logos and photos."
 
-#: src/app/settings/playback.tsx
-msgid "Prepare automatic playback on the server"
-msgstr "Prepare automatic playback on the server"
-
 #: src/app/settings/theme.tsx
 msgid "Presets"
 msgstr "Presets"
@@ -4778,6 +4774,10 @@ msgstr "Sign in failed"
 msgid "Sign out"
 msgstr "Sign out"
 
+#: src/lib/playback/use-player.ts
+msgid "Sign out and sign in again to play this video."
+msgstr "Sign out and sign in again to play this video."
+
 #: src/app/servers/page.tsx
 msgid "Sign out of {targetName}?"
 msgstr "Sign out of {targetName}?"
@@ -4793,6 +4793,10 @@ msgstr "Sign out of this server?"
 #: src/app/servers/page.tsx
 msgid "Signed out"
 msgstr "Signed out"
+
+#: src/lib/jellyfin/session.tsx
+msgid "Signed out on this device. Server sign-out could not be confirmed."
+msgstr "Signed out on this device. Server sign-out could not be confirmed."
 
 #: src/app/settings/subtitles.tsx
 #: src/lib/playback/controller.ts
@@ -5504,6 +5508,10 @@ msgstr "The same for episodes marked as a recap."
 #: src/lib/playback/transcoding.ts
 msgid "the server could not convert this version"
 msgstr "the server could not convert this version"
+
+#: src/lib/playback/use-player.ts
+msgid "The server denied access to this video. Try another account or contact the server administrator."
+msgstr "The server denied access to this video. Try another account or contact the server administrator."
 
 #: src/app/sign-in/page.tsx
 msgid "The server is busy"
@@ -6558,15 +6566,3 @@ msgstr "Your watch history and totals."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr "YouTube video"
-
-#: src/lib/playback/use-player.ts
-msgid "Could not verify access to this video. Check your connection and try again."
-msgstr "Could not verify access to this video. Check your connection and try again."
-
-#: src/lib/playback/use-player.ts
-msgid "Sign out and sign in again to play this video."
-msgstr "Sign out and sign in again to play this video."
-
-#: src/lib/playback/use-player.ts
-msgid "The server denied access to this video. Try another account or contact the server administrator."
-msgstr "The server denied access to this video. Try another account or contact the server administrator."
