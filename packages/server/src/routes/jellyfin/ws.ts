@@ -13,6 +13,7 @@ import {
   type WatchScope,
 } from '@aiostreams/core';
 import {
+  JellyfinConfigBusyError,
   resolveAddressCode,
   resolvePickerAlias,
   userForToken,
@@ -183,8 +184,10 @@ export function attachJellyfinWebSocket(server: HttpServer): void {
             }
             if (ws.readyState === ws.OPEN) ws.send(text, { binary: false });
           })
-          .catch(() => {
-            if (ws.readyState === ws.OPEN) ws.close(1011);
+          .catch((error) => {
+            // No protected frame is sent without a stable authorization check.
+            if (ws.readyState === ws.OPEN)
+              ws.close(error instanceof JellyfinConfigBusyError ? 1013 : 1011);
           })
           .finally(() => {
             queued--;
@@ -243,11 +246,16 @@ export function attachJellyfinWebSocket(server: HttpServer): void {
         });
       })
       .catch((error) => {
+        if (socket.destroyed) return;
+        if (error instanceof JellyfinConfigBusyError) {
+          reject(socket, 503, 'Service Unavailable');
+          return;
+        }
         logger.debug(
           { err: error instanceof Error ? error.message : String(error) },
           'websocket upgrade auth failed'
         );
-        if (!socket.destroyed) reject(socket, 500, 'Internal Server Error');
+        reject(socket, 500, 'Internal Server Error');
       });
   });
   logger.debug('jellyfin websocket attached');

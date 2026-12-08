@@ -36,6 +36,33 @@ try {
   attachJellyfinWebSocket(server);
   const origin = `http://127.0.0.1:${server.address().port}`;
   if (peerOnly) {
+    // Test-only gate after the peer loads a committed row, before the route
+    // checks that revision. The real database, cache and HTTP stack are used.
+    const readUser = UserRepository.getUser.bind(UserRepository);
+    let readsToHold = 0;
+    let releaseRead;
+    UserRepository.getUser = async (...args) => {
+      const result = await readUser(...args);
+      if (readsToHold > 0) {
+        readsToHold--;
+        const gate = Promise.withResolvers();
+        releaseRead = gate.resolve;
+        process.send?.('config-read-held');
+        await gate.promise;
+      }
+      return result;
+    };
+    process.on('message', (command) => {
+      if (command?.type === 'hold-config-reads') {
+        readsToHold = command.count;
+        process.send?.('config-reads-armed');
+      }
+      if (command === 'release-config-read') {
+        releaseRead?.();
+        releaseRead = undefined;
+      }
+    });
+    process.once('disconnect', () => releaseRead?.());
     process.send?.({ origin });
   } else {
     const pin = (prefix) =>
@@ -85,6 +112,7 @@ try {
         }),
       ]);
       peerOrigin = message.origin;
+      peer.on('message', (message) => process.send?.(message));
     }
     process.send?.({
       origin,
@@ -99,8 +127,20 @@ try {
       apiKey,
       pinOnly: config.jellyfin.pinSignIn,
     });
+    let configSave = 0;
     process.on('message', async (command) => {
       if (command === 'stop') process.disconnect();
+      if (
+        command?.type === 'hold-config-reads' ||
+        command === 'release-config-read'
+      )
+        peer?.send(command);
+      if (command === 'bump-config') {
+        const saved = await UserRepository.getRawUser(uuid, password);
+        saved.addonName = `Concurrent preference ${++configSave}`;
+        await UserRepository.updateUser(uuid, password, saved);
+        process.send?.('config-bumped');
+      }
       if (command === 'remove-open') {
         const saved = await UserRepository.getRawUser(uuid, password);
         saved.profiles = saved.profiles.filter((p) => p.id !== 'open');

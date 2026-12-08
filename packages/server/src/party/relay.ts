@@ -30,7 +30,11 @@ import {
   type SharedMessage,
 } from '@aiostreams/core';
 import { isTrustedIp } from '../middlewares/ip.js';
-import { userForToken, type TokenUser } from '../routes/jellyfin/context.js';
+import {
+  JellyfinConfigBusyError,
+  userForToken,
+  type TokenUser,
+} from '../routes/jellyfin/context.js';
 import { profileName } from '../routes/jellyfin/users.js';
 import { AddressBook, Bucket, withinQueue } from './limits.js';
 import { parseMessage } from './messages.js';
@@ -623,7 +627,12 @@ function refuse(conn: Conn, code: PartyErrorCode, end = true): void {
 
 /** The user a message's token signs in on this server, if any. */
 const userOf = (token: string | undefined) =>
-  token ? userForToken(token).catch(() => null) : Promise.resolve(null);
+  token
+    ? userForToken(token).catch((error) => {
+        if (error instanceof JellyfinConfigBusyError) throw error;
+        return null;
+      })
+    : Promise.resolve(null);
 
 const chatOf = (entries: string[]): PartyChat[] =>
   entries.map((entry) => JSON.parse(entry) as PartyChat);

@@ -352,3 +352,101 @@ it('restores the official configuration backup without applying an old profile P
     await running.stop();
   }
 }, 60_000);
+
+it('retries a cold sibling session across PIN rotation and treats persistent changes as temporary on HTTP and WebSocket', async () => {
+  const running = startFixture();
+  const sockets: WebSocket[] = [];
+  try {
+    const f = await running.ready;
+    const main = requests(f.origin, f);
+    const peer = requests(f.peerOrigin, f);
+    const viewer = await main.authenticate('viewer', f.current);
+    const sibling = await main.authenticate('sibling', f.sibling);
+    const token = sibling.AccessToken;
+    const event = (name: string) =>
+      once(running.child, 'message', {
+        signal: AbortSignal.timeout(10_000),
+      }).then(([message]) => expect(message).toBe(name));
+    const command = (
+      message: string | { type: string; count: number },
+      ack: string
+    ) => {
+      const reported = event(ack);
+      running.child.send(message);
+      return reported;
+    };
+    const arm = (count: number) =>
+      command({ type: 'hold-config-reads', count }, 'config-reads-armed');
+    const bumpConfig = () => command('bump-config', 'config-bumped');
+    const release = () => running.child.send('release-config-read');
+    const coldRead = () => event('config-read-held');
+
+    await arm(1);
+    const held = coldRead();
+    const originalRequest = peer.send('/Users/Me', token);
+    await held;
+    expect(
+      (
+        await main.send('/Users/Me/Pin', viewer.AccessToken, {
+          currentPin: f.current,
+          newPin: f.next,
+          confirmPin: f.next,
+        })
+      ).status
+    ).toBe(204);
+    release();
+    const siblingReply = await originalRequest;
+    expect(siblingReply.status).toBe(200);
+    expect(await siblingReply.json()).toMatchObject({ Id: sibling.User.Id });
+    expect((await peer.send('/Users/Me', viewer.AccessToken)).status).toBe(401);
+    await peer.authenticate('viewer', f.next);
+
+    const churn = async <T>(begin: () => Promise<T>) => {
+      await bumpConfig(); // Invalidate the peer's local entry without changing any PIN.
+      await arm(3);
+      let next = coldRead();
+      const result = begin();
+      for (let index = 0; index < 3; index++) {
+        await next;
+        await bumpConfig();
+        if (index < 2) next = coldRead();
+        release();
+      }
+      return result;
+    };
+    const busy = await churn(() => peer.send('/Users/Me', token));
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get('Retry-After')).toBe('1');
+    expect(busy.headers.get('Cache-Control')).toBe('no-store');
+    expect((await peer.send('/Users/Me', token)).status).toBe(200);
+
+    const socketForSibling = () => {
+      const socket = new WebSocket(
+        f.peerOrigin.replace('http', 'ws') + '/jellyfin/socket',
+        {
+          headers: { Authorization: authHeader(token) },
+        }
+      );
+      sockets.push(socket);
+      return socket;
+    };
+    const timing = { signal: AbortSignal.timeout(10_000) };
+    const socket = socketForSibling();
+    await once(socket, 'message', timing); // The initial ForceKeepAlive.
+    const closed = await churn(() => {
+      const done = once(socket, 'close', timing);
+      socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+      return done;
+    });
+    expect(closed[0]).toBe(1013);
+    expect((await peer.send('/Users/Me', token)).status).toBe(200);
+    const nextSocket = socketForSibling();
+    const [frame] = await once(nextSocket, 'message', timing);
+    expect(JSON.parse(String(frame))).toMatchObject({
+      MessageType: 'ForceKeepAlive',
+    });
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await running.stop();
+  }
+}, 60_000);

@@ -106,7 +106,25 @@ const configCache = Cache.getInstance<string, CachedConfig>(
   'memory',
   { clone: false }
 );
-const inFlight = new Map<string, Promise<CachedConfig | null>>();
+const CONFIG_READ_ATTEMPTS = 3;
+const CONFIG_CHANGED = Symbol('jellyfin config changed');
+type ConfigLoad = CachedConfig | null | typeof CONFIG_CHANGED;
+const inFlight = new Map<string, Promise<ConfigLoad>>();
+
+/** Authorization could not be resolved against a stable committed config. */
+export class JellyfinConfigBusyError extends Error {
+  constructor() {
+    super('The configuration is being updated. Try again shortly.');
+  }
+}
+
+function sendConfigBusy(res: Response, error: JellyfinConfigBusyError): void {
+  res
+    .set('Retry-After', '1')
+    .set('Cache-Control', 'no-store')
+    .status(503)
+    .json({ Message: error.message });
+}
 
 async function loadConfig(
   uuid: string,
@@ -184,30 +202,35 @@ export async function resolveConfigEntry(
   uuid: string,
   encryptedPassword: string
 ): Promise<CachedConfig | null> {
-  // Sessions must consult the committed revision before using a local cache.
-  const revision = await UserRepository.getConfigRevision(uuid);
-  if (revision === null) return null;
-  const key = `${uuid}|${revision}|${getSimpleTextHash(encryptedPassword)}`;
-  const current = await configCache.get(key).catch(() => undefined);
-  if (current && Date.now() - current.loadedAt <= CONFIG_TTL * 1000)
-    return current;
-  let pending = inFlight.get(key);
-  if (!pending) {
-    pending = loadConfig(uuid, encryptedPassword, revision)
-      .then(async (loaded) => {
-        // A config load spanning a write must not serve obsolete authorization.
-        if (
-          !loaded ||
-          (await UserRepository.getConfigRevision(uuid)) !== revision
-        )
-          return null;
-        void configCache.set(key, loaded, CONFIG_TTL).catch(() => undefined);
-        return loaded;
-      })
-      .finally(() => inFlight.delete(key));
-    inFlight.set(key, pending);
+  const passwordKey = getSimpleTextHash(encryptedPassword);
+  for (let attempt = 0; attempt < CONFIG_READ_ATTEMPTS; attempt++) {
+    // Sessions must consult the committed revision before using a local cache.
+    const revision = await UserRepository.getConfigRevision(uuid);
+    if (revision === null) return null;
+    const key = `${uuid}|${revision}|${passwordKey}`;
+    const current = await configCache.get(key).catch(() => undefined);
+    if (current && Date.now() - current.loadedAt <= CONFIG_TTL * 1000)
+      return current;
+    let pending = inFlight.get(key);
+    if (!pending) {
+      pending = loadConfig(uuid, encryptedPassword, revision)
+        .then(async (loaded) => {
+          // A read spanning a write proves neither valid nor invalid credentials.
+          if ((await UserRepository.getConfigRevision(uuid)) !== revision)
+            return CONFIG_CHANGED;
+          if (loaded)
+            void configCache
+              .set(key, loaded, CONFIG_TTL)
+              .catch(() => undefined);
+          return loaded;
+        })
+        .finally(() => inFlight.delete(key));
+      inFlight.set(key, pending);
+    }
+    const loaded = await pending;
+    if (loaded !== CONFIG_CHANGED) return loaded;
   }
-  return pending;
+  throw new JellyfinConfigBusyError();
 }
 
 /**
@@ -792,6 +815,10 @@ export const jellyfinContext: RequestHandler = async (req, res, next) => {
     req.userData = ctx.userData;
     next();
   } catch (error) {
+    if (error instanceof JellyfinConfigBusyError) {
+      sendConfigBusy(res, error);
+      return;
+    }
     logger.error(
       {
         path: req.originalUrl,
@@ -828,6 +855,10 @@ export function jf(
     try {
       await handler(req, res, ctx);
     } catch (error) {
+      if (error instanceof JellyfinConfigBusyError && !res.headersSent) {
+        sendConfigBusy(res, error);
+        return;
+      }
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(
         { path: req.originalUrl, err: msg },
@@ -851,6 +882,10 @@ export function jfOptional(
     try {
       await handler(req, res, req.jf);
     } catch (error) {
+      if (error instanceof JellyfinConfigBusyError && !res.headersSent) {
+        sendConfigBusy(res, error);
+        return;
+      }
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(
         { path: req.originalUrl, err: msg },
