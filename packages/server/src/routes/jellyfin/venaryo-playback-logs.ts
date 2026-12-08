@@ -1,7 +1,20 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
+const CLIENT_REASONS = [
+  'native-network',
+  'native-decode',
+  'native-source-unusable',
+  'native-unknown',
+  'hls-network',
+  'hls-media',
+  'hls-other',
+  'hls-lease-renewal-failed',
+] as const;
+type ClientReason = (typeof CLIENT_REASONS)[number];
+
 export type PlaybackMode = 'direct' | 'remux' | 'transcode' | 'unknown';
 export type PlaybackReason =
+  | ClientReason
   | 'direct-plan'
   | 'direct-request'
   | 'client-report-unverified'
@@ -26,7 +39,11 @@ export type PlaybackResult =
   | 'packaged'
   | 'failed'
   | 'cancelled'
-  | 'client-reported-start';
+  | 'client-reported-start'
+  | 'client-opened'
+  | 'client-startup-delayed'
+  | 'client-reported-failure'
+  | 'client-renderer-fallback';
 
 export interface PlaybackLog {
   event: 'playback_attempt';
@@ -37,6 +54,8 @@ export interface PlaybackLog {
   reason: PlaybackReason;
   result: PlaybackResult;
   workerCode?: string;
+  selectionId?: string;
+  httpStatus?: number;
 }
 
 interface SourceRef {
@@ -147,16 +166,33 @@ export function createPlaybackLogs(
   function makeAttempt(
     mode: PlaybackMode,
     reason: PlaybackReason,
-    labels: ReturnType<typeof sourceLabels>
+    labels: ReturnType<typeof sourceLabels>,
+    selectionId?: string
   ) {
     const base = {
       event: 'playback_attempt' as const,
       attemptId: id(),
+      ...(selectionId && { selectionId }),
       ...labels,
       mode,
       reason,
     };
     return {
+      id: base.attemptId,
+      reportFailure(
+        reason: ClientReason,
+        httpStatus: number | undefined,
+        fallback: boolean
+      ) {
+        emit({
+          ...base,
+          reason,
+          result: fallback
+            ? 'client-renderer-fallback'
+            : 'client-reported-failure',
+          ...(httpStatus !== undefined && { httpStatus }),
+        });
+      },
       redirect() {
         emit({
           ...base,
@@ -270,9 +306,144 @@ export function createPlaybackLogs(
       previous.labels.source === labels.source
     ) {
       if (previous.state === 'active') keep(k, previous);
-      return;
     }
-    add(k, labels, 'direct-plan').attempt.log('selected');
+    const entry =
+      previous &&
+      previous.state !== 'stopped' &&
+      previous.labels.source === labels.source
+        ? previous
+        : add(k, labels, 'direct-plan');
+    if (entry !== previous) entry.attempt.log('selected');
+    return offer(k, entry.attempt, labels, false);
+  }
+  // Independent of the short legacy selection window: the SPA can cache
+  // PlaybackInfo for ten minutes. No issued receipt overrides any other.
+  const browserTtl = Math.min(memoTtlMs, 15 * 60_000);
+  type Offer = {
+    key: string;
+    until: number;
+    prepared: boolean;
+    labels: Plan['labels'];
+    windowStart: number;
+    opened: number;
+  };
+  type Receipt = {
+    key: string;
+    until: number;
+    prepared: boolean;
+    attempt: Plan['attempt'];
+    delayed: boolean;
+    done: boolean;
+  };
+  const offers = new Map<string, Offer>();
+  const receipts = new Map<string, Receipt>();
+  function put<T>(map: Map<string, T>, key: string, value: T) {
+    map.delete(key);
+    const oldest = map.keys().next();
+    if (map.size >= maxPlans && !oldest.done) map.delete(oldest.value);
+    map.set(key, value);
+  }
+  function offer(
+    k: string,
+    attempt: Plan['attempt'],
+    labels: Plan['labels'],
+    prepared: boolean
+  ) {
+    const at = now();
+    const previous = offers.get(attempt.id);
+    put(offers, attempt.id, {
+      key: k,
+      until: at + browserTtl,
+      prepared,
+      labels,
+      windowStart: previous?.windowStart ?? at,
+      opened: previous?.opened ?? 0,
+    });
+    return attempt.id;
+  }
+  function preparedOffer(scope: Omit<PlanKey, 'session'>) {
+    const SessionId = id();
+    const k = planKey({ ...scope, session: SessionId });
+    if (!k) return;
+    const labels = sourceLabels({ sourceId: scope.sourceId });
+    const attempt = makeAttempt('remux', 'automatic-remux', labels);
+    attempt.log('selected');
+    return { SessionId, OfferId: offer(k, attempt, labels, true) };
+  }
+  function begin(scope: PlanKey, proof: unknown) {
+    if (typeof proof !== 'string' || proof.length > 64) return;
+    const at = now();
+    const grant = offers.get(proof);
+    if (!grant || grant.until <= at || grant.key !== planKey(scope)) return;
+    if (at - grant.windowStart >= 60_000) {
+      grant.opened = 0;
+      grant.windowStart = at;
+    }
+    if (grant.opened >= 8) return;
+    grant.opened++;
+    const attempt = makeAttempt(
+      'unknown',
+      'client-report-unverified',
+      grant.labels,
+      proof
+    );
+    put(receipts, attempt.id, {
+      key: grant.key,
+      until: at + browserTtl,
+      prepared: grant.prepared,
+      attempt,
+      delayed: false,
+      done: false,
+    });
+    attempt.log('client-opened');
+    return attempt.id;
+  }
+  function observed(
+    scope: PlanKey,
+    id: unknown,
+    event: unknown,
+    reason: unknown,
+    status: unknown
+  ) {
+    if (typeof id !== 'string' || id.length > 64) return;
+    const receipt = receipts.get(id);
+    if (
+      !receipt ||
+      receipt.done ||
+      receipt.until <= now() ||
+      receipt.key !== planKey(scope)
+    )
+      return;
+    if (event === 'delayed') {
+      if (!receipt.delayed) receipt.attempt.log('client-startup-delayed');
+      receipt.delayed = true;
+    } else if (event === 'started') {
+      receipt.done = true;
+      receipt.attempt.reportStart();
+    } else if (event === 'closed') receipt.done = true;
+    else {
+      const fallback = event === 'fallback' && receipt.prepared;
+      if (
+        (!fallback && event !== 'failed') ||
+        (reason === 'hls-lease-renewal-failed' && !fallback) ||
+        !CLIENT_REASONS.some((allowed) => allowed === reason)
+      )
+        return;
+      const httpStatus =
+        reason === 'hls-network' &&
+        typeof status === 'number' &&
+        Number.isInteger(status) &&
+        status >= 400 &&
+        status <= 599
+          ? status
+          : undefined;
+      receipt.done = true;
+      receipt.attempt.reportFailure(
+        reason as ClientReason,
+        httpStatus,
+        fallback
+      );
+    }
   }
   function reported(scope: PlanKey) {
     const k = planKey(scope);
@@ -389,5 +560,16 @@ export function createPlaybackLogs(
       throw error;
     }
   }
-  return { attempt, plan, reported, progress, stopped, redirected, worker };
+  return {
+    attempt,
+    plan,
+    preparedOffer,
+    begin,
+    observed,
+    reported,
+    progress,
+    stopped,
+    redirected,
+    worker,
+  };
 }

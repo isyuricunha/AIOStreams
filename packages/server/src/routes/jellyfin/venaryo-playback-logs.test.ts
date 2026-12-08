@@ -455,3 +455,88 @@ describe('server playback logs', () => {
     expect(() => broken.redirected(source, false)).not.toThrow();
   });
 });
+
+describe('independent first-party browser receipts', () => {
+  it('binds the exact viewer and each overlapping open even when legacy events are reordered', () => {
+    let now = 0;
+    const { log, records } = recorder({ now: () => now });
+    const offer = log.plan(scope, source)!;
+    now += 10 * MINUTE + 1;
+    expect(log.begin({ ...scope, profile: 'other' }, offer)).toBeUndefined();
+    expect(log.begin({ ...scope, viewer: 'other' }, offer)).toBeUndefined();
+    expect(log.begin({ ...scope, session: 'other' }, offer)).toBeUndefined();
+    const second = log.begin(scope, offer)!;
+    const delayedFirst = log.begin(scope, offer)!;
+    expect(second).not.toBe(delayedFirst);
+    log.reported(scope);
+    log.stopped(scope);
+    log.observed(scope, delayedFirst, 'closed', undefined, undefined);
+    log.observed(scope, second, 'delayed', undefined, undefined);
+    log.observed(scope, second, 'delayed', undefined, undefined);
+    log.observed(scope, second, 'failed', 'native-source-unusable', 503);
+    log.observed(scope, second, 'started', undefined, undefined);
+    expect(
+      records.filter((r) => r.attemptId === second).map((r) => r.result)
+    ).toEqual([
+      'client-opened',
+      'client-startup-delayed',
+      'client-reported-failure',
+    ]);
+    expect(records.at(-1)).toMatchObject({
+      reason: 'native-source-unusable',
+      selectionId: offer,
+    });
+    expect(records.at(-1)).not.toHaveProperty('httpStatus');
+    expect(JSON.stringify(records)).not.toContain(scope.viewer);
+    expect(JSON.stringify(records)).not.toContain(scope.sourceId);
+    const late = log.begin(scope, offer)!;
+    log.observed(scope, late, 'delayed', undefined, undefined);
+    log.observed(scope, late, 'started', undefined, undefined);
+    expect(records.at(-1)).toMatchObject({
+      attemptId: late,
+      result: 'client-reported-start',
+    });
+    now += 15 * MINUTE;
+    expect(log.begin(scope, offer)).toBeUndefined();
+  });
+
+  it('allows only scoped prepared fallback and an actual numeric HLS status', () => {
+    const { log, records } = recorder();
+    const grant = log.preparedOffer(scope)!;
+    expect(log.begin(scope, grant.OfferId)).toBeUndefined();
+    const prepared = { ...scope, session: grant.SessionId };
+    const receipt = log.begin(prepared, grant.OfferId)!;
+    log.observed(prepared, receipt, 'failed', 'hls-lease-renewal-failed', 503);
+    log.observed(
+      prepared,
+      receipt,
+      'fallback',
+      'hls-lease-renewal-failed',
+      503
+    );
+    expect(records.at(-1)).toMatchObject({
+      attemptId: receipt,
+      reason: 'hls-lease-renewal-failed',
+      result: 'client-renderer-fallback',
+    });
+    expect(records.at(-1)).not.toHaveProperty('httpStatus');
+    const second = log.begin(prepared, grant.OfferId)!;
+    log.observed(prepared, second, 'fallback', 'hls-network', 503);
+    expect(records.at(-1)).toMatchObject({
+      reason: 'hls-network',
+      httpStatus: 503,
+    });
+    expect(JSON.stringify(records)).not.toContain(grant.SessionId);
+  });
+
+  it('bounds accepted claims and never assigns an unknown receipt to another attempt', () => {
+    const { log, records } = recorder({ maxPlans: 1 });
+    const grant = log.plan(scope, source)!;
+    const first = log.begin(scope, grant)!;
+    for (let i = 0; i < 7; i++) expect(log.begin(scope, grant)).toBeDefined();
+    expect(log.begin(scope, grant)).toBeUndefined();
+    const length = records.length;
+    log.observed(scope, first, 'failed', 'native-network', 503);
+    expect(records).toHaveLength(length);
+  });
+});

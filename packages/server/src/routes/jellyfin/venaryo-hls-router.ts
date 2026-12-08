@@ -104,6 +104,11 @@ interface Options<Snapshot> {
     play: VenaryoAutomaticPlayRequest,
     signal: AbortSignal
   ): Promise<VenaryoPreparedSource | undefined>;
+  /** No media grants or credentials are reused as diagnostic receipts. */
+  observeAutomatic?(
+    owner: Owner,
+    target: Target
+  ): { SessionId: string; OfferId: string } | undefined;
   isCurrent(entitlement: VenaryoWebEntitlement): Promise<boolean>;
 }
 
@@ -473,12 +478,24 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       controller.signal.addEventListener('abort', () => void remove(entry), {
         once: true,
       });
+      let observation;
+      if (play.kind === 'automatic') {
+        try {
+          observation = options.observeAutomatic?.(
+            verified.owner,
+            prepared.target
+          );
+        } catch {
+          // Telemetry does not veto an otherwise valid grant.
+        }
+      }
       res.append('Set-Cookie', web.setCookie).json({
         TranscodingUrl: resource.manifestPath,
         PlaySessionId: resource.playSessionId,
         ...(play.kind === 'automatic' && {
           MediaSourceId: resource.sourceId,
           MediaSource: prepared.automaticMediaSource,
+          VenaryoObservation: observation,
         }),
       });
     } catch {

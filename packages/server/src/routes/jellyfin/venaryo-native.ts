@@ -252,6 +252,16 @@ export function initializeVenaryoPlayback(): void {
       }
     },
     ...(automatic && {
+      observeAutomatic: (owner, target) =>
+        owner.apiKey === null
+          ? playbackLogs.preparedOffer({
+              owner: owner.uuid,
+              profile: owner.profile.id,
+              viewer: owner.token,
+              itemId: target.itemId,
+              sourceId: target.sourceId,
+            })
+          : undefined,
       async prepareAutomatic(
         { snapshot, owner, revision },
         request,

@@ -398,6 +398,34 @@ function playbackReportScope(
   };
 }
 
+// Diagnostic calls share the ordinary authenticated context but do not write watch state.
+function playbackObservationScope(req: Request, ctx: JellyfinRequestContext) {
+  const id = idFrom(req);
+  return id
+    ? playbackReportScope(ctx, id, playSessionIdOf(req), mediaSourceIdOf(req))
+    : undefined;
+}
+
+router.post(
+  '/Sessions/Playing/Attempt',
+  jf(async (req, res, ctx) => {
+    const scope = playbackObservationScope(req, ctx);
+    const AttemptId = scope && playbackLogs.begin(scope, bodyOf(req).OfferId);
+    res.json(AttemptId ? { AttemptId } : {});
+  })
+);
+
+router.post(
+  '/Sessions/Playing/Observation',
+  jf(async (req, res, ctx) => {
+    const scope = playbackObservationScope(req, ctx);
+    const { AttemptId, Event, Reason, HttpStatus } = bodyOf(req);
+    if (scope)
+      playbackLogs.observed(scope, AttemptId, Event, Reason, HttpStatus);
+    res.status(204).end();
+  })
+);
+
 router.post(
   [
     '/Sessions/Playing',
@@ -410,7 +438,8 @@ router.post(
       const session = playSessionIdOf(req);
       const sourceId = mediaSourceIdOf(req);
       const scope = playbackReportScope(ctx, id, session, sourceId);
-      if (scope) playbackLogs.reported(scope);
+      if (scope && bodyOf(req).VenaryoBrowserObservation !== true)
+        playbackLogs.reported(scope);
       await record(
         ctx,
         id,
@@ -465,7 +494,8 @@ router.post(
         playSessionIdOf(req),
         sourceId
       );
-      if (scope) playbackLogs.stopped(scope);
+      if (scope && bodyOf(req).VenaryoBrowserObservation !== true)
+        playbackLogs.stopped(scope);
       await record(
         ctx,
         id,

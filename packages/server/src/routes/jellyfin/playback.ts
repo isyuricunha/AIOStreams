@@ -360,7 +360,7 @@ async function playbackInfo(req: Request, res: Response) {
   const planned = named ?? (!loc.requestedMsid ? offered[0] : undefined);
   if (logSelection && req.jf) {
     if (planned && !planned.notice && !planned.needs) {
-      playbackLogs.plan(
+      const offer = playbackLogs.plan(
         logScope(
           req.jf,
           param(req, 'itemId'),
@@ -369,6 +369,10 @@ async function playbackInfo(req: Request, res: Response) {
         ),
         { sourceId: planned.msid, addon: planned.extension.addon }
       );
+      const selected = sources.find(
+        (src) => src.Id === (named?.msid ?? loc.itemId)
+      );
+      if (offer && selected) Object.assign(selected, { VenaryoOfferId: offer });
     } else if (!planned || planned.notice) {
       playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
     }
