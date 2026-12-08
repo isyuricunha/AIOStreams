@@ -143,15 +143,18 @@ function videoRangeTypeOf(tags: string[], dvProfile?: number): string {
   return base ? DOVI_WITH[base] : 'DOVI';
 }
 
-export function containerOf(stream: ParsedStream): string {
+function containerOf(stream: ParsedStream, live: boolean): string {
+  const path = stream.url?.split(/[?#]/, 1)[0];
+  // The playable URL is an HLS manifest, not necessarily MPEG-TS media.
+  if (/\.m3u8?$/i.test(path ?? '')) return 'm3u8';
   const ext =
     stream.parsedFile?.container ||
     stream.parsedFile?.extension ||
     stream.filename?.split('.').pop() ||
-    (stream.url ? stream.url.split('?')[0].split('.').pop() : undefined);
+    path?.split('.').pop();
   const c = (ext || '').toLowerCase().replace(/^\./, '');
   if (/^(mkv|mp4|avi|mov|m4v|ts|webm|wmv|flv|m2ts|mpg|mpeg)$/.test(c)) return c;
-  if (stream.type === 'live') return 'ts';
+  if (live) return 'ts';
   return 'mkv';
 }
 
@@ -372,6 +375,7 @@ export function sourceRecordFrom(
   formatted: { name: string; description: string },
   label: string,
   addonSubtitles: SubtitleTrack[],
+  live: boolean,
   extra: Pick<AiostreamsSourceExtension, 'bingeGroup' | 'index'> = {}
 ): MediaSourceRecord {
   return {
@@ -385,7 +389,7 @@ export function sourceRecordFrom(
     requestHeaders: stream.proxied ? undefined : stream.requestHeaders,
     needs: needOf(stream) ?? undefined,
     filename: stream.filename,
-    container: containerOf(stream),
+    container: containerOf(stream, live),
     size: stream.size,
     bitrate: stream.bitrate,
     durationMs: stream.duration,
@@ -394,7 +398,7 @@ export function sourceRecordFrom(
     subtitles: mergeSubtitleTracks(stream, addonSubtitles),
     mediaInfo: mediaInfoIdentity(stream),
     videoHash: stream.videoHash,
-    live: stream.type === 'live',
+    live,
     extension: extensionFor(stream, formatted, extra),
   };
 }

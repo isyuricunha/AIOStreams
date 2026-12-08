@@ -135,8 +135,7 @@ async function playingLive(
   if (source) return !!source.live;
   // The memo expires under a channel left on, and misses versions from a newer list.
   return (
-    d.t === 'tv' ||
-    d.t === 'channel' ||
+    (d.k === 'movie' && !d.p && (d.t === 'tv' || d.t === 'channel')) ||
     (!!memo?.sources.length && memo.sources.every((s) => s.live))
   );
 }

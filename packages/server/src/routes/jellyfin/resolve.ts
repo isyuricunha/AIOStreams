@@ -343,14 +343,13 @@ async function resolveUncached(
   if (!target) return null;
 
   const engine = await ctx.engine();
-  // A channel's programme plays from its archive, which is not live.
+  // Use the item, not the URL's playlist suffix or the legacy stream category.
+  // Episodes, catch-up, and collection children must not inherit a parent channel.
   const liveContent =
     d.k === 'movie' &&
-    isChannel(
-      target.type,
-      await getMeta(ctx, d.t, d.p ?? d.i).catch(() => null)
-    );
-  /* Copied, not marked in place: the pipeline result is cached and shared. */
+    !d.p &&
+    isChannel(target.type, await getMeta(ctx, d.t, d.i).catch(() => null));
+  // Keep the legacy formatter classification without changing the cached stream.
   const asLive = (stream: ParsedStream): ParsedStream =>
     liveContent && stream.type !== 'live'
       ? { ...stream, type: constants.LIVE_STREAM_TYPE }
@@ -418,6 +417,7 @@ async function resolveUncached(
         formatted,
         labelFrom(formatted, stream),
         addonSubtitles,
+        liveContent,
         {
           bingeGroup: generateBingeGroup(stream, index, ctx.userData),
           index: placeOf.get(raw),
@@ -482,9 +482,10 @@ async function resolveUncached(
     sources: scope === undefined ? [...sources, ...moreSources] : sources,
     more: scope === undefined ? undefined : rest.length || undefined,
     addonSubtitles,
-    titleMetadata: scope !== undefined && streamContext
-      ? await requestTitleMetadata(streamContext).catch(() => undefined)
-      : undefined,
+    titleMetadata:
+      scope !== undefined && streamContext
+        ? await requestTitleMetadata(streamContext).catch(() => undefined)
+        : undefined,
     runtimeMs: target.runtimeMs,
     createdAt: Date.now(),
   };

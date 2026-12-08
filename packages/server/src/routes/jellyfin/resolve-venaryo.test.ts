@@ -29,6 +29,7 @@ vi.mock('@aiostreams/core', () => ({
   constants: {
     EXTERNAL_STREAM_TYPE: 'external',
     INFO_STREAM_TYPE: 'info',
+    LIVE_STREAM_TYPE: 'live',
     SUBTITLES_RESOURCE: 'subtitles',
   },
   createLogger: () => ({ info: vi.fn(), debug: vi.fn() }),
@@ -42,17 +43,26 @@ vi.mock('@aiostreams/core', () => ({
   },
   requestLockType: () => 'fixture',
   encodeItemId: () => fixture.itemId,
-  isChannel: () => false,
+  isChannel: (
+    type: string,
+    meta: { behaviorHints?: { isLive: boolean } } | null
+  ) =>
+    type === 'tv' || type === 'channel' || meta?.behaviorHints?.isLive === true,
   isPlayable: () => true,
   playableSources: (sources: unknown[]) => sources,
   FULL_SUPPORT: {},
   parseRuntimeMs: () => undefined,
   sourceIdentities: (_item: string, streams: unknown[]) =>
     streams.map((_, index) => (index ? fixture.extra : fixture.chosen)),
-  sourceRecordFrom: (_uuid: string, id: string, source: { url: string }) => ({
-    msid: id,
-    url: source.url,
-  }),
+  sourceRecordFrom: (
+    _uuid: string,
+    id: string,
+    source: { url: string; type: string },
+    _formatted: unknown,
+    _label: unknown,
+    _subtitles: unknown,
+    live: boolean
+  ) => ({ msid: id, url: source.url, category: source.type, live }),
   labelFrom: () => 'Fixture',
   generateBingeGroup: () => undefined,
   newPlaySessionId: () => 'fixture-session',
@@ -67,7 +77,7 @@ import {
   resolveVenaryoSource,
 } from './resolve.js';
 
-function context() {
+function context(hls = false) {
   return {
     uuid: 'fixture-config',
     encryptedPassword: 'synthetic-only',
@@ -84,9 +94,11 @@ function context() {
         data: {
           streams: [
             {
-              url: 'https://fixture.example/show-a.mp4',
+              url: hls
+                ? 'https://fixture.example/show-a.m3u8?token=fixture'
+                : 'https://fixture.example/show-a.mp4',
               addon: { name: 'Fixture' },
-              type: 'http',
+              type: hls ? 'live' : 'http',
             },
             {
               url: 'https://fixture.example/show-b.mp4',
@@ -243,6 +255,51 @@ describe('private Venaryo selected-source resolution', () => {
     ).resolves.toBeUndefined();
     expect(getStreams).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'ordinary episode',
+      {
+        k: 'episode',
+        i: 'fixture-id',
+        t: 'series',
+        v: 'episode-id',
+        s: 1,
+        e: 1,
+      },
+      false,
+    ],
+    [
+      'archive episode',
+      { k: 'episode', i: 'fixture-id', t: 'tv', v: 'catch-up-id', s: 1, e: 1 },
+      false,
+    ],
+    ['collection child', { ...movie, p: 'parent-id' }, false],
+    ['unknown movie', movie, false],
+    ['TV channel', { ...movie, t: 'tv' }, true],
+    ['explicit channel type', { ...movie, t: 'channel' }, true],
+  ] as const)(
+    'keeps live state distinct from the HLS category for %s',
+    async (_label, item, live) => {
+      const ctx = context(true);
+      if ('p' in item)
+        ctx.metas.set(
+          `${item.t}|${item.p}`,
+          Promise.resolve({
+            behaviorHints: { isLive: true },
+          } as never)
+        );
+      await expect(
+        resolveVenaryoSource(
+          ctx,
+          item,
+          fixture.itemId,
+          fixture.chosen,
+          new AbortController().signal
+        )
+      ).resolves.toMatchObject({ category: 'live', live });
+    }
+  );
 
   it('still publishes through the unchanged ordinary legacy resolver', async () => {
     await resolvePlayback(context(), movie, { force: true, all: true });

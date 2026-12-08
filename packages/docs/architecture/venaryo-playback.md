@@ -8,6 +8,8 @@ The [resolver](../../server/src/routes/jellyfin/resolve.ts) returns the configur
 
 [Source health](../../core/src/playback/health.ts) and the [selection executor](../../core/src/playback/selection-executor.ts) distinguish observations from proof of playback. A bounded probe can tell the server that a prefix was readable; it cannot tell whether a browser will decode the entire movie. Library code supports bounded, concurrent attempts. The [automatic first-Play path](../../server/src/routes/jellyfin/venaryo-native.ts) is deliberately narrower: the first candidate of an eligible movie, one attempt, one in flight, and a 10-second preparation budget. The server and browser must both opt in. Manual source selection stays authoritative. A failure is not a reason to rewrite a user's ranking or splice streams together.
 
+For Jellyfin and Venaryo clients, HLS is a transport, not a live-TV signal. A channel is live when its content type, live metadata hint, or program guide identifies it as a channel. Episodes and archived programs keep their normal duration and resume behavior even when served through an HLS playlist. The legacy `live` stream-filter category is unchanged.
+
 ## When the web player can use FFmpeg
 
 Direct Play comes first. By default there are no grants and no worker starts. A mediated request must come from the authenticated first-party web client on its configured HTTPS origin. The server checks a grant for the viewer and the exact source origin, the actual client profile, the chosen tracks, and the available runtime. See the [request handler](../../server/src/routes/jellyfin/venaryo-native.ts) and [eligibility rules](../../server/src/routes/jellyfin/venaryo-native-policy.ts).

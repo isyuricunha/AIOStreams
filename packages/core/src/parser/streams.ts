@@ -591,6 +591,7 @@ class StreamParser {
     currentParsedStream: ParsedStream
   ): ParsedStream['type'] {
     if (this.isHlsUrl(stream.url)) {
+      // Legacy filter/formatter category, not evidence of live playback.
       return 'live';
     }
 
