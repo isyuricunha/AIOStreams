@@ -459,6 +459,83 @@ describe('native Venaryo eligibility', () => {
       ).toBeUndefined();
   });
 
+  it('copies only measured 48kHz 5.1 AAC for an explicit capable client, outside MP4', () => {
+    const [video, audio] = measured.tracks;
+    const surround = {
+      ...audio,
+      channels: 6,
+      channelLayout: '5.1',
+      sampleRate: 48000,
+    };
+    const client = {
+      ...device,
+      VenaryoAacSurround: true,
+      TranscodingProfiles: [
+        { ...device.TranscodingProfiles[0], MaxAudioChannels: '6' },
+      ],
+    };
+    for (const [format, container] of [
+      ['matroska', 'mkv'],
+      ['mpegts', 'mpegts'],
+    ] as const) {
+      const source = {
+        ...measured,
+        format,
+        container,
+        tracks: [video, surround],
+      };
+      expect(venaryoInitialPlan(source, client)).toMatchObject({
+        mode: 'remux',
+        audio: { action: 'copy', codec: 'aac' },
+      });
+      for (const profile of [
+        device,
+        { ...client, VenaryoAacSurround: false },
+        { ...client, VenaryoAacSurround: 'true' },
+        {
+          ...client,
+          TranscodingProfiles: [
+            { ...client.TranscodingProfiles[0], MaxAudioChannels: '2' },
+          ],
+        },
+        {
+          ...client,
+          TranscodingProfiles: [
+            { ...client.TranscodingProfiles[0], MaxAudioChannels: undefined },
+          ],
+        },
+      ])
+        expect(venaryoInitialPlan(source, profile)).toBeUndefined();
+      for (const change of [
+        { channelLayout: '5.1(side)' },
+        { channelLayout: undefined },
+        { sampleRate: 44100 },
+        { sampleRate: undefined },
+        { channels: 8 },
+        { profile: 'HE-AAC' },
+        { codec: 'ac3' },
+      ])
+        expect(
+          venaryoInitialPlan(
+            { ...source, tracks: [video, { ...surround, ...change }] },
+            client
+          )
+        ).toBeUndefined();
+      expect(
+        venaryoAudioOnlyRequest(
+          { ...source, tracks: [video, { ...surround, codec: 'ac3' }] },
+          client
+        )
+      ).toBeUndefined();
+    }
+    expect(
+      venaryoInitialPlan({ ...measured, tracks: [video, surround] }, client)
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan({ ...measured, tracks: [video, surround] }, client)
+    ).toBeUndefined();
+  });
+
   it('refuses unproven colors, unsupported/unknown audio, subtitles and missing selected tracks', () => {
     const [video, audio] = measured.tracks;
     for (const tracks of [
@@ -976,9 +1053,24 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           tagged: false,
         }))
       );
+      const surround = (['mkv', 'ts'] as const).map((suffix) => ({
+        codec: 'aac',
+        encoder: 'aac',
+        channels: 6,
+        suffix,
+        tagged: false,
+      }));
+      const surroundClient = {
+        ...device,
+        VenaryoAacSurround: true,
+        TranscodingProfiles: [
+          { ...device.TranscodingProfiles[0], MaxAudioChannels: '6' },
+        ],
+      };
       for (const { codec, encoder, channels, suffix, tagged: hasColorTags } of [
         ...tagged,
         ...untagged,
+        ...surround,
       ]) {
         const name = `${codec}-${channels}-${suffix}-${hasColorTags ? 'tagged' : 'untagged'}`;
         const path = join(root, `${name}.${suffix}`);
@@ -994,7 +1086,9 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           '-f',
           'lavfi',
           '-i',
-          'sine=frequency=440:sample_rate=48000',
+          channels === 6
+            ? 'aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|0.05*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1'
+            : 'sine=frequency=440:sample_rate=48000',
           '-t',
           '4',
           '-c:v',
@@ -1032,6 +1126,11 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           (track) => track.type === 'audio'
         );
         expect(audio).toMatchObject({ codec, channels });
+        if (channels === 6)
+          expect(audio).toMatchObject({
+            channelLayout: '5.1',
+            sampleRate: 48000,
+          });
         const video = observation.tracks.find(
           (track) => track.type === 'video'
         );
@@ -1050,7 +1149,10 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
         if (codec !== 'aac') expect(request, name).toBeDefined();
         const plan =
           codec === 'aac'
-            ? venaryoInitialPlan(observation, device)
+            ? venaryoInitialPlan(
+                observation,
+                channels === 6 ? surroundClient : device
+              )
             : request
               ? venaryoAudioOnlyPlan(
                   request,
@@ -1120,6 +1222,25 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
               'color_primaries',
             ])
               expect([undefined, 'unknown']).toContain(streams[0][field]);
+          if (channels === 6) {
+            const pcm = (input: string) =>
+              native(ffmpeg, [
+                '-nostdin',
+                '-v',
+                'error',
+                '-xerror',
+                '-i',
+                input,
+                '-map',
+                '0:a:0',
+                '-c:a',
+                'pcm_s16le',
+                '-f',
+                'hash',
+                '-',
+              ]);
+            expect(pcm(playlist), name).toBe(pcm(path));
+          }
           const originalFrames = hashes(path);
           expect(originalFrames.length).toBe(48);
           expect(hashes(playlist), name).toEqual(originalFrames);

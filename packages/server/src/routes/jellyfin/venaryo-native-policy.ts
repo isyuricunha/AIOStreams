@@ -254,7 +254,7 @@ function tsPlaybackCapabilities(deviceProfile: unknown, channels?: number) {
     return (
       row.container === 'mpegts' &&
       (channels === undefined ||
-        limit === undefined ||
+        (limit === undefined && channels <= 2) ||
         (typeof limit === 'number' && channels <= limit))
     );
   });
@@ -285,6 +285,30 @@ function copiedAac(audio: ExactSourceTrack): boolean {
     audio.codec === 'aac' &&
     audio.profile === 'LC' &&
     (audio.channels === 1 || audio.channels === 2)
+  );
+}
+
+/** Copy only positively identified 48 kHz 5.1 AAC with a measured client claim.
+ * MP4 edit-list priming is not representable in this TS copy lane. */
+function copiedAacForRemux(
+  audio: ExactSourceTrack,
+  observation: ExactSourceObservation,
+  deviceProfile: unknown
+): boolean {
+  if (copiedAac(audio)) return true;
+  return (
+    audio.codec === 'aac' &&
+    audio.profile === 'LC' &&
+    audio.channels === 6 &&
+    audio.channelLayout === '5.1' &&
+    audio.sampleRate === 48000 &&
+    ((observation.container === 'mkv' && observation.format === 'matroska') ||
+      (observation.container === 'mpegts' &&
+        observation.format === 'mpegts')) &&
+    !!deviceProfile &&
+    typeof deviceProfile === 'object' &&
+    Object.hasOwn(deviceProfile, 'VenaryoAacSurround') &&
+    (deviceProfile as Record<string, unknown>).VenaryoAacSurround === true
   );
 }
 
@@ -355,7 +379,11 @@ export function venaryoInitialPlan(
   const tracks = selectTracks(observation, audioStreamIndex);
   if (!tracks) return undefined;
   const { video, audio } = tracks;
-  if (!copiedH264(video) || (audio && !copiedAac(audio))) return undefined;
+  if (
+    !copiedH264(video) ||
+    (audio && !copiedAacForRemux(audio, observation, deviceProfile))
+  )
+    return undefined;
   const client = tsPlaybackCapabilities(deviceProfile, audio?.channels);
   if (!client) return undefined;
   const plan = planPlayback(

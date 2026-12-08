@@ -59,6 +59,8 @@ export interface ExactSourceTrack {
   readonly colorTransfer?: string;
   readonly bitRate?: number;
   readonly channels?: number;
+  readonly channelLayout?: string;
+  readonly sampleRate?: number;
   readonly default?: boolean;
   readonly forced?: boolean;
   readonly attachedPic?: boolean;
@@ -320,7 +322,7 @@ function classify(
 
 const streamEntries = [
   'index,codec_type,codec_name,codec_tag_string,profile,level,width,height,pix_fmt,bits_per_raw_sample',
-  'color_primaries,color_space,color_transfer,color_range,bit_rate,channels',
+  'color_primaries,color_space,color_transfer,color_range,bit_rate,channels,channel_layout,sample_rate',
   'sample_aspect_ratio,display_aspect_ratio,r_frame_rate,avg_frame_rate,field_order',
 ].join(',');
 // Select fixed names, not arbitrary metadata or unspecified side-data contents.
@@ -638,6 +640,10 @@ function track(raw: unknown): ExactSourceTrack {
     colorTransfer: observed(item.color_transfer),
     bitRate: count(item.bit_rate),
     channels: count(item.channels),
+    ...(type === 'audio' && {
+      channelLayout: observed(item.channel_layout),
+      sampleRate: count(item.sample_rate),
+    }),
     default: flag(disposition.default),
     forced: flag(disposition.forced),
     attachedPic: flag(disposition.attached_pic),

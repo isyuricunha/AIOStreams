@@ -125,7 +125,7 @@ up to 1080p and level 4.1). The established BT.709 lane remains available.
 Fully untagged progressive video is also eligible when the probe reports no HDR
 or display transform markers. Missing color metadata is not assigned a color
 standard, and partially tagged video does not qualify for this additional lane.
-Remux can copy compatible AAC-LC mono or stereo audio when audio is selected. Original direct playback and legacy routes
+Remux can copy compatible AAC-LC mono or stereo audio when audio is selected. It can also copy measured 48 kHz AAC-LC 5.1 in MKV or MPEG-TS if the browser positively reports six-channel decoding support and advertises the channel limit. MP4 surround and other layouts remain outside that lane. Original direct playback and legacy routes
 are unchanged.
 
 #### Native software conversion

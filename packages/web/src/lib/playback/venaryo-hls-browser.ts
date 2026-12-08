@@ -1,6 +1,7 @@
 import type { JellyfinClient } from '@/lib/jellyfin/client';
 import type { EngineFactory, EngineFile } from './engine';
 import { deviceProfile } from './device-profile';
+import { supportsManagedAacSurround } from './venaryo-audio-capabilities';
 import { openAutomaticVenaryoHls, openVenaryoHls } from './venaryo-hls';
 import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
@@ -46,6 +47,22 @@ export async function canLoadGrowingVod(): Promise<boolean> {
 }
 /* eslint-enable lingui/no-unlocalized-strings */
 
+async function managedProfile(signal: AbortSignal) {
+  const profile = deviceProfile();
+  const surround = await supportsManagedAacSurround(
+    navigator.mediaCapabilities,
+    signal
+  );
+  return {
+    ...profile,
+    ...(surround && { VenaryoAacSurround: true }),
+    TranscodingProfiles: profile.TranscodingProfiles?.map((row) => ({
+      ...row,
+      MaxAudioChannels: surround ? '6' : '2',
+    })),
+  };
+}
+
 /** Try only on a mounted built-in browser engine's original-source rejection. */
 export function venaryoBrowserPlayback(
   browser: EngineFactory,
@@ -83,6 +100,8 @@ export function venaryoBrowserPlayback(
         (canRelay ? canOfferGrowingVod() : await canLoadGrowingVod());
       if ((!canRelay && !canConvert) || signal.aborted) return undefined;
       const directRelay = canRelay ? (canConvert ? 'prefer' : true) : undefined;
+      const profile = canConvert ? await managedProfile(signal) : {};
+      if (signal.aborted) return undefined;
       return openVenaryoHls({
         client,
         pageUrl: window.location.href,
@@ -91,7 +110,7 @@ export function venaryoBrowserPlayback(
         source: file.source,
         ...(directRelay && { directRelay }),
         deviceProfile: {
-          ...(canConvert && deviceProfile()),
+          ...profile,
           DirectPlayProfiles: canRelay
             ? [
                 {
@@ -118,6 +137,8 @@ export async function prepareVenaryoBrowserAutomatically(
 ) {
   if (signal.aborted || playsWithWebGpu() || !canOfferGrowingVod())
     return undefined;
+  const profile = await managedProfile(signal);
+  if (signal.aborted) return undefined;
   return openAutomaticVenaryoHls({
     client,
     pageUrl: window.location.href,
@@ -126,7 +147,7 @@ export async function prepareVenaryoBrowserAutomatically(
     // The Play action was armed only after background authenticated discovery.
     automaticCapability: true,
     // Report real direct support; automatic preparation doesn't assert a direct failure.
-    deviceProfile: deviceProfile(),
+    deviceProfile: profile,
     signal,
   });
 }
