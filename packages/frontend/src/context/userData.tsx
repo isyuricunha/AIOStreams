@@ -9,7 +9,11 @@ import {
   DEFAULT_FAILOVER_CONTENT_TYPES,
   DEFAULT_FAILOVER_PARALLEL,
 } from '../../../core/src/utils/constants';
-import { migrateProfiles } from '../../../core/src/utils/profiles';
+import {
+  migrateProfiles,
+  preserveProfilePins,
+  profilesOf,
+} from '../../../core/src/utils/profiles';
 import { renameLegacyServiceIds } from '../../../core/src/utils/service-ids';
 import { useStatus } from './status';
 import { computeUserDataDiff } from '../utils/diff/userData';
@@ -641,7 +645,14 @@ function hasWork(data: UserData): boolean {
   );
 }
 
+interface BackupRestore {
+  uuid: string;
+}
+
 interface UserDataContextType {
+  stageBackupRestore: (data: UserData) => void;
+  backupRestore: BackupRestore | null;
+  clearBackupRestore: (expected?: BackupRestore) => void;
   userData: UserData;
   setUserData: (data: ((prev: UserData) => UserData | null) | null) => void;
   uuid: string | null;
@@ -694,6 +705,8 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const [uuid, setUuid] = React.useState<string | null>(null);
+  const [backupFor, setBackupFor] = React.useState<BackupRestore | null>(null);
+  const backupRestore = backupFor?.uuid === uuid ? backupFor : null;
   const [password, setPassword] = React.useState<string | null>(null);
   const [encryptedPassword, setEncryptedPassword] = React.useState<
     string | null
@@ -710,6 +723,29 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
     baselineRef.current = data;
     setBaselineVersion((v) => v + 1);
   }, []);
+
+  const clearBackupRestore = React.useCallback((expected?: BackupRestore) => {
+    setBackupFor((previous) =>
+      !expected || previous === expected ? null : previous
+    );
+  }, []);
+
+  const stageBackupRestore = React.useCallback(
+    (data: UserData) => {
+      setBackupFor(uuid ? { uuid } : null);
+      setUserData((previous) => {
+        const restored = { ...previous, ...data };
+        if (uuid) {
+          restored.profiles = preserveProfilePins(
+            restored.profiles,
+            profilesOf(baselineRef.current)
+          );
+        }
+        return restored;
+      });
+    },
+    [uuid]
+  );
 
   const statusApplied = React.useRef(false);
 
@@ -736,6 +772,7 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (draftIdentity.current === uuid) return;
     draftIdentity.current = uuid;
+    setBackupFor(null);
     const draft = readDraftFor(uuid);
     let differs = false;
     try {
@@ -765,25 +802,36 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
         clearDrafts(uuid);
         return;
       }
-      writeSessionDraft(userData, uuid, userData.addonName);
-      writeLocalDraft(userData, uuid, userData.addonName);
+      writeSessionDraft(
+        userData,
+        uuid,
+        userData.addonName,
+        backupRestore ? true : undefined
+      );
+      writeLocalDraft(
+        userData,
+        uuid,
+        userData.addonName,
+        backupRestore ? true : undefined
+      );
     }, 400);
     return () => clearTimeout(handle);
-  }, [userData, uuid, baselineReady, baselineVersion]);
+  }, [userData, uuid, baselineReady, baselineVersion, backupRestore]);
 
   const restoreDraft = React.useCallback(() => {
-    setPendingDraft((draft) => {
-      if (draft) {
-        try {
-          const restored = resolveDraft(draft, status);
-          setUserData(() => restored);
-        } catch {
-          /* unusable draft; drop it rather than breaking the page */
-        }
-      }
-      return null;
-    });
-  }, [status]);
+    const draft = pendingDraft;
+    if (!draft || draft.uuid !== uuid) return;
+    try {
+      const restored = resolveDraft(draft, status);
+      setBackupFor(
+        draft.uuid && draft.restoreBackup === true ? { uuid: draft.uuid } : null
+      );
+      setUserData(() => restored);
+    } catch {
+      /* unusable draft */
+    }
+    setPendingDraft(null);
+  }, [pendingDraft, status, uuid]);
 
   const discardDraft = React.useCallback(() => {
     setPendingDraft((draft) => {
@@ -811,6 +859,7 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
         return anonBaselineRef.current;
       };
       if (data === null) {
+        setBackupFor(null);
         setUserData(reset);
       } else {
         setUserData((prev) => {
@@ -833,6 +882,9 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
       encryptedPassword,
       setEncryptedPassword,
       setBaseline,
+      stageBackupRestore,
+      backupRestore,
+      clearBackupRestore,
       unsaved,
       changedFields,
       pendingDraft: applicableDraft,
@@ -847,6 +899,9 @@ export function UserDataProvider({ children }: { children: React.ReactNode }) {
       password,
       encryptedPassword,
       setBaseline,
+      stageBackupRestore,
+      backupRestore,
+      clearBackupRestore,
       unsaved,
       changedFields,
       applicableDraft,

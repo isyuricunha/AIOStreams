@@ -336,6 +336,7 @@ function Session({
       screen = (
         <Unreachable
           address={serverAddress(base)}
+          busy={phase.busy}
           onRetry={retry}
           onChangeServer={changeServer}
         />

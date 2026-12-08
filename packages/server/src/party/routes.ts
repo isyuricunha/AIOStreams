@@ -6,7 +6,11 @@ import {
 } from '@aiostreams/core';
 import { jellyfinApiRateLimiter } from '../middlewares/ratelimit.js';
 import { jellyfinCors } from '../routes/jellyfin/index.js';
-import { userForToken } from '../routes/jellyfin/context.js';
+import {
+  JellyfinConfigBusyError,
+  userForToken,
+  type TokenUser,
+} from '../routes/jellyfin/context.js';
 import { listedParties } from './relay.js';
 import { relayMode } from './mode.js';
 
@@ -24,7 +28,19 @@ router.get('/v1/parties', async (req, res) => {
     header: (name) => req.get(name),
     query: req.query as Record<string, unknown>,
   });
-  const user = token ? await userForToken(token).catch(() => null) : null;
+  let user: TokenUser | null = null;
+  try {
+    user = token ? await userForToken(token) : null;
+  } catch (error) {
+    if (error instanceof JellyfinConfigBusyError) {
+      res
+        .set('Retry-After', '1')
+        .set('Cache-Control', 'no-store')
+        .status(503)
+        .json({ error: error.message });
+      return;
+    }
+  }
   if (!user) {
     res.status(401).json({ error: 'Sign in to this server first' });
     return;

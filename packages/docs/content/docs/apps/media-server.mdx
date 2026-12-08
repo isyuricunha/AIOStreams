@@ -63,6 +63,10 @@ The owner sees everyone's activity and history, so a PIN on it keeps the other p
 - Signing in as the owner always needs the PIN, even with your configuration password.
 - Switching to the owner from another profile in the AIOStreams app asks for the PIN every time, so handing over a device after switching away doesn't hand over your account.
 
+In the Venaryo web player, open **Settings → Account → Change PIN** while signed in to your own locked profile. Enter your current PIN and confirm the new one, then sign back in. This ends existing sessions for that profile across servers that share a database. Other profiles can keep watching. If the configuration editor was open before the change, reload it before saving. When PIN-only sign-in is enabled, non-owner profiles must choose at least six digits.
+
+Restoring a saved configuration keeps the current PIN for each profile already on that configuration. To change an existing PIN, save the backup first, then change the PIN separately.
+
 ### Letting people sign in with only their PIN
 
 Sometimes the people you set up profiles for shouldn't know your configuration password, because it also opens the configure page. If the instance owner allows it, each of them can sign in with their own PIN instead. **Connect**, under **AIOStreams app → Setup**, says whether your instance does.

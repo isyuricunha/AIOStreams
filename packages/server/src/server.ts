@@ -50,6 +50,7 @@ import {
   startAnalytics,
   stopAnalytics,
   ConfigSessionRepository,
+  pruneQuickConnect,
   AppReportRepository,
   TaskManager,
   instanceId,
@@ -128,6 +129,24 @@ function registerConfigSessionTask() {
     run: async () => {
       const n = await ConfigSessionRepository.prune();
       return { ok: true, message: `pruned ${n} sessions` };
+    },
+  });
+}
+
+function registerQuickConnectTask() {
+  TaskManager.register({
+    id: 'prune-jellyfin-quick-connect',
+    label: 'Prune expired Quick Connect codes',
+    description: 'Removes a batch of expired playback sign-in codes.',
+    category: 'users',
+    kind: 'scheduled',
+    intervalMs: 15 * 60 * 1000,
+    enabled: true,
+    destructive: false,
+    multiReplica: 'single',
+    run: async () => {
+      const n = await pruneQuickConnect();
+      return { ok: true, message: `pruned ${n} codes` };
     },
   });
 }
@@ -503,6 +522,7 @@ async function start() {
     await initialiseProwlarr();
     registerPruneTask();
     registerConfigSessionTask();
+    registerQuickConnectTask();
     registerAppReportTask();
     registerCacheTasks();
     registerUsenetTasks();

@@ -263,7 +263,7 @@ router.put('/', async (req, res, next) => {
   }
   const uuid = req.uuid || creds.uuid;
   const password = creds.password;
-  const { config } = req.body;
+  const { config, restoreBackup } = req.body ?? {};
   if (!config) {
     next(
       new APIError(
@@ -275,10 +275,26 @@ router.put('/', async (req, res, next) => {
     return;
   }
 
+  if (restoreBackup !== undefined && restoreBackup !== true) {
+    next(
+      new APIError(
+        constants.ErrorCode.BAD_REQUEST,
+        undefined,
+        'Invalid backup restore option'
+      )
+    );
+    return;
+  }
+
   try {
     config.uuid = uuid;
     injectAccessKey(req, config);
-    const updatedUser = await UserRepository.updateUser(uuid, password, config);
+    const preservedProfilePins = await UserRepository.updateUser(
+      uuid,
+      password,
+      config,
+      restoreBackup === true ? 'restore' : 'save'
+    );
     syncTrackersAfterSave(req, uuid, password);
     res.status(200).json(
       createResponse({
@@ -286,7 +302,7 @@ router.put('/', async (req, res, next) => {
         detail: 'User updated successfully',
         data: {
           uuid,
-          userData: updatedUser,
+          ...(preservedProfilePins && { preservedProfilePins }),
         },
       })
     );

@@ -1814,6 +1814,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
   const {
     userData,
     setUserData,
+    stageBackupRestore,
     uuid,
     setUuid,
     password,
@@ -2029,11 +2030,12 @@ export function useSaveInstall({ offerStremio = true } = {}) {
         }
         delete parsed.uuid;
         delete parsed.trusted;
-        setUserData((prev) => ({
-          ...prev,
-          ...applyMigrations(parsed),
-        }));
-        toast.success('Configuration imported successfully');
+        stageBackupRestore(applyMigrations(parsed));
+        toast.success('Backup loaded for review', {
+          description: uuid
+            ? 'Review and save your settings. Existing profile PINs will not change.'
+            : 'Review your settings, then create the configuration.',
+        });
       } catch (err) {
         toast.error('Failed to import configuration: Invalid JSON file');
       }
@@ -3494,7 +3496,7 @@ export function useSaveInstall({ offerStremio = true } = {}) {
               }}
               icon={<DownloadIcon className="h-8 w-8" />}
               title="Import Config"
-              description="Restore from a backup JSON file"
+              description="Restore a backup without changing current profile PINs"
             />
             <ModalOptionButton
               onClick={() => {

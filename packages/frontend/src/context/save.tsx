@@ -17,7 +17,12 @@ import {
   WATCH_STATE_TRACKERS_QUERY_ROOT,
 } from '@/lib/queries';
 import { manifestFingerprint } from '../../../core/src/utils/manifest-fingerprint';
+import {
+  preserveProfilePins,
+  profilesOf,
+} from '../../../core/src/utils/profiles';
 import { computeUserDataDiff } from '../utils/diff/userData';
+import { reconcileRestoredProfilePins } from '@/lib/profile-backup';
 import { toast } from 'sonner';
 import { Modal } from '@aiostreams/ui/modal';
 import { Button } from '@aiostreams/ui/button';
@@ -100,9 +105,13 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
     password,
     encryptedPassword,
     setBaseline,
+    backupRestore,
+    clearBackupRestore,
   } = useUserData();
   const { status } = useStatus();
   const { setPage } = useMenu();
+  const activeRestore = React.useRef({ uuid, backupRestore });
+  activeRestore.current = { uuid, backupRestore };
 
   const baseUrl =
     status?.settings?.baseUrl ||
@@ -189,6 +198,7 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
         ip: (prev as any).ip,
         showChanges: prev.showChanges,
       }));
+      clearBackupRestore();
       toast.success('Changes reverted');
       setDiffModalOpen(false);
     }
@@ -274,7 +284,16 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
           const remoteData = await loadRawUserConfig(uuid, password);
           const remoteConf = remoteData.userData;
 
-          const { diffs } = computeUserDataDiff(remoteConf, userData);
+          const preview = backupRestore
+            ? {
+                ...userData,
+                profiles: preserveProfilePins(
+                  userData.profiles,
+                  profilesOf(remoteConf)
+                ),
+              }
+            : userData;
+          const { diffs } = computeUserDataDiff(remoteConf, preview);
 
           if (diffs.length === 0) {
             toast.info('No changes detected');
@@ -295,13 +314,48 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
 
       setLoading(true);
       try {
-        await updateUserConfig(uuid, userData, password);
-        setBaseline(userData);
+        const submittedPins = backupRestore
+          ? userData.profiles?.map(({ id, lock }) => ({ id, lock }))
+          : undefined;
+        const result = await updateUserConfig(
+          uuid,
+          userData,
+          password,
+          !!backupRestore
+        );
+        if (activeRestore.current.uuid !== uuid) return;
+        const savedPins = result.preservedProfilePins;
+        const saved = savedPins
+          ? {
+              ...userData,
+              profiles: preserveProfilePins(userData.profiles, savedPins),
+            }
+          : userData;
+        setBaseline(saved);
+        if (
+          backupRestore &&
+          activeRestore.current.backupRestore === backupRestore
+        ) {
+          if (savedPins)
+            setUserData((current) => ({
+              ...current,
+              profiles: reconcileRestoredProfilePins(
+                current.profiles,
+                submittedPins,
+                savedPins
+              ),
+            }));
+          clearBackupRestore(backupRestore);
+        }
         void queryClient.invalidateQueries({
           queryKey: WATCH_STATE_TRACKERS_QUERY_ROOT,
         });
         if (!suppressSuccessToast) {
-          toast.success('Configuration updated successfully');
+          toast.success(
+            backupRestore
+              ? 'Backup restored. Existing profile PINs were kept.'
+              : 'Configuration updated successfully'
+          );
         }
 
         // Capture pre-save manifest for the diff view, then check if it changed
@@ -324,6 +378,8 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
       setPage,
       setUserData,
       setBaseline,
+      backupRestore,
+      clearBackupRestore,
       queryClient,
     ]
   );
@@ -386,7 +442,26 @@ export function SaveProvider({ children }: { children: React.ReactNode }) {
         contentClass="max-w-4xl"
       >
         <div className="space-y-4">
-          <UserDataDiffViewer oldConfig={remoteConfig} newConfig={userData} />
+          {backupRestore && (
+            <p className="text-sm text-[--muted]">
+              Current profile PINs stay unchanged. Save the backup before
+              editing a PIN.
+            </p>
+          )}
+          <UserDataDiffViewer
+            oldConfig={remoteConfig}
+            newConfig={
+              backupRestore && remoteConfig
+                ? {
+                    ...userData,
+                    profiles: preserveProfilePins(
+                      userData.profiles,
+                      profilesOf(remoteConfig)
+                    ),
+                  }
+                : userData
+            }
+          />
           <div className="flex justify-between pt-4">
             <Button intent="alert" onClick={handleRevertAll} disabled={loading}>
               Reset Changes

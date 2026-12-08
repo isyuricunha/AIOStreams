@@ -1,3 +1,6 @@
+import { t } from '@lingui/core/macro';
+import { JellyfinError } from './client';
+
 /** Set by AIOStreams' configure page while a configuration is signed in there. */
 export function hasConfigSessionCookie(): boolean {
   return document.cookie
@@ -15,11 +18,18 @@ export async function configSessionToken<T>(body?: {
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const json = (await response.json()) as {
+  type TokenResponse = {
     success: boolean;
     data?: T;
     error?: { message?: string };
   };
-  if (!json.success) throw new Error(json.error?.message ?? 'Sign in failed');
+  const json = (await response
+    .json()
+    .catch(() => null)) as TokenResponse | null;
+  if (!response.ok || !json?.success)
+    throw new JellyfinError(
+      response.status,
+      json?.error?.message ?? t`Sign in failed`
+    );
   return json.data as T;
 }

@@ -46,6 +46,8 @@ docker compose pull
 docker compose up -d --no-build --wait
 ```
 
+Before running a database migration, stop the old replicas and bring them all back on the same release. Profile PIN changes rely on every replica checking the committed configuration revision. Restoring a pre-upgrade backup also restores the older PINs and other settings in it.
+
 Verify a saved profile, catalog, watch history, and playback through the client you use. To roll back, return to the recorded image or checkout and compatible configuration; if the storage schema changed, restore the matching backup. Never point two writable instances at the same database to compare them.
 
 #### Torrentio / strem.fun blocks
@@ -70,3 +72,9 @@ Use Node.js 24 and the version of pnpm declared in the root `package.json`. Foll
 | `ffmpeg` | Remuxes eligible sources or performs explicitly enabled software conversions. Install it in the same runtime, not just on the Docker host. |
 
 See the [runtime packaging notes](https://github.com/isyuricunha/Venaryo/blob/Venaryo/packages/docs/architecture/venaryo-runtime-packaging.md) and [environment reference](/configuration/environment-variables). A bundled binary or a reachable source does not grant permission to use the worker.
+
+### Quick Connect during an upgrade
+
+When upgrading from a version that cached Quick Connect approvals, request a new code on any device that has not finished signing in. Open codes from the previous version do not carry over. This change does not sign out devices that already completed sign-in.
+
+Quick Connect approvals now use the application's shared database. Keep replicas on the same database and version to approve and redeem a code on different replicas. Requests and approvals expire after ten minutes in their respective states; cleanup runs in bounded batches.

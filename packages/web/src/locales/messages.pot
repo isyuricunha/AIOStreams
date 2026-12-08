@@ -557,6 +557,10 @@ msgstr ""
 msgid "Advanced"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "After saving, sign in again with your new PIN."
+msgstr ""
+
 #: src/lib/streams/index.ts
 msgid "Ahead"
 msgstr ""
@@ -997,6 +1001,10 @@ msgstr ""
 msgid "Change folder"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Change PIN"
+msgstr ""
+
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Change reactions"
 msgstr ""
@@ -1013,6 +1021,10 @@ msgstr ""
 
 #: src/features/party/in-party.tsx
 msgid "Change speed to catch up"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Change the PIN for the profile you're using."
 msgstr ""
 
 #: src/app/settings/_components/version-settings.tsx
@@ -1061,6 +1073,10 @@ msgstr ""
 
 #: src/app/settings/apps.tsx
 msgid "Check now"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Check your current PIN. If you tried several times, wait a bit and try again."
 msgstr ""
 
 #: src/app/settings/apps.tsx
@@ -1185,6 +1201,10 @@ msgstr ""
 msgid "Confirm"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Confirm new PIN"
+msgstr ""
+
 #: src/app/servers/page.tsx
 msgid "Connect"
 msgstr ""
@@ -1257,6 +1277,10 @@ msgstr ""
 #: src/app/player/page.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Could not add to {name}"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Could not change your PIN. Try again."
 msgstr ""
 
 #: src/lib/hosts/shell/index.ts
@@ -1437,6 +1461,10 @@ msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Ctrl"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Current PIN"
 msgstr ""
 
 #: src/app/settings/subtitles.tsx
@@ -2841,6 +2869,10 @@ msgstr ""
 msgid "New code"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "New PIN"
+msgstr ""
+
 #: src/features/playlists/playlists.tsx
 msgid "New playlist"
 msgstr ""
@@ -3607,6 +3639,10 @@ msgstr ""
 msgid "PIN"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "PIN changed. Sign in with your new PIN."
+msgstr ""
+
 #: src/app/sign-in/page.tsx
 msgid "PIN or password"
 msgstr ""
@@ -3952,6 +3988,10 @@ msgstr ""
 
 #: src/app/history/page.tsx
 msgid "Profile"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Profile PIN"
 msgstr ""
 
 #: src/app/settings/_components/shortcut-settings.tsx
@@ -4357,6 +4397,10 @@ msgstr ""
 msgid "Save home and libraries"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Save PIN"
+msgstr ""
+
 #: src/components/shell/crash-report.tsx
 msgid "Save report"
 msgstr ""
@@ -4724,6 +4768,7 @@ msgid "Sign in"
 msgstr ""
 
 #: src/app/sign-in/page.tsx
+#: src/lib/jellyfin/config-session.ts
 msgid "Sign in failed"
 msgstr ""
 
@@ -5459,6 +5504,14 @@ msgstr ""
 msgid "the server could not convert this version"
 msgstr ""
 
+#: src/app/sign-in/page.tsx
+msgid "The server is busy"
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy. Try again shortly."
+msgstr ""
+
 #. Follows "Playback failed:"
 #: src/lib/playback/use-player.ts
 msgid "the stream ended early"
@@ -5663,8 +5716,16 @@ msgstr ""
 msgid "This server styles the app for everyone. Your own CSS applies on top of it."
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "This session ended. Sign in again to change your PIN."
+msgstr ""
+
 #: src/components/media/random-pick.tsx
 msgid "This show has no episodes to pick from yet."
+msgstr ""
+
+#: src/app/player/page.tsx
+msgid "This source is taking longer to start. You can keep waiting or choose another version."
 msgstr ""
 
 #: src/app/trailer/page.tsx
@@ -5960,6 +6021,14 @@ msgstr ""
 #: src/app/settings/about.tsx
 #: src/components/shell/usage-stats.tsx
 msgid "Usage statistics"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Use 4 to 12 digits."
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Use 6 to 12 digits."
 msgstr ""
 
 #: src/app/sign-in/page.tsx
@@ -6469,8 +6538,16 @@ msgstr ""
 msgid "Your player plays in another app, which can't follow a party. Choose the app's own player in settings to watch along."
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Your profile changed. Sign in again and retry."
+msgstr ""
+
 #: src/app/item/_components/rating.tsx
 msgid "Your rating"
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "Your sign-in is still saved. Try again shortly."
 msgstr ""
 
 #: src/app/settings/cache.tsx
@@ -6479,8 +6556,4 @@ msgstr ""
 
 #: src/lib/playback/links.ts
 msgid "YouTube video"
-msgstr ""
-
-#: src/app/player/page.tsx
-msgid "This source is taking longer to start. You can keep waiting or choose another version."
 msgstr ""

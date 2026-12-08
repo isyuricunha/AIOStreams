@@ -24,6 +24,7 @@ export interface Draft {
   /** The configuration this draft belongs to; null for a signed-out draft. */
   uuid: string | null;
   addonName?: string;
+  restoreBackup?: true;
   data: UserData;
 }
 
@@ -79,13 +80,15 @@ function parse(raw: string | null): Draft | null {
 function build(
   data: UserData,
   uuid: DraftIdentity,
-  addonName?: string
+  addonName?: string,
+  restoreBackup?: true
 ): string {
   const draft: Draft = {
     v: DRAFT_VERSION,
     savedAt: Date.now(),
     uuid,
     addonName,
+    ...(uuid && restoreBackup === true ? { restoreBackup } : {}),
     data,
   };
   return JSON.stringify(draft);
@@ -116,9 +119,14 @@ export function readSessionDraft(): Draft | null {
 export function writeSessionDraft(
   data: UserData,
   uuid: DraftIdentity,
-  addonName?: string
+  addonName?: string,
+  restoreBackup?: true
 ): void {
-  safeSet(sessionStorage, SESSION_KEY, build(data, uuid, addonName));
+  safeSet(
+    sessionStorage,
+    SESSION_KEY,
+    build(data, uuid, addonName, restoreBackup)
+  );
 }
 
 export function clearSessionDraft(): void {
@@ -146,10 +154,15 @@ export function readLocalDraft(uuid: DraftIdentity): Draft | null {
 export function writeLocalDraft(
   data: UserData,
   uuid: DraftIdentity,
-  addonName?: string
+  addonName?: string,
+  restoreBackup?: true
 ): void {
   if (isDraftOptOut()) return;
-  safeSet(localStorage, localKey(uuid), build(data, uuid, addonName));
+  safeSet(
+    localStorage,
+    localKey(uuid),
+    build(data, uuid, addonName, restoreBackup)
+  );
 }
 
 export function clearLocalDraft(uuid: DraftIdentity): void {
