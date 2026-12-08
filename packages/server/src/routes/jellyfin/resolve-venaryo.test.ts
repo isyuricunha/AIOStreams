@@ -66,12 +66,17 @@ vi.mock('@aiostreams/core', () => ({
   labelFrom: () => 'Fixture',
   generateBingeGroup: () => undefined,
   newPlaySessionId: () => 'fixture-session',
+  withLivePlaybackMode: (source: object, live: boolean) => ({
+    ...source,
+    live,
+  }),
   resolveByItem: fixture.readLegacy,
   writeMoreSources: fixture.writeMore,
   writePlaybackMemo: fixture.writeLegacy,
 }));
 
 import {
+  readPlaybackMemo,
   resolvePlayback,
   resolveVenaryoLeadingSource,
   resolveVenaryoSource,
@@ -298,6 +303,67 @@ describe('private Venaryo selected-source resolution', () => {
           new AbortController().signal
         )
       ).resolves.toMatchObject({ category: 'live', live });
+    }
+  );
+
+  it.each([
+    [
+      'ordinary episode',
+      {
+        k: 'episode',
+        i: 'fixture-id',
+        t: 'series',
+        v: 'episode-id',
+        s: 1,
+        e: 1,
+      },
+      false,
+    ],
+    ['channel type', { ...movie, t: 'tv' }, true],
+    ['movie without a channel hint', movie, false],
+    ['movie with a channel hint', movie, true],
+  ] as const)(
+    'normalizes an old memo for %s without invalidating any pointer',
+    async (label, descriptor, live) => {
+      const legacyVersion = {
+        msid: fixture.chosen,
+        url: 'https://fixture.example/show.m3u8?token=example',
+        live: true,
+      };
+      const oldMemo = {
+        itemId: fixture.itemId,
+        psid: 'legacy-session',
+        descriptor,
+        sources: [legacyVersion],
+      };
+      const ctx = context();
+      const engine = await ctx.engine();
+      const getMeta = vi.spyOn(engine, 'getMeta');
+      const getStreams = vi.spyOn(engine, 'getStreams');
+      if (label === 'movie with a channel hint')
+        getMeta.mockResolvedValue({
+          data: { behaviorHints: { isLive: true } },
+        } as never);
+      ctx.engine = async () => engine;
+      fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
+
+      await expect(
+        readPlaybackMemo(ctx, fixture.itemId, 'existing-session-scope')
+      ).resolves.toMatchObject({
+        liveContent: live,
+        itemId: fixture.itemId,
+        psid: oldMemo.psid,
+        sources: [{ ...legacyVersion, live }],
+      });
+      expect(legacyVersion.live).toBe(true);
+      expect(fixture.readLegacy).toHaveBeenCalledExactlyOnceWith(
+        ctx.uuid,
+        'existing-session-scope',
+        fixture.itemId
+      );
+      expect(fixture.writeLegacy).not.toHaveBeenCalled();
+      expect(getStreams).not.toHaveBeenCalled();
+      expect(getMeta).toHaveBeenCalledTimes(descriptor.t === 'movie' ? 1 : 0);
     }
   );
 

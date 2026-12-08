@@ -54,7 +54,6 @@ import {
   showEpisodesOf,
   withPlayedCounts,
   isMemoFresh,
-  resolveByItem,
   resolveByMediaSource,
   stripInternal,
   subtitleFormatFor,
@@ -94,6 +93,7 @@ import {
   type JellyfinRequestContext,
 } from './context.js';
 import {
+  readPlaybackMemo,
   getMeta,
   maxVersionsFor,
   resolveMarkerId,
@@ -1080,7 +1080,7 @@ export async function detailItem(
   if (opts.overrideId) item.Id = opts.overrideId;
   item.EnableMediaSourceDisplay = true;
 
-  const existing = await resolveByItem(ctx.uuid, ctx.scope(), encodeItemId(d));
+  const existing = await readPlaybackMemo(ctx, encodeItemId(d));
   /* A memo that only carries notices is not a result, so it is resolved again. */
   const reusable =
     existing &&

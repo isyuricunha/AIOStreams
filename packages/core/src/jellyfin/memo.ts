@@ -5,6 +5,7 @@ import { getSimpleTextHash } from '../utils/crypto.js';
 import { userScopeKey } from '../utils/user-scope.js';
 import type { UserData } from '../db/schemas.js';
 import type { MediaSourceRecord, MemoPointer, PlaybackMemo } from './types.js';
+import { withLivePlaybackMode } from './media.js';
 import { firstWriteOf } from './write-once.js';
 
 /*
@@ -121,9 +122,11 @@ export async function allSourcesOf(
   // Notices last.
   const at = (s: MediaSourceRecord) =>
     (s.notice ? 1e9 : 0) + (s.extension.index ?? 1e8);
-  return [...memo.sources, ...rest.filter((s) => !seen.has(s.msid))].sort(
-    (a, b) => at(a) - at(b)
-  );
+  const live = memo.liveContent;
+  const additional = rest
+    .filter((s) => !seen.has(s.msid))
+    .map((s) => (live === undefined ? s : withLivePlaybackMode(s, live)));
+  return [...memo.sources, ...additional].sort((a, b) => at(a) - at(b));
 }
 
 /**

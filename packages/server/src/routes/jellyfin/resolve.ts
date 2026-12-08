@@ -26,6 +26,7 @@ import {
   sourceIdentities,
   sourceRecordFrom,
   generateBingeGroup,
+  withLivePlaybackMode,
   writeMoreSources,
   writePlaybackMemo,
   type ContentDescriptor,
@@ -77,6 +78,38 @@ async function fetchMeta(
     );
     return null;
   }
+}
+
+/** Episodes, catch-up and collection children do not inherit a parent channel. */
+async function isLiveContent(
+  ctx: JellyfinRequestContext,
+  d: ContentDescriptor
+): Promise<boolean> {
+  if (d.k !== 'movie' || d.p) return false;
+  if (isChannel(d.t, null)) return true;
+  return isChannel(d.t, await getMeta(ctx, d.t, d.i).catch(() => null));
+}
+
+/** Apply current playback semantics to older shared memos while keeping every pointer valid. */
+export async function readPlaybackMemo(
+  ctx: JellyfinRequestContext,
+  itemId: string,
+  scope = ctx.scope()
+): Promise<PlaybackMemo | undefined> {
+  const memo = await resolveByItem(ctx.uuid, scope, itemId);
+  if (!memo || memo.liveContent !== undefined) return memo;
+  // Only old records already marked live can require channel metadata. All
+  // declared channels were marked live at listing time under the old policy.
+  const liveContent =
+    memo.sources.some((source) => source.live) &&
+    (await isLiveContent(ctx, memo.descriptor));
+  return {
+    ...memo,
+    liveContent,
+    sources: memo.sources.map((source) =>
+      withLivePlaybackMode(source, liveContent)
+    ),
+  };
 }
 
 export interface PlayTarget {
@@ -204,7 +237,7 @@ export async function resolvePlayback(
   if (!opts.force) {
     // An empty result is cached too, so a title with nothing available is not
     // re-resolved on every open; the TTL is what retries it.
-    const existing = await resolveByItem(ctx.uuid, scope, itemId);
+    const existing = await readPlaybackMemo(ctx, itemId, scope);
     if (existing && isMemoFresh(existing)) return existing;
   }
 
@@ -230,7 +263,7 @@ export async function resolvePlayback(
     return resolveUncached(ctx, d, itemId, scope, !!opts.all);
   }
   // The memo, not the lock, carries the result, so it is never published.
-  return (await resolveByItem(ctx.uuid, scope, itemId)) ?? null;
+  return (await readPlaybackMemo(ctx, itemId, scope)) ?? null;
 }
 
 /** Resolve a selected version in the authenticated snapshot, without publishing legacy pointers. */
@@ -343,12 +376,8 @@ async function resolveUncached(
   if (!target) return null;
 
   const engine = await ctx.engine();
-  // Use the item, not the URL's playlist suffix or the legacy stream category.
-  // Episodes, catch-up, and collection children must not inherit a parent channel.
-  const liveContent =
-    d.k === 'movie' &&
-    !d.p &&
-    isChannel(target.type, await getMeta(ctx, d.t, d.i).catch(() => null));
+  // The legacy transport-based category is not the item's playback mode.
+  const liveContent = await isLiveContent(ctx, d);
   // Keep the legacy formatter classification without changing the cached stream.
   const asLive = (stream: ParsedStream): ParsedStream =>
     liveContent && stream.type !== 'live'
@@ -479,6 +508,7 @@ async function resolveUncached(
     type: target.type,
     videoId: target.videoId,
     psid: newPlaySessionId(),
+    liveContent,
     sources: scope === undefined ? [...sources, ...moreSources] : sources,
     more: scope === undefined ? undefined : rest.length || undefined,
     addonSubtitles,

@@ -143,10 +143,17 @@ function videoRangeTypeOf(tags: string[], dvProfile?: number): string {
   return base ? DOVI_WITH[base] : 'DOVI';
 }
 
-function containerOf(stream: ParsedStream, live: boolean): string {
-  const path = stream.url?.split(/[?#]/, 1)[0];
-  // The playable URL is an HLS manifest, not necessarily MPEG-TS media.
+function playlistTransport(url?: string): 'm3u8' | undefined {
+  // A playlist name in the query, fragment, or host is not the playable path.
+  const path = url ? URL.parse(url)?.pathname : undefined;
   if (/\.m3u8?$/i.test(path ?? '')) return 'm3u8';
+}
+
+function containerOf(stream: ParsedStream, live: boolean): string {
+  // The playable URL is an HLS manifest, not necessarily MPEG-TS media.
+  const transport = playlistTransport(stream.url);
+  if (transport) return transport;
+  const path = stream.url?.split(/[?#]/, 1)[0];
   const ext =
     stream.parsedFile?.container ||
     stream.parsedFile?.extension ||
@@ -401,6 +408,21 @@ export function sourceRecordFrom(
     live,
     extension: extensionFor(stream, formatted, extra),
   };
+}
+
+/**
+ * Correct a cached version without changing its URL, source ID, or tracks.
+ * Old HLS records often claimed MPEG-TS because their category was "live".
+ */
+export function withLivePlaybackMode(
+  source: MediaSourceRecord,
+  live: boolean
+): MediaSourceRecord {
+  if (source.notice) return source;
+  const container = playlistTransport(source.url) ?? source.container;
+  return source.live === live && source.container === container
+    ? source
+    : { ...source, live, container };
 }
 
 export function noticeRecordFrom(

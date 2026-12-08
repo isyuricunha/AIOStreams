@@ -11,7 +11,6 @@ import {
   isMemoFresh,
   offeredSources,
   playableSources,
-  resolveByItem,
   segmentsFor,
   resolveByMediaSource,
   resolveByPlaySession,
@@ -42,6 +41,7 @@ import {
   placeholderSources,
 } from './items.js';
 import {
+  readPlaybackMemo,
   applyProbedMediaInfo,
   enrichSourceSubtitles,
   maxVersionsFor,
@@ -141,7 +141,7 @@ async function locate(
     opts.bySession && session?.scope && session.uuid === ctx.uuid
       ? session.scope
       : ctx.scope();
-  const memo = await resolveByItem(ctx.uuid, scope, playedId).then(
+  const memo = await readPlaybackMemo(ctx, playedId, scope).then(
     (m) => m ?? null
   );
   return {

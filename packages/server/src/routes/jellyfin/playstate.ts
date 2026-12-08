@@ -8,7 +8,6 @@ import {
   watchIdentityFor,
   openWatchSession,
   playedThrough,
-  resolveByItem,
   descriptorOf,
   sessionKeyFor,
   TICKS_PER_MS,
@@ -44,6 +43,7 @@ import {
   reportRating,
 } from './handoff.js';
 import { pickSource } from './playback.js';
+import { readPlaybackMemo } from './resolve.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
 const router: Router = Router({ mergeParams: true });
@@ -116,9 +116,7 @@ async function playingLive(
   mediaSourceId: string | undefined,
   progress?: ReturnType<typeof playbackReportScope>
 ): Promise<boolean> {
-  const memo = await resolveByItem(ctx.uuid, ctx.scope(), itemId).catch(
-    () => null
-  );
+  const memo = await readPlaybackMemo(ctx, itemId).catch(() => null);
   // This read has already renewed the real memo. Only keep the diagnostics
   // binding alive for the signed viewer's exact memo and playable source.
   if (progress && memo?.psid === progress.session) {
@@ -148,7 +146,7 @@ async function durationFor(
   item: JellyfinItem | null,
   mediaSourceId: string | undefined
 ) {
-  const memo = await resolveByItem(ctx.uuid, ctx.scope(), itemId);
+  const memo = await readPlaybackMemo(ctx, itemId);
   if (memo) {
     // The first source carries the item's id rather than its own.
     const source = pickSource(

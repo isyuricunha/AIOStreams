@@ -24,6 +24,7 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock('@aiostreams/core', () => ({
   Cache: { getInstance: () => ({}) },
+  constants: { EXTERNAL_STREAM_TYPE: 'external', INFO_STREAM_TYPE: 'info' },
   createLogger: () => ({ error: vi.fn() }),
   checkInWatchSession: fixture.checkIn,
   resolveByItem: fixture.resolve,
@@ -97,6 +98,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   fixture.resolve.mockResolvedValue({
     psid: fixture.memo,
+    liveContent: true,
     sources: [{ msid: fixture.source, live: true }],
   });
 });

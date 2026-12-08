@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 // Initialise the same dependency graph as the server entry point.
 import '../index.js';
+import { initialiseConfig } from '../config/index.js';
+import { closeDb, initDb } from '../db/db.js';
 import type { ParsedStream } from '../db/schemas.js';
 import { isChannel } from './livetv.js';
-import { buildMediaSource, sourceRecordFrom } from './media.js';
+import {
+  buildMediaSource,
+  sourceRecordFrom,
+  withLivePlaybackMode,
+} from './media.js';
+import { allSourcesOf, writeMoreSources } from './memo.js';
+import type { PlaybackMemo } from './types.js';
 
 const duration = 24 * 60_000;
 const formatted = { name: 'Test version', description: '' };
@@ -72,4 +83,84 @@ test('a playlist without channel metadata is not marked infinite', () => {
   assert.equal(result.Container, 'mp4');
   assert.equal(result.RunTimeTicks, 70_000_000);
   assert.equal(result.IsInfiniteStream, false);
+});
+
+test('a cached HLS VOD keeps its ID, URL and duration when correcting its live state', () => {
+  const current = sourceRecordFrom(
+    'fixture-profile',
+    'fixture-stream',
+    stream,
+    formatted,
+    formatted.name,
+    [],
+    false
+  );
+  const legacy = {
+    ...current,
+    live: true,
+    container: 'ts',
+    durationMs: duration,
+  };
+  const record = withLivePlaybackMode(legacy, false);
+  assert.deepEqual(record, { ...legacy, live: false, container: 'm3u8' });
+  assert.equal(legacy.live, true);
+  const channel = withLivePlaybackMode(legacy, true);
+  assert.deepEqual(channel, { ...legacy, container: 'm3u8' });
+});
+
+test('extra cached versions receive the memo playback mode without changing their stored state', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'venaryo-memo-test-'));
+  t.after(async () => {
+    try {
+      await closeDb();
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+  await initDb(`sqlite://${join(temp, 'fixture.sqlite')}`);
+  await initialiseConfig();
+
+  const format = (identity: string, index: number) =>
+    sourceRecordFrom(
+      'fixture-profile',
+      identity,
+      stream,
+      formatted,
+      formatted.name,
+      [],
+      false,
+      { index }
+    );
+  const main = format('listed', 0);
+  const extra = { ...format('extra', 1), live: true, container: 'ts' };
+  const memo: PlaybackMemo = {
+    uuid: 'fixture-profile',
+    encryptedPassword: 'fixture-only',
+    itemId: 'fixture-item',
+    psid: 'fixture-hls-overflow-session',
+    descriptor: {
+      k: 'episode',
+      t: 'series',
+      i: 'fixture-series',
+      v: 'fixture-video',
+      s: 1,
+      e: 1,
+    },
+    type: 'series',
+    videoId: 'fixture-video',
+    liveContent: false,
+    sources: [main],
+    more: 1,
+    addonSubtitles: [],
+    createdAt: Date.now(),
+  };
+  await writeMoreSources(memo.psid, [extra]);
+  assert.deepEqual(await allSourcesOf(memo), [
+    main,
+    { ...extra, live: false, container: 'm3u8' },
+  ]);
+  assert.deepEqual(await allSourcesOf({ ...memo, liveContent: undefined }), [
+    main,
+    extra,
+  ]);
 });
