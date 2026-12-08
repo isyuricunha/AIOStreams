@@ -371,6 +371,7 @@ describe('private Venaryo selected-source resolution', () => {
         sources: [legacyVersion],
       };
       const ctx = context();
+      ctx.scope = () => 'existing-session-scope';
       const engine = await ctx.engine();
       const getMeta = vi.spyOn(engine, 'getMeta');
       const getStreams = vi.spyOn(engine, 'getStreams');
@@ -584,8 +585,102 @@ describe('private Venaryo selected-source resolution', () => {
     });
   });
 
+  it('does not derive old-session evidence from the current configuration', async () => {
+    const priorScope = 'previous-variant';
+    const previous = {
+      itemId: fixture.itemId,
+      psid: 'old-variant-session',
+      descriptor: movie,
+      sources: [{ msid: fixture.chosen, live: true }],
+    };
+    const current = context();
+    const engine = await current.engine();
+    const getMeta = vi.spyOn(engine, 'getMeta').mockResolvedValue({
+      success: true,
+      errors: [],
+      data: { id: movie.i, type: movie.t },
+    });
+    current.engine = async () => engine;
+    fixture.readLegacy.mockResolvedValueOnce(previous as never);
+
+    await expect(
+      readPlaybackMemo(current, fixture.itemId, priorScope)
+    ).resolves.toBe(previous);
+    expect(getMeta).not.toHaveBeenCalled();
+    expect(fixture.rememberMode).not.toHaveBeenCalled();
+
+    // Evidence already established in the old scope remains safe to reuse.
+    await fixture.rememberMode(previous, priorScope, false);
+    fixture.rememberMode.mockClear();
+    fixture.readLegacy.mockResolvedValueOnce(previous as never);
+    await expect(
+      readPlaybackMemo(current, fixture.itemId, priorScope)
+    ).resolves.toMatchObject({
+      psid: previous.psid,
+      liveContent: false,
+      sources: [{ live: false }],
+    });
+    expect(getMeta).not.toHaveBeenCalled();
+    expect(fixture.rememberMode).not.toHaveBeenCalled();
+  });
+
+  it('keeps subtitle enrichment written during a refresh that lacks metadata', async () => {
+    const ctx = context(true);
+    const engine = await ctx.engine();
+    const fetchStreams = engine.getStreams.bind(engine);
+    const track = {
+      id: 'fixture-track',
+      lang: 'pt',
+      url: 'https://fixture.example/sub.vtt',
+      source: 'addon',
+    };
+    let shared = {
+      liveContent: false,
+      sources: [
+        {
+          msid: fixture.chosen,
+          subtitlesEnriched: false,
+          subtitles: [] as (typeof track)[],
+        },
+      ],
+    };
+    fixture.readLegacy
+      .mockImplementationOnce(async () => shared as never)
+      .mockImplementationOnce(async () => shared as never);
+    vi.spyOn(engine, 'getStreams').mockImplementationOnce(async (...args) => {
+      // Simulate enrichment committed by another request after the first read.
+      expect(fixture.readLegacy).toHaveBeenCalledOnce();
+      shared = {
+        ...shared,
+        sources: [
+          { msid: fixture.chosen, subtitlesEnriched: true, subtitles: [track] },
+        ],
+      };
+      return fetchStreams(...args);
+    });
+    ctx.engine = async () => engine;
+
+    const refreshed = await resolvePlayback(ctx, movie, { force: true });
+    expect(fixture.readLegacy).toHaveBeenCalledTimes(2);
+    expect(refreshed?.sources[0]).toMatchObject({
+      live: false,
+      subtitlesEnriched: true,
+      subtitles: [track],
+    });
+    expect(fixture.writeLegacy).toHaveBeenCalledExactlyOnceWith(
+      refreshed,
+      ctx.scope(),
+      ctx.profile.id
+    );
+  });
+
   it('still publishes through the unchanged ordinary legacy resolver', async () => {
-    await resolvePlayback(context(), movie, { force: true, all: true });
+    const ctx = context();
+    ctx.metas.set(
+      `${movie.t}|${movie.i}`,
+      Promise.resolve({ id: movie.i, type: movie.t })
+    );
+    await resolvePlayback(ctx, movie, { force: true, all: true });
     expect(fixture.readLegacy).toHaveBeenCalledOnce();
     expect(fixture.writeLegacy).toHaveBeenCalledOnce();
     expect(fixture.writeMore).toHaveBeenCalledOnce();

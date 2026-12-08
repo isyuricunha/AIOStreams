@@ -86,10 +86,12 @@ async function fetchMeta(
 /** Episodes, catch-up and collection children do not inherit a parent channel. */
 async function liveContentEvidence(
   ctx: JellyfinRequestContext,
-  d: ContentDescriptor
+  d: ContentDescriptor,
+  useMetadata = true
 ): Promise<boolean | undefined> {
   if (d.k !== 'movie' || d.p) return false;
   if (isChannel(d.t, null)) return true;
+  if (!useMetadata) return undefined;
   const meta = await getMeta(ctx, d.t, d.i).catch(() => null);
   return meta ? isChannel(d.t, meta) : undefined;
 }
@@ -103,8 +105,11 @@ export async function readPlaybackMemo(
   const memo = await resolveByItem(ctx.uuid, scope, itemId);
   if (!memo || memo.liveContent !== undefined) return memo;
   const remembered = await rememberedPlaybackMode(memo, scope);
+  // A session can hold a memo from an older configuration. Its metadata
+  // must not be inferred from the client's current configuration.
   const liveContent =
-    remembered ?? (await liveContentEvidence(ctx, memo.descriptor));
+    remembered ??
+    (await liveContentEvidence(ctx, memo.descriptor, ctx.scope() === scope));
   // It may be a real channel identified by a hint or guide. Without metadata
   // keep the old playback behavior and let the next request try again.
   if (liveContent === undefined) return memo;
@@ -549,13 +554,9 @@ async function resolveUncached(
   // The strict opt-in caller needs only the exact source in local memory. It
   // must not read shared playback state or publish item, session or msid keys.
   if (scope === undefined) return memo;
-  keepEnrichedSubtitles(
-    memo,
-    evidence === undefined
-      ? previous
-      : await resolveByItem(ctx.uuid, scope, itemId)
-  );
   if (moreSources.length) await writeMoreSources(memo.psid, moreSources);
+  // A client may have enriched tracks while this refresh was awaiting streams.
+  keepEnrichedSubtitles(memo, await resolveByItem(ctx.uuid, scope, itemId));
   await writePlaybackMemo(memo, scope, ctx.profile.id || undefined);
   if (!playableSources(sources).length) {
     const reason = (streamsRes?.errors ?? [])
