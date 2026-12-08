@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { promisify } from 'node:util';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,6 +116,49 @@ describe('Venaryo authorization configuration snapshots', () => {
       ),
       null
     );
+  });
+
+  it('shares revisions across replicas of one instance and invalidates them on secret rotation', async () => {
+    await saveConfig({ profiles: [{ id: 'viewer', name: 'Viewer' }] });
+    const snapshot = await UserRepository.getUserWithAuthorizationRevision(
+      uuid,
+      password,
+      'viewer',
+      ''
+    );
+    assert(snapshot);
+    const probe = `
+      import { initialiseConfig } from './src/config/index.ts';
+      import { initDb, closeDb } from './src/db/db.ts';
+      import { UserRepository } from './src/db/repositories/users.ts';
+      try {
+        await initDb(process.env.DATABASE_URI);
+        await initialiseConfig();
+        process.stdout.write('fixture-revision:' + await UserRepository.isAuthorizationRevisionCurrent(process.env.PROBE_UUID, 'viewer', process.env.PROBE_REVISION));
+      } finally { await closeDb(); }
+      process.exit(0);
+    `;
+    for (const [secret, expected] of [
+      [config.bootstrap.secretKey, 'true'],
+      [randomBytes(32).toString('hex'), 'false'],
+    ]) {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '--eval', probe],
+        {
+          cwd: new URL('../../../', import.meta.url),
+          env: {
+            ...process.env,
+            SECRET_KEY: secret,
+            DATABASE_URI: 'sqlite://' + join(directory, 'db.sqlite'),
+            PROBE_UUID: uuid,
+            PROBE_REVISION: snapshot.revision,
+          },
+          timeout: 30_000,
+        }
+      );
+      assert(stdout.includes('fixture-revision:' + expected));
+    }
   });
 
   it('rejects a profile edit made at the same timestamp as the loaded authorization', async () => {

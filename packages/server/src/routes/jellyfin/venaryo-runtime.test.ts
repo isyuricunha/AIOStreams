@@ -29,6 +29,7 @@ const calls = vi.hoisted(() => ({
 }));
 
 vi.mock('@aiostreams/core', () => ({
+  encodeSignedPayload: () => 'synthetic-media-only',
   createHttpSourceReader: calls.createReader,
   isHlsVideoEncodeSource: calls.videoSourceAdmitted,
   HlsWorker: class {
@@ -171,6 +172,51 @@ describe('Venaryo server runtime composition', () => {
     });
     expect(calls.openProgressiveReader).not.toHaveBeenCalled();
     expect(calls.probe).not.toHaveBeenCalled();
+    await runtime.close();
+  });
+
+  it('uses only the explicit private grant for a recognized progressive asset and does not promote public access', async () => {
+    const exact = { ...grant, credentialScope: 'private-sidecar' };
+    const runtime = createVenaryoRuntime(
+      { ...config, origins: [grant, exact] },
+      process.execPath,
+      grant.origin
+    )!;
+    const url = grant.origin + '/af/r/' + '2'.repeat(32) + '.mp4';
+    const input = { ...source, url, credentialScope: exact.credentialScope };
+    const actor = {
+      uuid: 'owner',
+      profileId: 'profile',
+      revision: 'rev',
+      session: 'test',
+    };
+    await expect(runtime.openSource(input)).rejects.toMatchObject({
+      code: 'unsupported-source',
+    });
+    await expect(
+      runtime.openSource(
+        { ...input, credentialScope: 'public-direct' },
+        undefined,
+        actor
+      )
+    ).rejects.toMatchObject({ code: 'unsupported-source' });
+    await expect(
+      runtime.openSource(
+        { ...input, headers: { cookie: 'externally-set' } },
+        undefined,
+        actor
+      )
+    ).rejects.toMatchObject({ code: 'unsupported-source' });
+    expect(calls.openProgressiveReader).not.toHaveBeenCalled();
+    await runtime.openSource(input, undefined, actor);
+    expect(calls.openProgressiveReader.mock.calls[0][0]).toMatchObject({
+      url,
+      headers: { authorization: 'VenaryoWorker synthetic-media-only' },
+    });
+    expect(calls.createReader).toHaveBeenCalledWith(
+      [{ ...exact, headers: ['authorization'] }],
+      { rejectRedirects: true }
+    );
     await runtime.close();
   });
 

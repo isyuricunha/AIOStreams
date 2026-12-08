@@ -21,6 +21,8 @@ export interface HttpSourceOptions {
   timeoutMs?: number;
   maxConcurrent?: number;
   maxRangeBytes?: number;
+  /** Credentialed, exact-representation readers must never follow a redirect. */
+  rejectRedirects?: boolean;
 }
 
 export interface ProgressiveHttpReader {
@@ -465,7 +467,8 @@ export function createHttpSourceOperations(
         return { response, finalUrl: current.href };
       discard(response.body);
       const location = singleHeader(response, 'location');
-      if (!location || hop >= 2) throw new HttpSourceError('not-authorized');
+      if (options.rejectRedirects || !location || hop >= 2)
+        throw new HttpSourceError('not-authorized');
       const next = mediaUrl(location, current);
       if (next.origin !== source.grant.origin.origin)
         throw new HttpSourceError('not-authorized');

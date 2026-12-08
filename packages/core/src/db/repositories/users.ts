@@ -147,7 +147,12 @@ function authorizationRevision(
   const profileRevision = profiles.find(([id]) => id === profileId)?.[1] ?? '';
   const digest = createHmac(
     'sha256',
-    (authorizationRevisionKey ??= randomBytes(32))
+    (authorizationRevisionKey ??= createHmac(
+      'sha256',
+      Buffer.from(appConfig.bootstrap.secretKey, 'hex')
+    )
+      .update('venaryo:authorization-revision:key:v1')
+      .digest())
   ).update('venaryo-authorization-row-v2\0');
   for (const field of [
     uuid,

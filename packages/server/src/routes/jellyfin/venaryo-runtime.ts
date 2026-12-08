@@ -1,3 +1,8 @@
+import {
+  privateMediaPath,
+  workerMediaHeader,
+  type PrivateMediaActor,
+} from './venaryo-private-media-grants.js';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
@@ -42,12 +47,14 @@ export interface VenaryoRuntime {
   /** The optional signal owns the whole source lease, not just its opening request. */
   openSource(
     source: HealthSource,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    actor?: PrivateMediaActor
   ): Promise<VenaryoOpenSource>;
   /** Managed opt-in only: reuse the single inspected opening, never re-open it. */
   inspectSource(
     source: HealthSource,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    actor?: PrivateMediaActor
   ): Promise<VenaryoOpenSource | undefined>;
   close(): Promise<void>;
 }
@@ -108,7 +115,8 @@ function resolveFfprobePath(path: string): string | undefined {
 /** Owned by one server instance, with no route, process hook, or work on import. */
 export function createVenaryoRuntime(
   config: typeof bootstrap.venaryoPlayback,
-  ffprobePath: string
+  ffprobePath: string,
+  privateOrigin?: string
 ): VenaryoRuntime | undefined {
   if (!config.enabled || config.origins.length === 0) return undefined;
 
@@ -142,12 +150,58 @@ export function createVenaryoRuntime(
     maxOutputBytes: config.maxOutputBytes,
   });
   const transport = createHttpSourceReader(
-    config.origins.map(({ principalScope, credentialScope, origin }) => ({
-      principalScope,
-      credentialScope,
-      origin,
-    }))
+    config.origins
+      .filter((g) => g.credentialScope !== 'private-sidecar')
+      .map(({ principalScope, credentialScope, origin }) => ({
+        principalScope,
+        credentialScope,
+        origin,
+      }))
   );
+  // The general HTTP grant never accepts caller-supplied credential headers.
+  // The separate reader only serves an operator-granted, canonical HTTPS asset,
+  // with a grant minted for this exact path and the authenticated viewer.
+  const privateTransport = privateOrigin
+    ? createHttpSourceReader(
+        config.origins
+          .filter(
+            (g) =>
+              g.origin === privateOrigin &&
+              g.credentialScope === 'private-sidecar'
+          )
+          .map(({ principalScope, credentialScope, origin }) => ({
+            principalScope,
+            credentialScope,
+            origin,
+            headers: ['authorization'],
+          })),
+        { rejectRedirects: true }
+      )
+    : undefined;
+  function selectTransport(input: HealthSource, actor?: PrivateMediaActor) {
+    const source = headerlessSource(input);
+    const path = privateOrigin && privateMediaPath(source.url, privateOrigin);
+    if (!path || !privateTransport) return { reader: transport, source };
+    if (
+      !actor ||
+      !path.endsWith('.mp4') ||
+      source.credentialScope !== 'private-sidecar' ||
+      !config.origins.some(
+        (g) =>
+          g.origin === privateOrigin &&
+          g.credentialScope === source.credentialScope &&
+          g.principalScope === source.principalScope
+      )
+    )
+      throw new VenaryoRuntimeError('unsupported-source');
+    return {
+      reader: privateTransport,
+      source: {
+        ...source,
+        headers: { authorization: workerMediaHeader(path, actor) },
+      },
+    };
+  }
   const health = new StreamHealthEngine(transport.probeTransport);
   const lifetime = new AbortController();
   const software = createVenaryoSoftwarePlanner(
@@ -276,23 +330,27 @@ export function createVenaryoRuntime(
   return {
     async probe(source, signal) {
       assertOpen(signal);
+      if (privateOrigin && privateMediaPath(source.url, privateOrigin))
+        throw new VenaryoRuntimeError('unsupported-source');
       return health.probe(headerlessSource(source), scopedSignal(signal));
     },
-    async openSource(source, signal) {
+    async openSource(source, signal, actor) {
       assertOpen(signal);
       const sourceSignal = scopedSignal(signal);
-      const input = await transport.openProgressiveReader(
-        headerlessSource(source),
+      const selected = selectTransport(source, actor);
+      const input = await selected.reader.openProgressiveReader(
+        selected.source,
         sourceSignal
       );
       assertOpen(signal);
       return sourceLease(input, sourceSignal);
     },
-    async inspectSource(source, signal) {
+    async inspectSource(source, signal, actor) {
       assertOpen(signal);
       const sourceSignal = scopedSignal(signal);
-      const admission = await transport.inspectProgressiveOpening(
-        headerlessSource(source),
+      const selected = selectTransport(source, actor);
+      const admission = await selected.reader.inspectProgressiveOpening(
+        selected.source,
         { signal: sourceSignal, leaseSignal: sourceSignal }
       );
       assertOpen(signal);
@@ -310,6 +368,7 @@ export function createVenaryoRuntime(
           Promise.allSettled([
             Promise.resolve().then(() => worker.close()),
             Promise.resolve().then(() => transport.close()),
+            Promise.resolve().then(() => privateTransport?.close()),
           ]),
           Promise.allSettled([...probes]),
           software.settle(),

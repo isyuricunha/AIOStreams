@@ -11,6 +11,10 @@ import {
   venaryoRequestBearer,
   type JellyfinRequestContext,
 } from './context.js';
+import {
+  privateMediaPath,
+  privateMediaActor,
+} from './venaryo-private-media-grants.js';
 import { decodeForRequest } from './items.js';
 import {
   resolveVenaryoLeadingSource,
@@ -41,9 +45,12 @@ import {
 } from './venaryo-native-policy.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 
+type PlaybackOrigins = typeof appConfig.bootstrap.venaryoPlayback.origins;
+
 interface Mounted {
   readonly origin: string;
   readonly automatic: boolean;
+  readonly eligibleOrigins: PlaybackOrigins;
   readonly hls: ReturnType<
     typeof createVenaryoHlsRouter<JellyfinRequestContext | undefined>
   >;
@@ -65,23 +72,33 @@ const MAX_AUTOMATIC_DURATION_SECONDS = 7200;
 export function initializeVenaryoPlayback(): void {
   if (mounted || !appConfig.jellyfin.enabled) return;
   const settings = appConfig.bootstrap.venaryoPlayback;
-  if (
-    !settings.enabled ||
-    !settings.origins.some(
-      ({ credentialScope }) =>
-        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE
-    )
-  )
-    return;
+  if (!settings.enabled) return;
   const origin = URL.parse(appConfig.bootstrap.baseUrl);
   if (
     origin?.protocol !== 'https:' ||
     origin.origin !== appConfig.bootstrap.baseUrl
   )
     return;
+  const privateOrigin = appConfig.bootstrap.venaryoPrivateMediaHeaders
+    ? origin.origin
+    : undefined;
+  const eligibleOrigins = settings.origins.filter(
+    ({ credentialScope, origin: grantOrigin }) =>
+      credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
+      (credentialScope === 'private-sidecar' &&
+        privateOrigin !== undefined &&
+        grantOrigin === privateOrigin)
+  );
+  if (eligibleOrigins.length === 0) return;
+  function sourceScope(url: string) {
+    return privateOrigin && privateMediaPath(url, privateOrigin)
+      ? 'private-sidecar'
+      : VENARYO_PUBLIC_CREDENTIAL_SCOPE;
+  }
   const runtime = createVenaryoRuntime(
     settings,
-    appConfig.mediaInfo.ffprobePath
+    appConfig.mediaInfo.ffprobePath,
+    privateOrigin
   );
   if (!runtime) return;
   const automatic =
@@ -134,7 +151,7 @@ export function initializeVenaryoPlayback(): void {
         ? { ...accepted, snapshot: accepted.snapshot }
         : undefined;
     },
-    async prepareExactSource({ snapshot }, request, signal) {
+    async prepareExactSource({ snapshot, revision }, request, signal) {
       if (!snapshot) return undefined;
       const { itemId, sourceId } = request.target;
       let logSource: { sourceId: string; addon?: string } | undefined;
@@ -169,10 +186,13 @@ export function initializeVenaryoPlayback(): void {
         const lease = await runtime.openSource(
           {
             principalScope: snapshot.userId,
-            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            credentialScope: sourceScope(url),
             url,
           },
-          signal
+          signal,
+          ...(privateOrigin && privateMediaPath(url, privateOrigin)
+            ? ([privateMediaActor(snapshot, revision)] as const)
+            : [])
         );
         const observed = await lease.observe(signal);
         const remux = venaryoInitialPlan(
@@ -270,6 +290,9 @@ export function initializeVenaryoPlayback(): void {
         if (!snapshot || !venaryoAutomaticRemuxClient(request.deviceProfile))
           return undefined;
         const { itemId } = request;
+        const origins = eligibleOrigins.filter(
+          ({ principalScope }) => principalScope === snapshot.userId
+        );
         const selected = await prepareAutomaticVenaryo<
           JellyfinRequestContext,
           HealthSource,
@@ -279,7 +302,7 @@ export function initializeVenaryoPlayback(): void {
           {
             snapshot,
             viewerScope: snapshot.userId,
-            credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+            origins,
             revision,
           },
           {
@@ -307,10 +330,9 @@ export function initializeVenaryoPlayback(): void {
               if (
                 !url ||
                 leading.subtitles.length !== 0 ||
-                !settings.origins.some(
-                  ({ principalScope, credentialScope, origin }) =>
-                    principalScope === authority.viewerScope &&
-                    credentialScope === authority.credentialScope &&
+                !authority.origins.some(
+                  ({ credentialScope, origin }) =>
+                    credentialScope === sourceScope(url) &&
                     origin === new URL(url).origin
                 )
               )
@@ -321,7 +343,7 @@ export function initializeVenaryoPlayback(): void {
                   delivery: 'mediated',
                   source: {
                     principalScope: authority.viewerScope,
-                    credentialScope: authority.credentialScope,
+                    credentialScope: sourceScope(url),
                     url,
                   },
                 },
@@ -339,7 +361,11 @@ export function initializeVenaryoPlayback(): void {
                 // not a health ping followed by reopening another resource.
                 const lease = await runtime.inspectSource(
                   candidate.source,
-                  leaseSignal
+                  leaseSignal,
+                  ...(privateOrigin &&
+                  privateMediaPath(candidate.source.url, privateOrigin)
+                    ? ([privateMediaActor(owner, revision)] as const)
+                    : [])
                 );
                 if (!lease) return { kind: 'unknown' };
                 const observed = await lease.observe(leaseSignal);
@@ -451,7 +477,7 @@ export function initializeVenaryoPlayback(): void {
     isCurrent: ({ uuid, profileId, revision }) =>
       UserRepository.isAuthorizationRevisionCurrent(uuid, profileId, revision),
   });
-  mounted = { origin: origin.origin, automatic, hls, runtime };
+  mounted = { origin: origin.origin, automatic, eligibleOrigins, hls, runtime };
 }
 
 /** Media cookies are processed only by this router, before generic Jellyfin auth. */
@@ -477,10 +503,8 @@ export function advertisesVenaryoPlayback(req: Request): boolean {
     /^\/jellyfin(?:\/p\/[a-z0-9]{10,32}|\/u\/[a-z0-9][a-z0-9_-]{0,62}[a-z0-9])?$/.test(
       req.baseUrl
     ) &&
-    appConfig.bootstrap.venaryoPlayback.origins.some(
-      ({ principalScope, credentialScope }) =>
-        principalScope === ctx.userId &&
-        credentialScope === VENARYO_PUBLIC_CREDENTIAL_SCOPE
+    current.eligibleOrigins.some(
+      ({ principalScope }) => principalScope === ctx.userId
     )
   );
 }

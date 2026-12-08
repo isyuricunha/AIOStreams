@@ -1,0 +1,15 @@
+# Within the existing GET/HEAD + exact media-path handler, BEFORE the media
+# proxy. Caddy forward_auth supplies X-Forwarded-Method and X-Forwarded-Uri.
+# Enable VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED for browser access.
+# Native players and workers use a separate authorization setting.
+# Explicit route order matters: authenticate first, strip credentials second.
+route {
+    forward_auth venaryo:3000 {
+        uri /jellyfin/Venaryo/DirectMediaAccess
+    }
+    request_header -Authorization
+    request_header -Cookie
+    request_header -X-Emby-Authorization
+    request_header -X-Emby-Token
+    request_header -X-MediaBrowser-Token
+}

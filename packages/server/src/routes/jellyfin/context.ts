@@ -662,7 +662,8 @@ export function venaryoRequestBearer(req: Request): string | undefined {
 /** Scoped opt-in path; never falls back to an anonymous pointer or cached config. */
 export async function venaryoFreshContext(
   req: Request,
-  resolveSource: boolean
+  resolveSource: boolean,
+  clientPolicy: 'web' | 'native-media' = 'web'
 ): Promise<
   | {
       owner: Pick<
@@ -674,8 +675,14 @@ export async function venaryoFreshContext(
     }
   | undefined
 > {
-  const header = venaryoWebHeader(req);
-  if (!header) return undefined;
+  const header =
+    clientPolicy === 'web'
+      ? venaryoWebHeader(req)
+      : extractAuth({
+          header: (name) => req.get(name),
+          query: {},
+        });
+  if (!header?.token) return undefined;
   const { token, client } = header;
   const payload = readToken(token);
   if (!payload || payload.a) return undefined;

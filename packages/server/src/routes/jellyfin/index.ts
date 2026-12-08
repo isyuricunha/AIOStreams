@@ -30,6 +30,8 @@ import playstateRouter from './playstate.js';
 import playlistsRouter from './playlists.js';
 import webRouter from './web.js';
 import { venaryoPlaybackRouter } from './venaryo-native.js';
+import { privateMediaHeaders } from './venaryo-private-media.js';
+import { venaryoDirectMediaAuth } from './venaryo-direct-media-auth.js';
 import { jellyfinWebRoot } from '../../app.js';
 
 export const jellyfinCors: express.RequestHandler = (req, res, next) => {
@@ -206,6 +208,8 @@ export function createJellyfinRouter(): Router {
     }
   );
 
+  router.use(privateMediaHeaders);
+  router.use(venaryoDirectMediaAuth);
   router.use(venaryoPlaybackRouter);
   router.use(jellyfinContext);
   router.use(webRouter);

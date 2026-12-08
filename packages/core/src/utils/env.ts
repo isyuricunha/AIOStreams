@@ -283,6 +283,14 @@ export const Env = cleanEnv(process.env, {
     default: new Map<string, Set<string>>(),
     desc: 'Per-user permissions. Comma-separated `username=perm1|perm2` entries (valid permissions: admin, proxy, service, sabnzbd, qbittorrent, webdav; or `none` for login-only with no permissions). Users not listed default to admin (a superset of all permissions). Supersedes the deprecated AIOSTREAMS_AUTH_ADMINS / AIOSTREAMS_AUTH_PROXY for any user listed here.',
   }),
+  VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED: bool({
+    default: false,
+    desc: 'Issue revocable browser media grants for the explicitly configured same-origin HTTPS gateway.',
+  }),
+  VENARYO_PRIVATE_MEDIA_HEADERS: bool({
+    default: false,
+    desc: 'Accept authenticated native media requests and exact internal reads for the same-origin private media gateway.',
+  }),
   VENARYO_HTTP_PLAYBACK_ENABLED: bool({
     default: false,
     desc: 'Opt in to authorized Venaryo HTTP playback processing.',

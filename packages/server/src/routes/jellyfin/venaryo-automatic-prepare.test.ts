@@ -18,7 +18,9 @@ const { preparePlaybackAttempts } = await import(
 const itemId = 'a1'.repeat(16);
 const authority = {
   viewerScope: 'fixture-viewer',
-  credentialScope: 'public-direct',
+  origins: [
+    { origin: 'https://media.example.test', credentialScope: 'public-direct' },
+  ],
   revision: 'fixture-revision',
   snapshot: Object.freeze({ fixture: 'only this resolved config' }),
 };
@@ -122,15 +124,10 @@ describe('Venaryo automatic mediated preparation', () => {
           signal()
         )
       ).toBeUndefined();
-    expect(
-      await prepareAutomaticVenaryo(
-        automatic,
-        undefined,
-        deps,
-        limits,
-        signal()
-      )
-    ).toBeUndefined();
+    for (const proof of [undefined, { ...authority, origins: [] }])
+      expect(
+        await prepareAutomaticVenaryo(automatic, proof, deps, limits, signal())
+      ).toBeUndefined();
     expect(
       await prepareAutomaticVenaryo(
         automatic,

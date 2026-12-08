@@ -479,3 +479,21 @@ test('a deadline during the one exact opening stays inconclusive', async () => {
     clearInterval(keepAlive);
   }
 });
+
+test('an exact credentialed reader rejects even same-origin redirects without sending the credential again', async () => {
+  const paths: string[] = [];
+  const reader = createHttpSourceOperations(
+    [grant],
+    { rejectRedirects: true },
+    async (_g, url, headers) => {
+      paths.push(url.pathname);
+      assert.equal(headers.authorization, 'Bearer synthetic');
+      return response(307, { location: '/second' });
+    }
+  );
+  await assert.rejects(
+    reader.openProgressiveReader(source, signal()),
+    reason('not-authorized')
+  );
+  assert.deepEqual(paths, ['/file']);
+});

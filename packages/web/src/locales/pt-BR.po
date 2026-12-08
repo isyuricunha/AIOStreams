@@ -6591,3 +6591,15 @@ msgstr "Seu histórico de exibição e totais."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr ""
+
+#: src/lib/playback/use-player.ts
+msgid "Could not verify access to this video. Check your connection and try again."
+msgstr "Não foi possível verificar o acesso a este vídeo. Confira sua conexão e tente de novo."
+
+#: src/lib/playback/use-player.ts
+msgid "Sign out and sign in again to play this video."
+msgstr "Saia da sua conta e entre de novo para reproduzir este vídeo."
+
+#: src/lib/playback/use-player.ts
+msgid "The server denied access to this video. Try another account or contact the server administrator."
+msgstr "O servidor negou acesso a este vídeo. Tente outra conta ou fale com o administrador do servidor."

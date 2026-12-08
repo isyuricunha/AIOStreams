@@ -1,6 +1,12 @@
 import React from 'react';
+import { t } from '@lingui/core/macro';
+import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { configSessionToken, hasConfigSessionCookie } from './config-session';
+import {
+  clearDirectMediaAccess,
+  startDirectMediaAccess,
+} from './direct-media-access';
 import { JellyfinClient, JellyfinError } from './client';
 import { currentHost } from '@/lib/hosts';
 import {
@@ -117,17 +123,44 @@ export async function enterOn(
 }
 
 /** Ends the token on the server and forgets the sign-in here. */
-export function endSession(base: string, token: string | null): void {
-  if (token) {
-    void new JellyfinClient(base, token)
-      .post('/Sessions/Logout')
-      .catch(() => undefined);
-  }
+export async function endSession(
+  base: string,
+  token: string | null
+): Promise<void> {
+  const client = new JellyfinClient(
+    base,
+    token ?? readCredentials(base)?.token ?? null
+  );
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5_000);
+  const remote = client.token
+    ? Promise.all([
+        clearDirectMediaAccess(client, controller.signal),
+        client
+          .request('POST', '/Sessions/Logout', {
+            keepalive: true,
+            connectivity: false,
+            signal: controller.signal,
+          })
+          .then(
+            () => true,
+            () => false
+          ),
+      ])
+    : undefined;
   forgetUser(base, readCredentials(base)?.userId);
   clearCredentials(base);
   storage.remove(lastUserKey(base));
   storage.remove(leftKey(base));
   currentHost().watchNext?.([]);
+  try {
+    if (remote && !(await remote).some(Boolean))
+      toast.warning(
+        t`Signed out on this device. Server sign-out could not be confirmed.`
+      );
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /** The configuration page's hand-off, which asks first when the account has a PIN. */
@@ -434,7 +467,7 @@ export function useSessionPhase(base: string, askAll?: () => void) {
 
   const signOut = React.useCallback(async () => {
     await startOver(startPath());
-    endSession(base, phase.kind === 'ready' ? phase.client.token : null);
+    await endSession(base, phase.kind === 'ready' ? phase.client.token : null);
     queryClient.removeQueries({ queryKey: ['jf'] });
     setPhase({ kind: 'signed-out' });
   }, [base, phase, queryClient]);
@@ -480,6 +513,7 @@ export function SessionProvider({
 }) {
   const others = React.useRef(new Map<string, Promise<JellyfinClient>>());
   React.useEffect(() => others.current.clear(), [client]);
+  React.useEffect(() => startDirectMediaAccess(client), [client]);
   const everyoneId = (user as AiostreamsUser).aiostreams?.everyone;
   React.useEffect(
     () => syncPreferences(client, user.Id!, everyoneId),

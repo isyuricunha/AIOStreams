@@ -211,6 +211,16 @@ turn off the flag and restart cleanly. No settings database migration is require
 
 ---
 
+### Optional browser gate for Vynaro media
+
+`VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED` is off by default. Set it to
+`true` and restart each app instance before enabling the matching HTTPS
+gateway rule for protected `/af/` media. This flag alone does not install
+the rule or protect any public address. Sign in again if a device was signed
+in before the media session registry. Deploy and verify both halves in
+isolation before protecting production traffic. Native playback and the
+server-side reader use the separate `VENARYO_PRIVATE_MEDIA_HEADERS` setting.
+
 # Runtime Settings
 
 Everything below is **stored in the database and editable from the dashboard
