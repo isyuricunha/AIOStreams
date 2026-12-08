@@ -497,6 +497,63 @@ test('automatic mode uses only private discovery and one Prepare, with the actua
   );
 });
 
+test('automatic preparation admits six-channel AAC only with the explicit surround profile and channel limit', async () => {
+  const profile = {
+    ...automaticProfile,
+    VenaryoAacSurround: true,
+    TranscodingProfiles: [{ Container: 'ts', MaxAudioChannels: '6' }],
+  };
+  for (const [deviceProfile, channels, accepted] of [
+    [profile, 6, true],
+    [automaticProfile, 6, false],
+    [{ ...profile, VenaryoAacSurround: false }, 6, false],
+    [
+      {
+        ...profile,
+        TranscodingProfiles: [{ Container: 'ts', MaxAudioChannels: '2' }],
+      },
+      6,
+      false,
+    ],
+    [{ ...profile, TranscodingProfiles: [{ Container: 'ts' }] }, 6, false],
+    [profile, 8, false],
+    [automaticProfile, 2, true],
+  ] as const) {
+    const dto = {
+      ...autoMetadata,
+      MediaStreams: [
+        autoMetadata.MediaStreams[0],
+        { ...autoMetadata.MediaStreams[1], Channels: channels },
+      ],
+    };
+    const io = harness((request) =>
+      request.method === 'GET'
+        ? Response.json({ VenaryoAutomaticMediated: true })
+        : request.method === 'POST'
+          ? automaticResponse(dto)
+          : new Response(null, { status: 204 })
+    );
+    const opened = await openAutomaticVenaryoHls(
+      { ...initial, deviceProfile },
+      io
+    );
+    assert.equal(!!opened, accepted);
+    if (opened) {
+      assert.equal(
+        opened.source.MediaStreams?.find((stream) => stream.Type === 'Audio')
+          ?.Channels,
+        channels
+      );
+      await opened.close();
+    }
+    await tick();
+    assert.deepEqual(
+      io.calls.map(({ method }) => method),
+      ['GET', 'POST', 'DELETE']
+    );
+  }
+});
+
 test('automatic-disabled or older deployments do not negotiate Prepare', async () => {
   const io = harness(() => Response.json({ VenaryoWebHls: true }));
   assert.equal(

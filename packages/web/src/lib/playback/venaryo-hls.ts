@@ -260,8 +260,20 @@ function index(value: unknown): value is number {
 }
 function preparedSource(
   value: unknown,
-  sourceId: string
+  sourceId: string,
+  deviceProfile: object
 ): SourceInfo | undefined {
+  const profile = object(deviceProfile);
+  const surround =
+    profile?.VenaryoAacSurround === true &&
+    Array.isArray(profile.TranscodingProfiles) &&
+    profile.TranscodingProfiles.some((entry: unknown) => {
+      const row = object(entry);
+      return (
+        (row?.Container === 'ts' || row?.Container === 'mpegts') &&
+        (row.MaxAudioChannels === '6' || row.MaxAudioChannels === 6)
+      );
+    });
   const source = object(value);
   if (
     !source ||
@@ -307,7 +319,9 @@ function preparedSource(
     } else if (
       track.Type === 'Audio' &&
       track.Codec === 'aac' &&
-      (track.Channels === 1 || track.Channels === 2) &&
+      (track.Channels === 1 ||
+        track.Channels === 2 ||
+        (track.Channels === 6 && surround)) &&
       track.Index === source.DefaultAudioStreamIndex
     ) {
       streams.push({
@@ -387,7 +401,11 @@ export async function openAutomaticVenaryoHls(
     lost.abort()
   );
   if (!opened) return undefined;
-  const source = preparedSource(opened.descriptor, opened.sourceId);
+  const source = preparedSource(
+    opened.descriptor,
+    opened.sourceId,
+    options.deviceProfile
+  );
   if (!source) {
     void opened.close();
     return undefined;
