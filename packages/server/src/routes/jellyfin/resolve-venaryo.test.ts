@@ -45,9 +45,15 @@ vi.mock('@aiostreams/core', () => ({
   encodeItemId: () => fixture.itemId,
   isChannel: (
     type: string,
-    meta: { behaviorHints?: { isLive: boolean } } | null
+    meta: {
+      behaviorHints?: { isLive: boolean };
+      videos?: { startTime?: string }[];
+    } | null
   ) =>
-    type === 'tv' || type === 'channel' || meta?.behaviorHints?.isLive === true,
+    type === 'tv' ||
+    type === 'channel' ||
+    meta?.behaviorHints?.isLive === true ||
+    (!!meta?.videos?.length && meta.videos.every((v) => !!v.startTime)),
   isPlayable: () => true,
   playableSources: (sources: unknown[]) => sources,
   FULL_SUPPORT: {},
@@ -340,10 +346,12 @@ describe('private Venaryo selected-source resolution', () => {
       const engine = await ctx.engine();
       const getMeta = vi.spyOn(engine, 'getMeta');
       const getStreams = vi.spyOn(engine, 'getStreams');
-      if (label === 'movie with a channel hint')
+      if (descriptor.t === 'movie')
         getMeta.mockResolvedValue({
-          data: { behaviorHints: { isLive: true } },
-        } as never);
+          data: {
+            behaviorHints: { isLive: label === 'movie with a channel hint' },
+          },
+        } as Awaited<ReturnType<typeof engine.getMeta>>);
       ctx.engine = async () => engine;
       fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
 
@@ -364,6 +372,59 @@ describe('private Venaryo selected-source resolution', () => {
       expect(fixture.writeLegacy).not.toHaveBeenCalled();
       expect(getStreams).not.toHaveBeenCalled();
       expect(getMeta).toHaveBeenCalledTimes(descriptor.t === 'movie' ? 1 : 0);
+    }
+  );
+
+  it.each([
+    ['channel hint', { behaviorHints: { isLive: true } }, true],
+    [
+      'program guide',
+      { videos: [{ startTime: '2026-01-01T00:00:00Z' }] },
+      true,
+    ],
+    ['on-demand title', { behaviorHints: { isLive: false } }, false],
+  ] as const)(
+    'preserves an ambiguous legacy memo during an outage, then resolves the %s',
+    async (_scenario, meta, live) => {
+      const oldMemo = {
+        itemId: fixture.itemId,
+        psid: 'legacy-session',
+        descriptor: movie,
+        sources: [
+          {
+            msid: fixture.chosen,
+            url: 'https://fixture.example/video.m3u8',
+            live: true,
+          },
+        ],
+      };
+      fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
+      const duringOutage = context();
+      const failedEngine = await duringOutage.engine();
+      vi.spyOn(failedEngine, 'getMeta').mockRejectedValue(new Error('offline'));
+      duringOutage.engine = async () => failedEngine;
+      const undecided = await readPlaybackMemo(duringOutage, fixture.itemId);
+      expect(undecided).toBe(oldMemo);
+      expect(undecided?.liveContent).toBeUndefined();
+      expect(undecided?.sources[0].live).toBe(true);
+
+      fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
+      const recovered = context();
+      const engine = await recovered.engine();
+      vi.spyOn(engine, 'getMeta').mockResolvedValue({
+        data: meta,
+      } as unknown as Awaited<ReturnType<typeof engine.getMeta>>);
+      const getStreams = vi.spyOn(engine, 'getStreams');
+      recovered.engine = async () => engine;
+      await expect(
+        readPlaybackMemo(recovered, fixture.itemId)
+      ).resolves.toMatchObject({
+        psid: oldMemo.psid,
+        liveContent: live,
+        sources: [{ ...oldMemo.sources[0], live }],
+      });
+      expect(fixture.writeLegacy).not.toHaveBeenCalled();
+      expect(getStreams).not.toHaveBeenCalled();
     }
   );
 

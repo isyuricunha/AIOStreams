@@ -81,13 +81,14 @@ async function fetchMeta(
 }
 
 /** Episodes, catch-up and collection children do not inherit a parent channel. */
-async function isLiveContent(
+async function liveContentEvidence(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   if (d.k !== 'movie' || d.p) return false;
   if (isChannel(d.t, null)) return true;
-  return isChannel(d.t, await getMeta(ctx, d.t, d.i).catch(() => null));
+  const meta = await getMeta(ctx, d.t, d.i).catch(() => null);
+  return meta ? isChannel(d.t, meta) : undefined;
 }
 
 /** Apply current playback semantics to older shared memos while keeping every pointer valid. */
@@ -102,7 +103,10 @@ export async function readPlaybackMemo(
   // declared channels were marked live at listing time under the old policy.
   const liveContent =
     memo.sources.some((source) => source.live) &&
-    (await isLiveContent(ctx, memo.descriptor));
+    (await liveContentEvidence(ctx, memo.descriptor));
+  // It may be a real channel identified by a hint or guide. Without metadata
+  // keep the old playback behavior and let the next request try again.
+  if (liveContent === undefined) return memo;
   return {
     ...memo,
     liveContent,
@@ -377,7 +381,7 @@ async function resolveUncached(
 
   const engine = await ctx.engine();
   // The legacy transport-based category is not the item's playback mode.
-  const liveContent = await isLiveContent(ctx, d);
+  const liveContent = (await liveContentEvidence(ctx, d)) ?? false;
   // Keep the legacy formatter classification without changing the cached stream.
   const asLive = (stream: ParsedStream): ParsedStream =>
     liveContent && stream.type !== 'live'
