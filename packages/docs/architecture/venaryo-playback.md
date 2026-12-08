@@ -19,7 +19,7 @@ The eligible source is a server-resolved public HTTP(S) VOD file on a standard p
 | Mode | Video | Selected audio | Output |
 | --- | --- | --- | --- |
 | Remux | Copy eligible H.264, 8-bit SDR | Copy compatible mono/stereo AAC-LC, or no audio | MPEG-TS segments over HLS |
-| Audio only | Copy eligible H.264 | Convert mono/stereo AC-3 or E-AC-3 to AAC | MPEG-TS HLS |
+| Audio only | Copy eligible H.264 | Convert mono/stereo AC-3, E-AC-3, FLAC, MP3 or Opus to AAC-LC | MPEG-TS HLS |
 | Video only | Convert eligible progressive SDR MPEG-2 in MPEG-TS to H.264 | Copy eligible AAC when present | MPEG-TS HLS |
 | Full | Convert eligible progressive SDR MPEG-2 in MPEG-TS to H.264 | Convert eligible AC-3 or E-AC-3 to AAC | MPEG-TS HLS |
 

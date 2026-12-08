@@ -2,7 +2,14 @@ import type {
   ExactSourceObservation,
   MediaSourceRecord,
 } from '@aiostreams/core';
+import { execFileSync } from 'node:child_process';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { createVenaryoSoftwarePlanner } from './venaryo-software-planning.js';
 
 // Exercise the real pure core planners without booting unrelated app services.
 vi.mock('@aiostreams/core', async () => {
@@ -23,8 +30,15 @@ vi.mock('@aiostreams/core', async () => {
     new URL('../../../../core/dist/playback/http-source.js', import.meta.url)
       .href
   );
+  const ffmpeg = await import(
+    new URL(
+      '../../../../core/dist/playback/local-ffmpeg-capabilities.js',
+      import.meta.url
+    ).href
+  );
   return {
     ...plans,
+    ...ffmpeg,
     canUseResolvedPublicHttpSource: http.canUseResolvedPublicHttpSource,
     ...profiles,
     isHlsVideoEncodeSource: worker.isHlsVideoEncodeSource,
@@ -422,28 +436,31 @@ describe('narrow native Venaryo software audio policy', () => {
     },
   } as const;
 
-  it('requests only exact selected mono/stereo AC-3 family audio and H.264 video copy', () => {
-    for (const audio of [stereo, { ...stereo, codec: 'eac3', channels: 1 }]) {
-      const eligibility = venaryoAudioOnlyRequest(
-        { ...measured, tracks: [video, aac, { ...audio, index: 2 }] },
-        device,
-        2
-      );
-      expect(eligibility).toMatchObject({
-        videoStreamIndex: 0,
-        audioStreamIndex: 2,
-        output: 'mpegts',
-        allowVideoCopy: true,
-        allowAudioCopy: false,
-        allowVideoEncode: false,
-        allowAudioEncode: true,
-      });
-      expect(
-        venaryoAudioOnlyRequest(
+  it('requests only exact selected eligible mono/stereo audio and H.264 video copy', () => {
+    for (const codec of ['ac3', 'eac3', 'flac', 'mp3', 'opus']) {
+      for (const channels of [1, 2]) {
+        const audio = { ...stereo, codec, channels };
+        const eligibility = venaryoAudioOnlyRequest(
           { ...measured, tracks: [video, aac, { ...audio, index: 2 }] },
-          device
-        )
-      ).toBeUndefined();
+          device,
+          2
+        );
+        expect(eligibility).toMatchObject({
+          videoStreamIndex: 0,
+          audioStreamIndex: 2,
+          output: 'mpegts',
+          allowVideoCopy: true,
+          allowAudioCopy: false,
+          allowVideoEncode: false,
+          allowAudioEncode: true,
+        });
+        expect(
+          venaryoAudioOnlyRequest(
+            { ...measured, tracks: [video, aac, { ...audio, index: 2 }] },
+            device
+          )
+        ).toBeUndefined();
+      }
     }
     expect(venaryoAudioOnlyRequest(source, device, 7)).toBeUndefined();
     expect(venaryoAudioOnlyRequest(measured, device)).toBeUndefined();
@@ -502,6 +519,9 @@ describe('narrow native Venaryo software audio policy', () => {
       [video, { ...stereo, channels: 6 }],
       [video, { ...stereo, channels: undefined }],
       [video, { ...stereo, codec: 'dts' }],
+      [video, { ...stereo, codec: 'opus', channels: 6 }],
+      [video, { ...stereo, codec: 'flac', channels: undefined }],
+      [video, { ...stereo, codec: 'mp3', channels: 0 }],
       [{ ...video, colorTransfer: undefined }, stereo],
       [{ ...video, colorTransfer: 'smpte2084' }, stereo],
       [video, stereo, { type: 'subtitle', index: 2 } as const],
@@ -601,6 +621,14 @@ describe('exact MPEG-2 native software video eligibility', () => {
       output: 'mpegts',
     });
     expect(venaryoVideoEncodeRequest('full', example, device)).toBeUndefined();
+    for (const codec of ['flac', 'mp3', 'opus'])
+      expect(
+        venaryoVideoEncodeRequest(
+          'full',
+          { ...example, tracks: [mpeg2, { ...aac, codec }] },
+          device
+        )
+      ).toBeUndefined();
     const ac3 = { ...aac, codec: 'ac3', index: 2 };
     const exact = { ...example, tracks: [mpeg2, aac, ac3] };
     expect(
@@ -739,3 +767,200 @@ describe('automatic remux profile eligibility before touching the add-on', () =>
       expect(venaryoAutomaticRemuxClient(profile)).toBe(false);
   });
 });
+
+// Exercise policy -> actual probe -> native capability discovery -> exact HLS worker.
+// Owned clips contain only synthetic test patterns and audio. No network or service credentials.
+it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
+  'copies every decoded H.264 frame and converts FLAC, MP3 and Opus mono/stereo to AAC-LC',
+  async () => {
+    const { HlsWorker } = await import(
+      new URL('../../../../core/dist/playback/hls-worker.js', import.meta.url)
+        .href
+    );
+    const { ExactSourceProber } = await import(
+      new URL(
+        '../../../../core/dist/playback/exact-source-probe.js',
+        import.meta.url
+      ).href
+    );
+    const root = await mkdtemp(join(tmpdir(), 'venaryo-audio-policy-'));
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const ffmpeg = '/usr/bin/ffmpeg';
+    const ffprobe = '/usr/bin/ffprobe';
+    const life = new AbortController();
+    const software = createVenaryoSoftwarePlanner(ffmpeg, life.signal, 1);
+    const prober = new ExactSourceProber({ ffprobePath: ffprobe });
+    const worker = new HlsWorker({ ffmpegPath: ffmpeg, tempRoot: staging });
+    const native = (binary: string, args: string[]) =>
+      execFileSync(binary, args, { encoding: 'utf8', timeout: 15_000 });
+    const hashes = (path: string) =>
+      native(ffmpeg, [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-i',
+        path,
+        '-map',
+        '0:v:0',
+        '-f',
+        'framemd5',
+        '-',
+      ])
+        .split('\n')
+        .filter((line) => /^\d+,/.test(line))
+        .map((line) => line.split(',').at(-1)?.trim());
+    try {
+      for (const [codec, encoder] of [
+        ['flac', 'flac'],
+        ['mp3', 'libmp3lame'],
+        ['opus', 'libopus'],
+      ] as const) {
+        for (const channels of [1, 2]) {
+          const name = `${codec}-${channels}`;
+          const path = join(root, `${name}.mkv`);
+          native(ffmpeg, [
+            '-nostdin',
+            '-v',
+            'error',
+            '-xerror',
+            '-f',
+            'lavfi',
+            '-i',
+            'testsrc2=size=160x96:rate=12',
+            '-f',
+            'lavfi',
+            '-i',
+            'sine=frequency=440:sample_rate=48000',
+            '-t',
+            '4',
+            '-c:v',
+            'libx264',
+            '-g',
+            '12',
+            '-threads:v',
+            '1',
+            '-pix_fmt',
+            'yuv420p',
+            '-color_primaries',
+            'bt709',
+            '-color_trc',
+            'bt709',
+            '-colorspace',
+            'bt709',
+            '-c:a',
+            encoder,
+            '-ac',
+            String(channels),
+            path,
+          ]);
+          const reader = {
+            size: (await stat(path)).size,
+            async open(start: number, end: number, signal: AbortSignal) {
+              return createReadStream(path, { start, end: end - 1, signal });
+            },
+          };
+          const observation: ExactSourceObservation =
+            await prober.probe(reader);
+          const audio = observation.tracks.find(
+            (track) => track.type === 'audio'
+          );
+          expect(audio).toMatchObject({ codec, channels });
+          const request = venaryoAudioOnlyRequest(observation, device);
+          expect(request, name).toBeDefined();
+          if (!request) throw new Error('Expected exact audio-only policy');
+          const candidate = await software.candidate(
+            observation,
+            request,
+            life.signal
+          );
+          const plan = venaryoAudioOnlyPlan(request, candidate);
+          expect(plan, name).toMatchObject({
+            mode: 'audio-only',
+            video: { action: 'copy', codec: 'h264' },
+            audio: { action: 'encode', codec: 'aac' },
+          });
+          if (!plan)
+            throw new Error('Expected an available native audio-only plan');
+          const artifact = await worker.package(
+            {
+              reader,
+              format: observation.format,
+              durationSeconds: observation.durationSeconds,
+            },
+            plan
+          );
+          try {
+            const dest = join(root, name);
+            await mkdir(dest);
+            const manifest = await artifact.open('index.m3u8');
+            if (!manifest) throw new Error('Expected HLS manifest');
+            const list = Buffer.concat(
+              await manifest.stream.toArray()
+            ).toString();
+            expect(list).toContain('#EXT-X-ENDLIST');
+            const playlist = join(dest, 'index.m3u8');
+            await writeFile(playlist, list);
+            const segments = list
+              .split('\n')
+              .filter((line) => /^segment-\d+\.ts$/.test(line));
+            expect(segments.length).toBeGreaterThan(0);
+            for (const segment of segments) {
+              const file = await artifact.open(segment);
+              if (!file) throw new Error('Expected HLS segment');
+              await pipeline(
+                file.stream,
+                createWriteStream(join(dest, segment))
+              );
+            }
+            const { streams } = JSON.parse(
+              native(ffprobe, [
+                '-v',
+                'error',
+                '-show_entries',
+                'stream=codec_name,profile,channels,sample_rate',
+                '-of',
+                'json',
+                playlist,
+              ])
+            );
+            expect(streams).toEqual([
+              expect.objectContaining({ codec_name: 'h264' }),
+              expect.objectContaining({
+                codec_name: 'aac',
+                profile: 'LC',
+                channels,
+                sample_rate: '48000',
+              }),
+            ]);
+            const originalFrames = hashes(path);
+            expect(originalFrames.length).toBe(48);
+            expect(hashes(playlist), name).toEqual(originalFrames);
+            native(ffmpeg, [
+              '-nostdin',
+              '-v',
+              'error',
+              '-xerror',
+              '-i',
+              playlist,
+              '-map',
+              '0:a:0',
+              '-f',
+              'null',
+              '-',
+            ]);
+          } finally {
+            await artifact.release();
+          }
+        }
+      }
+    } finally {
+      life.abort();
+      await software.settle();
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  60_000
+);

@@ -131,10 +131,10 @@ All three conversion modes are enabled by default. Operators may restrict
 `VENARYO_SOFTWARE_TRANSCODE_MODES` to exact modes and restart. Clear the list and restart to disable all
 encoding; remux remains available for eligible authorized sources. Allowing `audio-only,video-only` does **not** allow `full`.
 
-| Mode         | What the fallback does                                                                                                                           |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC.                                              |
-| `video-only` | Encodes eligible MPEG-2 video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                           |
+| Mode         | What the fallback does                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3, E-AC-3, FLAC, MP3 or Opus track to AAC-LC.                       |
+| `video-only` | Encodes eligible MPEG-2 video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                        |
 | `full`       | Encodes eligible MPEG-2 video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. The `full` mode must be allowed. |
 
 Video encoding is limited to tagged MPEG-2 Main video in an MPEG-TS source:

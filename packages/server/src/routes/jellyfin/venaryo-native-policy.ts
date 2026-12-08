@@ -269,6 +269,15 @@ function transcodableAudio(audio: ExactSourceTrack): boolean {
   );
 }
 
+/** Extend audio-only conversion without broadening the full video-encode lane. */
+function transcodableAudioOnly(audio: ExactSourceTrack): boolean {
+  return (
+    transcodableAudio(audio) ||
+    (['flac', 'mp3', 'opus'].includes(audio.codec ?? '') &&
+      (audio.channels === 1 || audio.channels === 2))
+  );
+}
+
 /** Original-byte relay is deliberately narrower than the client's general codec
  * advertisement: an actual progressive MP4, one H.264 video, zero or one AAC
  * audio track. It never rewrites, drops, or changes a track. The browser remains
@@ -351,7 +360,7 @@ export function venaryoAudioOnlyRequest(
   const { video, audio } = tracks;
   // Only the independently verified initial codec families. Do not downmix
   // surround sound, infer channel counts, or choose a different audio track.
-  if (!copiedH264(video) || !audio || !transcodableAudio(audio))
+  if (!copiedH264(video) || !audio || !transcodableAudioOnly(audio))
     return undefined;
   const client = tsPlaybackCapabilities(deviceProfile, audio.channels);
   if (!client) return undefined;
