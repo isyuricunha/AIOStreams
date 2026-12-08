@@ -558,6 +558,10 @@ msgstr "Ads"
 msgid "Advanced"
 msgstr "Advanced"
 
+#: src/app/settings/account.tsx
+msgid "After saving, sign in again with your new PIN."
+msgstr "After saving, sign in again with your new PIN."
+
 #: src/lib/streams/index.ts
 msgid "Ahead"
 msgstr "Ahead"
@@ -998,6 +1002,10 @@ msgstr "Change"
 msgid "Change folder"
 msgstr "Change folder"
 
+#: src/app/settings/account.tsx
+msgid "Change PIN"
+msgstr "Change PIN"
+
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Change reactions"
 msgstr "Change reactions"
@@ -1015,6 +1023,10 @@ msgstr "Change shortcuts"
 #: src/features/party/in-party.tsx
 msgid "Change speed to catch up"
 msgstr "Change speed to catch up"
+
+#: src/app/settings/account.tsx
+msgid "Change the PIN for the profile you're using."
+msgstr "Change the PIN for the profile you're using."
 
 #: src/app/settings/_components/version-settings.tsx
 msgid "Change these on a phone, a computer or in a browser."
@@ -1063,6 +1075,10 @@ msgstr "Chat"
 #: src/app/settings/apps.tsx
 msgid "Check now"
 msgstr "Check now"
+
+#: src/app/settings/account.tsx
+msgid "Check your current PIN. If you tried several times, wait a bit and try again."
+msgstr "Check your current PIN. If you tried several times, wait a bit and try again."
 
 #: src/app/settings/apps.tsx
 #: src/lib/hosts/shell/index.ts
@@ -1186,6 +1202,10 @@ msgstr "Configure"
 msgid "Confirm"
 msgstr "Confirm"
 
+#: src/app/settings/account.tsx
+msgid "Confirm new PIN"
+msgstr "Confirm new PIN"
+
 #: src/app/servers/page.tsx
 msgid "Connect"
 msgstr "Connect"
@@ -1259,6 +1279,10 @@ msgstr "Corner button"
 #: src/features/playlists/playlists.tsx
 msgid "Could not add to {name}"
 msgstr "Could not add to {name}"
+
+#: src/app/settings/account.tsx
+msgid "Could not change your PIN. Try again."
+msgstr "Could not change your PIN. Try again."
 
 #: src/lib/hosts/shell/index.ts
 msgid "Could not check: {error}"
@@ -1439,6 +1463,10 @@ msgstr "Crop"
 #: src/lib/input/keys.ts
 msgid "Ctrl"
 msgstr "Ctrl"
+
+#: src/app/settings/account.tsx
+msgid "Current PIN"
+msgstr "Current PIN"
 
 #: src/app/settings/subtitles.tsx
 msgid "Cursive"
@@ -2842,6 +2870,10 @@ msgstr "Never"
 msgid "New code"
 msgstr "New code"
 
+#: src/app/settings/account.tsx
+msgid "New PIN"
+msgstr "New PIN"
+
 #: src/features/playlists/playlists.tsx
 msgid "New playlist"
 msgstr "New playlist"
@@ -3608,6 +3640,10 @@ msgstr "Pills above the version list that each apply a search you save, such as 
 msgid "PIN"
 msgstr "PIN"
 
+#: src/app/settings/account.tsx
+msgid "PIN changed. Sign in with your new PIN."
+msgstr "PIN changed. Sign in with your new PIN."
+
 #: src/app/sign-in/page.tsx
 msgid "PIN or password"
 msgstr "PIN or password"
@@ -3954,6 +3990,10 @@ msgstr "Producer"
 #: src/app/history/page.tsx
 msgid "Profile"
 msgstr "Profile"
+
+#: src/app/settings/account.tsx
+msgid "Profile PIN"
+msgstr "Profile PIN"
 
 #: src/app/settings/_components/shortcut-settings.tsx
 msgid "Puts every key back the way it came."
@@ -4358,6 +4398,10 @@ msgstr "Save artwork"
 msgid "Save home and libraries"
 msgstr "Save home and libraries"
 
+#: src/app/settings/account.tsx
+msgid "Save PIN"
+msgstr "Save PIN"
+
 #: src/components/shell/crash-report.tsx
 msgid "Save report"
 msgstr "Save report"
@@ -4725,6 +4769,7 @@ msgid "Sign in"
 msgstr "Sign in"
 
 #: src/app/sign-in/page.tsx
+#: src/lib/jellyfin/config-session.ts
 msgid "Sign in failed"
 msgstr "Sign in failed"
 
@@ -5460,6 +5505,14 @@ msgstr "The same for episodes marked as a recap."
 msgid "the server could not convert this version"
 msgstr "the server could not convert this version"
 
+#: src/app/sign-in/page.tsx
+msgid "The server is busy"
+msgstr "The server is busy"
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy. Try again shortly."
+msgstr "The server is busy. Try again shortly."
+
 #. Follows "Playback failed:"
 #: src/lib/playback/use-player.ts
 msgid "the stream ended early"
@@ -5663,6 +5716,10 @@ msgstr "This server shares no movie or show catalogs with this account."
 #: src/app/settings/theme.tsx
 msgid "This server styles the app for everyone. Your own CSS applies on top of it."
 msgstr "This server styles the app for everyone. Your own CSS applies on top of it."
+
+#: src/app/settings/account.tsx
+msgid "This session ended. Sign in again to change your PIN."
+msgstr "This session ended. Sign in again to change your PIN."
 
 #: src/components/media/random-pick.tsx
 msgid "This show has no episodes to pick from yet."
@@ -5962,6 +6019,14 @@ msgstr "Upload while playing"
 #: src/components/shell/usage-stats.tsx
 msgid "Usage statistics"
 msgstr "Usage statistics"
+
+#: src/app/settings/account.tsx
+msgid "Use 4 to 12 digits."
+msgstr "Use 4 to 12 digits."
+
+#: src/app/settings/account.tsx
+msgid "Use 6 to 12 digits."
+msgstr "Use 6 to 12 digits."
 
 #: src/app/sign-in/page.tsx
 msgid "Use Quick Connect, or the configuration’s password."
@@ -6470,9 +6535,17 @@ msgstr "Your player does not report back, so mark it as watched once you finish.
 msgid "Your player plays in another app, which can't follow a party. Choose the app's own player in settings to watch along."
 msgstr "Your player plays in another app, which can't follow a party. Choose the app's own player in settings to watch along."
 
+#: src/app/settings/account.tsx
+msgid "Your profile changed. Sign in again and retry."
+msgstr "Your profile changed. Sign in again and retry."
+
 #: src/app/item/_components/rating.tsx
 msgid "Your rating"
 msgstr "Your rating"
+
+#: src/app/sign-in/page.tsx
+msgid "Your sign-in is still saved. Try again shortly."
+msgstr "Your sign-in is still saved. Try again shortly."
 
 #: src/app/settings/cache.tsx
 msgid "Your watch history and totals."
@@ -6481,63 +6554,3 @@ msgstr "Your watch history and totals."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr "YouTube video"
-
-#: src/app/settings/account.tsx
-msgid "Profile PIN"
-msgstr "Profile PIN"
-
-#: src/app/settings/account.tsx
-msgid "Change the PIN for the profile you're using."
-msgstr "Change the PIN for the profile you're using."
-
-#: src/app/settings/account.tsx
-msgid "Change PIN"
-msgstr "Change PIN"
-
-#: src/app/settings/account.tsx
-msgid "Check your current PIN. If you tried several times, wait a bit and try again."
-msgstr "Check your current PIN. If you tried several times, wait a bit and try again."
-
-#: src/app/settings/account.tsx
-msgid "Your profile changed. Sign in again and retry."
-msgstr "Your profile changed. Sign in again and retry."
-
-#: src/app/settings/account.tsx
-msgid "Could not change your PIN. Try again."
-msgstr "Could not change your PIN. Try again."
-
-#: src/app/settings/account.tsx
-msgid "PIN changed. Sign in with your new PIN."
-msgstr "PIN changed. Sign in with your new PIN."
-
-#: src/app/settings/account.tsx
-msgid "After saving, sign in again with your new PIN."
-msgstr "After saving, sign in again with your new PIN."
-
-#: src/app/settings/account.tsx
-msgid "Current PIN"
-msgstr "Current PIN"
-
-#: src/app/settings/account.tsx
-msgid "New PIN"
-msgstr "New PIN"
-
-#: src/app/settings/account.tsx
-msgid "Use 6 to 12 digits."
-msgstr "Use 6 to 12 digits."
-
-#: src/app/settings/account.tsx
-msgid "Use 4 to 12 digits."
-msgstr "Use 4 to 12 digits."
-
-#: src/app/settings/account.tsx
-msgid "Confirm new PIN"
-msgstr "Confirm new PIN"
-
-#: src/app/settings/account.tsx
-msgid "Save PIN"
-msgstr "Save PIN"
-
-#: src/app/settings/account.tsx
-msgid "This session ended. Sign in again to change your PIN."
-msgstr "This session ended. Sign in again to change your PIN."
