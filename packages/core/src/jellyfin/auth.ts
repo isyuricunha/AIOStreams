@@ -1,6 +1,11 @@
 import { randomBytes, randomInt } from 'crypto';
 import { config as appConfig } from '../config/index.js';
-import { Cache } from '../utils/cache.js';
+import {
+  JellyfinQuickConnectRepository,
+  type QuickConnectApproval,
+  type QuickConnectEntry,
+  type QuickConnectSecretEntry,
+} from '../db/repositories/jellyfin-quick-connect.js';
 import {
   decryptString,
   encryptString,
@@ -121,103 +126,55 @@ export function extractAuth(req: AuthInput): {
   };
 }
 
-export interface QuickConnectEntry {
-  secret: string;
-  code: string;
-  deviceId: string;
-  deviceName: string;
-  appName: string;
-  appVersion: string;
-  dateAdded: string;
-  uuid?: string;
-  encryptedPassword?: string;
-  /** Exact profile and PIN tag at approval; empty profile id means owner. */
-  profile?: string;
-  pinTag?: string;
-}
-
-const QUICK_CONNECT_TTL = 10 * 60;
-const quickConnect = Cache.getInstance<string, QuickConnectEntry>(
-  'jellyfin-quickconnect',
-  10_000
-);
+export type {
+  QuickConnectEntry,
+  QuickConnectSecretEntry,
+} from '../db/repositories/jellyfin-quick-connect.js';
 
 export async function quickConnectInitiate(
   client: ClientInfo
-): Promise<QuickConnectEntry> {
-  let code = '';
+): Promise<QuickConnectSecretEntry> {
+  await JellyfinQuickConnectRepository.prune();
   for (let attempt = 0; attempt < 5; attempt++) {
-    code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    if (!(await quickConnect.get(`code:${code}`).catch(() => undefined))) break;
+    const entry: QuickConnectSecretEntry = {
+      secret: randomBytes(24).toString('base64url'),
+      code: String(randomInt(0, 1_000_000)).padStart(6, '0'),
+      deviceId: client.deviceId,
+      deviceName: client.device,
+      appName: client.name,
+      appVersion: client.version,
+      dateAdded: new Date().toISOString(),
+    };
+    if (await JellyfinQuickConnectRepository.issue(entry)) return entry;
   }
-  const entry: QuickConnectEntry = {
-    secret: randomBytes(24).toString('base64url'),
-    code,
-    deviceId: client.deviceId,
-    deviceName: client.device,
-    appName: client.name,
-    appVersion: client.version,
-    dateAdded: new Date().toISOString(),
-  };
-  await Promise.all([
-    quickConnect.set(`secret:${entry.secret}`, entry, QUICK_CONNECT_TTL, true),
-    quickConnect.set(`code:${code}`, entry, QUICK_CONNECT_TTL, true),
-  ]);
-  return entry;
+  throw new Error('Could not start Quick Connect. Try again shortly.');
 }
 
 export function quickConnectBySecret(
   secret: string
-): Promise<QuickConnectEntry | undefined> {
-  return quickConnect.get(`secret:${secret}`).catch(() => undefined);
+): Promise<QuickConnectSecretEntry | undefined> {
+  return JellyfinQuickConnectRepository.bySecret(secret);
 }
 
 export function quickConnectByCode(
   code: string
 ): Promise<QuickConnectEntry | undefined> {
-  return quickConnect.get(`code:${code}`).catch(() => undefined);
+  return JellyfinQuickConnectRepository.byCode(code);
 }
 
-export async function quickConnectAuthorize(
+export function quickConnectAuthorize(
   code: string,
-  credentials: {
-    uuid: string;
-    encryptedPassword: string;
-    profile: string;
-    pinTag: string;
-  }
+  approval: QuickConnectApproval
 ): Promise<QuickConnectEntry | null> {
-  const entry = await quickConnectByCode(code);
-  if (!entry || entry.uuid) return null;
-  const authorised: QuickConnectEntry = { ...entry, ...credentials };
-  await Promise.all([
-    quickConnect.set(
-      `secret:${entry.secret}`,
-      authorised,
-      QUICK_CONNECT_TTL,
-      true
-    ),
-    quickConnect.set(`code:${code}`, authorised, QUICK_CONNECT_TTL, true),
-  ]);
-  return authorised;
+  return JellyfinQuickConnectRepository.approve(code, approval);
 }
 
-/** Claims a validated approval once, using the cache backend's delete result. */
-export async function quickConnectConsume(
-  approval: QuickConnectEntry
+export function quickConnectConsume(
+  approval: QuickConnectSecretEntry
 ): Promise<boolean> {
-  const entry = await quickConnectBySecret(approval.secret);
-  if (
-    !entry?.uuid ||
-    !entry.encryptedPassword ||
-    entry.code !== approval.code ||
-    entry.uuid !== approval.uuid ||
-    entry.encryptedPassword !== approval.encryptedPassword ||
-    entry.profile !== approval.profile ||
-    entry.pinTag !== approval.pinTag
-  )
-    return false;
-  if (!(await quickConnect.delete(`secret:${entry.secret}`))) return false;
-  await quickConnect.delete(`code:${entry.code}`).catch(() => undefined);
-  return true;
+  return JellyfinQuickConnectRepository.consume(approval);
+}
+
+export function pruneQuickConnect(): Promise<number> {
+  return JellyfinQuickConnectRepository.prune();
 }

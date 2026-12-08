@@ -79,25 +79,36 @@ function requests(origin: string, fixture: Fixture) {
     expect(response.status).toBe(200);
     return (await response.json()) as SignedIn;
   };
-  const quickCode = async (token: string) => {
-    const pending = await send('/QuickConnect/Initiate');
-    expect(pending.status).toBe(200);
-    const { Code, Secret } = (await pending.json()) as {
-      Code: string;
-      Secret: string;
-    };
-    const approved = await send(
-      '/QuickConnect/Authorize?code=' + Code,
+  const startQuickConnect = async () => {
+    const response = await send('/QuickConnect/Initiate');
+    expect(response.status).toBe(200);
+    return (await response.json()) as { Code: string; Secret: string };
+  };
+  const approveQuickConnect = async (code: string, token: string) => {
+    const response = await send(
+      '/QuickConnect/Authorize?code=' + code,
       token,
       {}
     );
-    expect(approved.status).toBe(200);
-    expect(await approved.json()).toBe(true);
+    expect(response.status).toBe(200);
+    return (await response.json()) as boolean;
+  };
+  const quickCode = async (token: string) => {
+    const { Code, Secret } = await startQuickConnect();
+    expect(await approveQuickConnect(Code, token)).toBe(true);
     return Secret;
   };
   const redeem = (secret: string) =>
     send('/Users/AuthenticateWithQuickConnect', undefined, { Secret: secret });
-  return { send, signIn, authenticate, quickCode, redeem };
+  return {
+    send,
+    signIn,
+    authenticate,
+    quickCode,
+    redeem,
+    startQuickConnect,
+    approveQuickConnect,
+  };
 }
 
 it('changes only the signed-in profile and invalidates HTTP, Quick Connect and WebSocket authorization in a second process', async () => {
@@ -399,7 +410,7 @@ it('retries a cold sibling session across PIN rotation and treats persistent cha
     expect(siblingReply.status).toBe(200);
     expect(await siblingReply.json()).toMatchObject({ Id: sibling.User.Id });
     expect((await peer.send('/Users/Me', viewer.AccessToken)).status).toBe(401);
-    await peer.authenticate('viewer', f.next);
+    const updatedViewer = await peer.authenticate('viewer', f.next);
 
     const churn = async <T>(begin: () => Promise<T>) => {
       await bumpConfig(); // Invalidate the peer's local entry without changing any PIN.
@@ -451,20 +462,29 @@ it('retries a cold sibling session across PIN rotation and treats persistent cha
     expect((await webToken(f.wrong)).status).toBe(401);
     expect((await webToken(f.ownerPin)).status).toBe(200);
 
-    const approval = await peer.quickCode(token);
-    const busyRedemption = await churn(() => peer.redeem(approval));
+    // The code is shared by two processes, and only the first legitimate
+    // approval selects the profile. A temporary busy read leaves it available.
+    const { Code, Secret } = await main.startQuickConnect();
+    const approvals = await Promise.all([
+      main.approveQuickConnect(Code, token),
+      peer.approveQuickConnect(Code, updatedViewer.AccessToken),
+    ]);
+    expect(approvals.filter(Boolean)).toHaveLength(1);
+    const expectedUser = approvals[0] ? sibling.User : updatedViewer.User;
+    const busyRedemption = await churn(() => peer.redeem(Secret));
     expect(busyRedemption.status).toBe(503);
     expect(busyRedemption.headers.get('Retry-After')).toBe('1');
     const redemptions = await Promise.all([
-      peer.redeem(approval),
-      peer.redeem(approval),
+      main.redeem(Secret),
+      peer.redeem(Secret),
     ]);
     expect(redemptions.map(({ status }) => status).sort()).toEqual([200, 401]);
     const accepted = redemptions.find(({ status }) => status === 200)!;
     expect(await accepted.json()).toMatchObject({
-      User: { Id: sibling.User.Id },
+      User: { Id: expectedUser.Id },
     });
-    expect((await peer.redeem(approval)).status).toBe(401);
+    expect(await main.approveQuickConnect(Code, token)).toBe(false);
+    expect((await peer.redeem(Secret)).status).toBe(401);
 
     const busy = await churn(() => peer.send('/Users/Me', token));
     expect(busy.status).toBe(503);

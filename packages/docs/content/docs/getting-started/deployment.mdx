@@ -72,3 +72,9 @@ Use Node.js 24 and the version of pnpm declared in the root `package.json`. Foll
 | `ffmpeg` | Remuxes eligible sources or performs explicitly enabled software conversions. Install it in the same runtime, not just on the Docker host. |
 
 See the [runtime packaging notes](https://github.com/isyuricunha/Venaryo/blob/Venaryo/packages/docs/architecture/venaryo-runtime-packaging.md) and [environment reference](/configuration/environment-variables). A bundled binary or a reachable source does not grant permission to use the worker.
+
+### Quick Connect during an upgrade
+
+When upgrading from a version that cached Quick Connect approvals, request a new code on any device that has not finished signing in. Open codes from the previous version do not carry over. This change does not sign out devices that already completed sign-in.
+
+Quick Connect approvals now use the application's shared database. Keep replicas on the same database and version to approve and redeem a code on different replicas. Requests and approvals expire after ten minutes in their respective states; cleanup runs in bounded batches.
