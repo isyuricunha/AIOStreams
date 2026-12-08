@@ -12,7 +12,8 @@ const CLIENT_REASONS = [
 ] as const;
 type ClientReason = (typeof CLIENT_REASONS)[number];
 
-export type PlaybackMode = 'direct' | 'remux' | 'transcode' | 'unknown';
+export type PlaybackMode =
+  'direct' | 'proxy' | 'remux' | 'transcode' | 'unknown';
 export type PlaybackReason =
   | ClientReason
   | 'direct-plan'
@@ -39,6 +40,7 @@ export type PlaybackReason =
   | 'no-compatible-source'
   | 'placeholder'
   | 'direct-delivery-error'
+  | 'device-compatible-relay'
   | 'device-compatible-remux'
   | 'automatic-remux'
   | 'software-audio'

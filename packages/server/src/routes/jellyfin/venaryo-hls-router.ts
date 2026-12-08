@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
+import type { ProgressiveHttpReader } from '@aiostreams/core';
+import { relayRange, openRelayRange } from './venaryo-progressive-relay.js';
 import { Router, type Request, type Response } from 'express';
 import {
   VenaryoPlaybackSessions,
@@ -22,6 +24,7 @@ export interface VenaryoNamedPlayRequest {
   readonly target: Target;
   readonly deviceProfile: object;
   readonly audioStreamIndex?: number;
+  readonly directRelay?: true;
 }
 
 export interface VenaryoAutomaticPlayRequest {
@@ -77,11 +80,12 @@ export interface VenaryoAutomaticMediaSource {
 
 export interface VenaryoPreparedSource {
   readonly target: Target;
-  readonly container: 'mpegts';
+  readonly container: 'mpegts' | 'mp4';
+  readonly direct?: ProgressiveHttpReader;
   readonly automaticMediaSource?: VenaryoAutomaticMediaSource;
   /** Verified exact input duration, not title metadata. */
   readonly runtimeTicks?: number;
-  start(signal: AbortSignal, expiresAt: number): Promise<HlsJob> | HlsJob;
+  start?(signal: AbortSignal, expiresAt: number): Promise<HlsJob> | HlsJob;
   /** Only needed when preparation opened scoped resources beyond the job itself. */
   release?(): Promise<void>;
 }
@@ -120,16 +124,20 @@ interface Entry {
   readonly prepared: VenaryoPreparedSource;
   readonly mountPath: string;
   readonly revision: string;
+  readonly entitlement: VenaryoWebEntitlement;
   readonly controller: AbortController;
   readonly expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   job?: Promise<HlsJob>;
   workerLease?: NonNullable<HlsJob['lease']>;
   artifact?: Artifact;
+  activeRelayReads?: number;
+  relayStarted?: true;
 }
 
 const ID = /^[0-9a-f]{32}$/;
 const TS_ASSET = /^(?:index\.m3u8|segment-\d{6}\.ts)$/;
+const DIRECT_ASSET = 'source.mp4';
 const PREPARED_IDLE_MS = 120_000;
 // Cover arrivals still in request parsing without changing native token lifetime.
 const LOGOUT_HANDOFF_MS = 120_000;
@@ -143,6 +151,7 @@ const PREPARE_FIELDS = new Set([
   'IsPlayback',
   'VenaryoWebHls',
   'VenaryoAutomaticMediated',
+  'VenaryoDirectRelay',
   'MediaSourceId',
   'DeviceProfile',
   'AudioStreamIndex',
@@ -179,7 +188,8 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
     if (
       body.VenaryoAutomaticMediated !== true ||
       Object.hasOwn(body, 'MediaSourceId') ||
-      Object.hasOwn(body, 'AudioStreamIndex')
+      Object.hasOwn(body, 'AudioStreamIndex') ||
+      Object.hasOwn(body, 'VenaryoDirectRelay')
     )
       return undefined;
     return {
@@ -191,6 +201,8 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
     typeof body.MediaSourceId !== 'string' ||
     !ID.test(body.MediaSourceId) ||
     body.MediaSourceId === itemId ||
+    (Object.hasOwn(body, 'VenaryoDirectRelay') &&
+      body.VenaryoDirectRelay !== true) ||
     (body.AudioStreamIndex !== undefined &&
       (!Number.isSafeInteger(body.AudioStreamIndex) ||
         body.AudioStreamIndex < 0))
@@ -202,6 +214,7 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
       target: { itemId, sourceId: body.MediaSourceId },
       deviceProfile: body.DeviceProfile,
       audioStreamIndex: body.AudioStreamIndex,
+      ...(body.VenaryoDirectRelay === true && { directRelay: true as const }),
     },
   };
 }
@@ -411,7 +424,17 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
             );
       if (
         !prepared ||
-        prepared.container !== 'mpegts' ||
+        (prepared.container === 'mp4'
+          ? play.kind !== 'named' ||
+            play.request.directRelay !== true ||
+            !prepared.direct ||
+            prepared.start !== undefined ||
+            !Number.isSafeInteger(prepared.direct.size) ||
+            prepared.direct.size < 1
+          : prepared.container !== 'mpegts' ||
+            !prepared.start ||
+            prepared.direct !== undefined ||
+            (play.kind === 'named' && play.request.directRelay === true)) ||
         (play.kind === 'named'
           ? prepared.target.itemId !== play.request.target.itemId ||
             prepared.target.sourceId !== play.request.target.sourceId
@@ -468,6 +491,11 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         prepared,
         mountPath: req.baseUrl,
         revision: verified.revision,
+        entitlement: {
+          uuid: verified.owner.uuid,
+          profileId: verified.owner.profile.id,
+          revision: verified.revision,
+        },
         controller,
         expiresAt: performance.now() + options.sessionTtlMs,
         timer: setTimeout(
@@ -492,7 +520,14 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
         }
       }
       res.append('Set-Cookie', web.setCookie).json({
-        TranscodingUrl: resource.manifestPath,
+        ...(prepared.container === 'mp4'
+          ? {
+              VenaryoDirectUrl: resource.manifestPath.replace(
+                /index\.m3u8$/,
+                DIRECT_ASSET
+              ),
+            }
+          : { TranscodingUrl: resource.manifestPath }),
         PlaySessionId: resource.playSessionId,
         ...(play.kind === 'named' &&
           Number.isSafeInteger(prepared.runtimeTicks) &&
@@ -518,6 +553,17 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       settled.resolve();
     }
   });
+
+  function touchRelay(entry: Entry) {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(
+      () => void remove(entry),
+      Math.min(
+        PREPARED_IDLE_MS,
+        Math.max(0, entry.expiresAt - performance.now())
+      )
+    ).unref();
+  }
 
   router.post(`${sessionPath}/Lease`, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -572,6 +618,8 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.status(404).end();
       return;
     }
+    if (entry.prepared.container === 'mp4' && entry.relayStarted)
+      touchRelay(entry);
     res.append('Set-Cookie', web.setCookie).status(204).end();
   });
 
@@ -603,7 +651,9 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       !resource ||
       !entry ||
       typeof asset !== 'string' ||
-      !TS_ASSET.test(asset)
+      (entry.prepared.container === 'mp4'
+        ? asset !== DIRECT_ASSET
+        : !TS_ASSET.test(asset))
     ) {
       res.status(404).end();
       return;
@@ -628,6 +678,78 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.status(404).end();
       return;
     }
+    if (entry.prepared.container === 'mp4') {
+      const reader = entry.prepared.direct!;
+      // If-Range needs a representation validator advertised to this browser.
+      // We intentionally advertise no validator, so ignore that conditional range.
+      const range = relayRange(
+        reader.size,
+        req.method === 'HEAD' || req.get('If-Range')
+          ? undefined
+          : req.get('Range')
+      );
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (!range) {
+        res.setHeader('Content-Range', `bytes */${reader.size}`);
+        res.status(416).end();
+        return;
+      }
+      const length = range.end - range.start;
+      if ((entry.activeRelayReads ?? 0) >= 2) {
+        res.status(503).end();
+        return;
+      }
+      entry.activeRelayReads = (entry.activeRelayReads ?? 0) + 1;
+      const requestController = controllerFor(res);
+      const signal = AbortSignal.any([
+        entry.controller.signal,
+        requestController.signal,
+      ]);
+      let stream: Readable | undefined;
+      try {
+        if (req.method !== 'HEAD') {
+          stream = await openRelayRange(reader, range, signal, async () => {
+            const current =
+              !signal.aborted &&
+              entries.get(resource.playSessionId) === entry &&
+              performance.now() < entry.expiresAt &&
+              (await options.isCurrent(entry.entitlement)) === true;
+            if (!current && !requestController.signal.aborted)
+              void remove(entry);
+            return current && !signal.aborted;
+          });
+          if (!(await allowed()) || signal.aborted) {
+            stream.destroy();
+            res.status(404).end();
+            return;
+          }
+          entry.relayStarted = true;
+          touchRelay(entry);
+        }
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Content-Disposition', 'inline');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        res.setHeader('Content-Length', length);
+        if (range.partial) {
+          res.status(206);
+          res.setHeader(
+            'Content-Range',
+            `bytes ${range.start}-${range.end - 1}/${reader.size}`
+          );
+        }
+        if (stream) await pipeline(stream, res);
+        else res.end();
+      } catch {
+        if (res.headersSent) res.destroy();
+        else res.status(503).end();
+      } finally {
+        stream?.destroy();
+        entry.activeRelayReads--;
+      }
+      return;
+    }
     try {
       if (!entry.artifact) {
         if (!entry.job && req.method === 'GET' && asset === 'index.m3u8') {
@@ -639,7 +761,7 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
           entry.job = Promise.resolve().then(async () => {
             if (entry.controller.signal.aborted)
               throw new Error('Playback ended');
-            const job = await entry.prepared.start(
+            const job = await entry.prepared.start!(
               entry.controller.signal,
               entry.expiresAt
             );

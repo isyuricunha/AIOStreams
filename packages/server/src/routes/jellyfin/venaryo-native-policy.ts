@@ -269,6 +269,48 @@ function transcodableAudio(audio: ExactSourceTrack): boolean {
   );
 }
 
+/** Original-byte relay is deliberately narrower than the client's general codec
+ * advertisement: an actual progressive MP4, one H.264 video, zero or one AAC
+ * audio track. It never rewrites, drops, or changes a track. The browser remains
+ * the final authority for decoding; the next attempt may request HLS instead. */
+export function venaryoDirectRelayPlan(
+  observation: ExactSourceObservation,
+  deviceProfile: unknown,
+  audioStreamIndex?: number
+): 'mp4' | undefined {
+  if (observation.container !== 'mp4') return;
+  const tracks = selectTracks(observation, audioStreamIndex);
+  if (
+    !tracks ||
+    observation.tracks.filter((track) => track.type === 'audio').length > 1
+  )
+    return;
+  const { video, audio } = tracks;
+  if (
+    video.codec !== 'h264' ||
+    video.pixelFormat !== 'yuv420p' ||
+    (audio && !copiedAac(audio))
+  )
+    return;
+  const profile = normalizeJellyfinPlaybackProfile(deviceProfile);
+  if (
+    profile.hasUnresolvedConstraints ||
+    profile.maxStaticBitrate !== undefined ||
+    profile.maxStreamingBitrate !== undefined ||
+    !profile.capabilities.direct
+  )
+    return;
+  const direct = profile.capabilities.direct.filter(
+    (row) => row.container === 'mp4' && row.video !== '*' && row.audio !== '*'
+  );
+  const plan = planPlayback(
+    { container: observation.container, video, audio },
+    { direct },
+    {}
+  );
+  return plan.mode === 'direct' ? 'mp4' : undefined;
+}
+
 /** Initial route supports exact TS copy with independently measured SDR and audio facts only. */
 export function venaryoInitialPlan(
   observation: ExactSourceObservation,

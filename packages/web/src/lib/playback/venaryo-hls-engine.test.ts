@@ -313,3 +313,58 @@ test('closing a mediated-only preparation aborts it and releases a late result',
   assert.deepEqual(h.loads, []);
   assert.equal(h.released, 1);
 });
+
+test('startup network failure tries original bytes through the relay, then conversion exactly once if it fails', async () => {
+  const loads: EngineFile[] = [];
+  const events: EngineEvent[] = [];
+  const attempts: (boolean | undefined)[] = [];
+  let send: (event: EngineEvent) => void = () => {};
+  let released = 0;
+  const inner: EngineFactory = (emit) => {
+    send = emit;
+    return {
+      load: (f) => loads.push(f),
+      close() {},
+      setPaused() {},
+      seek() {},
+      setVolume() {},
+      setAudio() {},
+      setSubtitle() {},
+      setSubtitles() {},
+    };
+  };
+  const engine = venaryoHlsFallback(
+    inner,
+    async (_file, _signal, _lost, skipRelay) => {
+      attempts.push(skipRelay);
+      return {
+        url: skipRelay
+          ? 'https://video.example.test/index.m3u8'
+          : 'https://video.example.test/source.mp4',
+        ...(!skipRelay && { delivery: 'proxy' as const }),
+        async close() {
+          released++;
+        },
+      };
+    }
+  )((e) => events.push(e), {});
+  engine.load(file);
+  send({
+    type: 'failed',
+    error: 'network',
+    diagnostic: { reason: 'native-network' },
+  });
+  await tick();
+  assert.equal(loads[1].url, 'https://video.example.test/source.mp4');
+  assert.equal(loads[1].source.Container, 'mp4');
+  assert.equal(loads[1].headers, undefined);
+  send(unsupported);
+  await tick();
+  assert.equal(loads[2].url, 'https://video.example.test/index.m3u8');
+  assert.deepEqual(attempts, [false, true]);
+  assert.equal(released, 1);
+  send(start);
+  assert.equal(events.at(-1)?.type, 'state');
+  engine.close();
+  assert.equal(released, 2);
+});

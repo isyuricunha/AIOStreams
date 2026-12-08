@@ -44,6 +44,7 @@ import {
   venaryoVideoEncodePlan,
   venaryoVideoEncodeRequest,
   venaryoInitialPlan,
+  venaryoDirectRelayPlan,
 } from './venaryo-native-policy.js';
 
 const record: MediaSourceRecord = {
@@ -111,6 +112,59 @@ const device = {
 };
 
 describe('native Venaryo eligibility', () => {
+  it('relays only exact compatible MP4 bytes with an explicit browser codec profile', () => {
+    const native = {
+      DirectPlayProfiles: [
+        {
+          Type: 'Video',
+          Container: 'mp4',
+          VideoCodec: 'h264',
+          AudioCodec: 'aac',
+        },
+      ],
+    };
+    expect(venaryoDirectRelayPlan(measured, native)).toBe('mp4');
+    expect(venaryoDirectRelayPlan(measured, device)).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(measured, {
+        DirectPlayProfiles: [{ Type: 'Video' }],
+      })
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(measured, {
+        ...native,
+        MaxStreamingBitrate: 1000000,
+      })
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(
+        { ...measured, container: 'mkv', format: 'matroska' },
+        native
+      )
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(
+        {
+          ...measured,
+          tracks: [...measured.tracks, { ...measured.tracks[1], index: 2 }],
+        },
+        native
+      )
+    ).toBeUndefined();
+    expect(
+      venaryoDirectRelayPlan(
+        {
+          ...measured,
+          tracks: [
+            { ...measured.tracks[0], codec: 'hevc' },
+            measured.tracks[1],
+          ],
+        },
+        native
+      )
+    ).toBeUndefined();
+  });
+
   it('accepts server-resolved HTTP(S) files, preserving signed queries and rejecting other source types', () => {
     expect(publicVenaryoSource(record)).toBe(record.url);
     expect(

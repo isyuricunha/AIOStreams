@@ -564,3 +564,33 @@ test('a rejected automatic renewal emits lost only if the caller is still playin
     );
   }
 });
+
+test('direct relay accepts only the exact same-origin scoped MP4 asset', async () => {
+  const io = harness((request) =>
+    request.method === 'POST'
+      ? Response.json({
+          VenaryoDirectUrl: path + '/source.mp4',
+          PlaySessionId: grant,
+        })
+      : new Response(null, { status: 204 })
+  );
+  const handle = await openVenaryoHls({ ...initial, directRelay: true }, io);
+  assert.equal(handle?.url, base + path + '/source.mp4');
+  assert.equal(handle?.delivery, 'proxy');
+  assert.equal((await io.calls[0].json()).VenaryoDirectRelay, true);
+  await handle?.close();
+  assert.equal(io.calls[1].url, base + path);
+  for (const bad of [
+    'https://provider.example.test/source.mp4',
+    path + '/source.mp4?token=secret',
+    path + '/index.m3u8',
+  ]) {
+    const invalid = harness(() =>
+      Response.json({ VenaryoDirectUrl: bad, PlaySessionId: grant })
+    );
+    assert.equal(
+      await openVenaryoHls({ ...initial, directRelay: true }, invalid),
+      undefined
+    );
+  }
+});

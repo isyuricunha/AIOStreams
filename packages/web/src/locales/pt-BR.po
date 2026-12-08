@@ -5644,11 +5644,6 @@ msgstr "Este aplicativo decodifica o áudio Dolby e DTS por conta própria, o qu
 msgid "This browser"
 msgstr "Este navegador"
 
-#. Follows "Playback failed:"
-#: src/lib/playback/video.ts
-msgid "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
-msgstr "este navegador não consegue reproduzir esta versão. Nada é convertido no servidor, então tente outra versão, um player externo ou o aplicativo para desktop."
-
 #: src/lib/playback/shaders.ts
 msgid "This browser keeps no files for this site."
 msgstr "Este navegador não salva arquivos deste site."
@@ -5777,6 +5772,11 @@ msgstr "Este trailer não foi reproduzido: {failure}"
 #: src/app/trailer/page.tsx
 msgid "This trailer is gone."
 msgstr "Este trailer não está mais disponível."
+
+#. Follows "Playback failed:"
+#: src/lib/playback/video.ts
+msgid "this version could not be played with the available playback methods. Try another version or player."
+msgstr "não foi possível reproduzir esta versão com os métodos de reprodução disponíveis. Tente outra versão ou player."
 
 #: src/app/player/page.tsx
 #, fuzzy

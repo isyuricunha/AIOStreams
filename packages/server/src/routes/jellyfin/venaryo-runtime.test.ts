@@ -261,6 +261,7 @@ describe('Venaryo server runtime composition', () => {
     expect(Object.keys(open)).toEqual([
       'softwareCandidate',
       'observe',
+      'relay',
       'start',
     ]);
     const software: VenaryoSoftwareCandidateRequest = {
@@ -324,6 +325,27 @@ describe('Venaryo server runtime composition', () => {
       observedReader.open(0, 4, playback.signal)
     ).rejects.toMatchObject({ code: 'closed' });
     expect(() => open.start(plan)).toThrow('closed');
+  });
+
+  it('exposes original bytes only after exact observation and never starts a worker', async () => {
+    const runtime = create()!;
+    const setup = new AbortController();
+    const open = await runtime.openSource(source, setup.signal);
+    expect(() => open.relay!()).toThrow('unobserved-source');
+    await open.observe();
+    const relay = open.relay!();
+    expect(relay.size).toBe(16);
+    expect(Object.keys(relay)).toEqual(['size', 'open']);
+    const stream = await relay.open(0, 4, new AbortController().signal);
+    expect(await stream.toArray()).toEqual(['test']);
+    expect(calls.start).not.toHaveBeenCalled();
+    expect(() => open.start(plan)).toThrow('source-in-use');
+    expect(() => open.relay!()).toThrow('source-in-use');
+    setup.abort();
+    await expect(
+      relay.open(0, 4, new AbortController().signal)
+    ).rejects.toMatchObject({ code: 'cancelled' });
+    await runtime.close();
   });
 
   it('passes only the exact selected observed video to the encoding worker', async () => {

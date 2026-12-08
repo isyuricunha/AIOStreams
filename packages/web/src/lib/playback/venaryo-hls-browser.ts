@@ -57,7 +57,7 @@ export function venaryoBrowserPlayback(
 ): EngineFactory {
   return venaryoHlsFallback(
     browser,
-    async (file, signal, onLeaseFailure) => {
+    async (file, signal, onLeaseFailure, skipRelay) => {
       const el = video();
       if (
         !enabled ||
@@ -72,6 +72,31 @@ export function venaryoBrowserPlayback(
       }
       const itemId = file.item.Id;
       if (!itemId) return undefined;
+      // Prefer original bytes over container/codec conversion, independent
+      // of HLS support. Only advertise an actual browser MP4 codec check.
+      if (!skipRelay && el.canPlayType(H264_AAC) && !signal.aborted) {
+        const relay = await openVenaryoHls({
+          client,
+          pageUrl: window.location.href,
+          enabled: true,
+          itemId,
+          source: file.source,
+          directRelay: true,
+          deviceProfile: {
+            DirectPlayProfiles: [
+              {
+                Type: 'Video',
+                Container: 'mp4',
+                VideoCodec: 'h264',
+                AudioCodec: 'aac',
+              },
+            ],
+          },
+          signal,
+          onLeaseFailure,
+        });
+        if (relay) return relay;
+      }
       // Preserve the legacy native-first lane for exact/named playback.
       if (
         ((file.source.VenaryoRequiresMediation ||

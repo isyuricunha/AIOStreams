@@ -5623,11 +5623,6 @@ msgstr ""
 msgid "This browser"
 msgstr ""
 
-#. Follows "Playback failed:"
-#: src/lib/playback/video.ts
-msgid "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
-msgstr ""
-
 #: src/lib/playback/shaders.ts
 msgid "This browser keeps no files for this site."
 msgstr ""
@@ -5750,6 +5745,11 @@ msgstr ""
 
 #: src/app/trailer/page.tsx
 msgid "This trailer is gone."
+msgstr ""
+
+#. Follows "Playback failed:"
+#: src/lib/playback/video.ts
+msgid "this version could not be played with the available playback methods. Try another version or player."
 msgstr ""
 
 #: src/app/player/page.tsx

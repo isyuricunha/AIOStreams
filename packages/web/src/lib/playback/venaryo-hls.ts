@@ -32,6 +32,7 @@ interface PreparationOptions {
 export interface VenaryoHlsRequest extends PreparationOptions {
   /** VenaryoWebHls from authenticated System/Info, not the public server info. */
   readonly capability?: unknown;
+  readonly directRelay?: true;
   readonly source: ChosenSource;
   readonly audioStreamIndex?: number;
   /** Let the existing player handle fallback; no new source is chosen here. */
@@ -50,6 +51,7 @@ export interface AutomaticVenaryoHlsPlayback extends VenaryoHlsPlayback {
 export interface VenaryoHlsPlayback {
   readonly url: string;
   readonly runtimeTicks?: number;
+  readonly delivery?: 'proxy';
   /** Best-effort release. This grant is not a Jellyfin playback reporting session. */
   close(): Promise<void>;
 }
@@ -173,20 +175,30 @@ function authenticatedRequests(
 function exactSessionPath(
   body: unknown,
   itemId: string,
-  sourceId: string
+  sourceId: string,
+  directRelay?: true
 ): string | undefined {
   if (
     !body ||
     typeof body !== 'object' ||
     !('PlaySessionId' in body) ||
     typeof body.PlaySessionId !== 'string' ||
-    !ID.test(body.PlaySessionId) ||
-    !('TranscodingUrl' in body)
+    !ID.test(body.PlaySessionId)
   ) {
     return undefined;
   }
   const session = `/Videos/${itemId}/Venaryo/${sourceId}/${body.PlaySessionId}`;
-  if (body.TranscodingUrl === session + '/index.m3u8') return session;
+  if (directRelay) {
+    if (
+      'VenaryoDirectUrl' in body &&
+      body.VenaryoDirectUrl === session + '/source.mp4'
+    )
+      return session;
+  } else if (
+    'TranscodingUrl' in body &&
+    body.TranscodingUrl === session + '/index.m3u8'
+  )
+    return session;
 }
 
 /** Prepare cookie-only HLS for exactly one source, or leave legacy playback untouched. */
@@ -215,7 +227,12 @@ export async function openVenaryoHls(
     return undefined;
   const opened = await prepareVenaryoHls(
     options,
-    { sourceId, audioStreamIndex, capability: options.capability },
+    {
+      sourceId,
+      audioStreamIndex,
+      capability: options.capability,
+      directRelay: options.directRelay,
+    },
     transport,
     options.onLeaseFailure
   );
@@ -223,6 +240,7 @@ export async function openVenaryoHls(
     opened && {
       url: opened.url,
       close: opened.close,
+      ...(opened.delivery && { delivery: opened.delivery }),
       ...(opened.runtimeTicks !== undefined && {
         runtimeTicks: opened.runtimeTicks,
       }),
@@ -404,7 +422,12 @@ export async function openAutomaticVenaryoHls(
 async function prepareVenaryoHls(
   options: PreparationOptions,
   named:
-    | { sourceId: string; audioStreamIndex?: number; capability?: unknown }
+    | {
+        sourceId: string;
+        audioStreamIndex?: number;
+        capability?: unknown;
+        directRelay?: true;
+      }
     | undefined,
   transport: BrowserTransport,
   onLeaseFailure: () => void
@@ -479,6 +502,7 @@ async function prepareVenaryoHls(
       ...(named
         ? {
             MediaSourceId: named.sourceId,
+            ...(named.directRelay && { VenaryoDirectRelay: true }),
             ...(named.audioStreamIndex !== undefined && {
               AudioStreamIndex: named.audioStreamIndex,
             }),
@@ -493,7 +517,7 @@ async function prepareVenaryoHls(
   const sourceId = named ? named.sourceId : receivedId;
   const session =
     typeof sourceId === 'string' && ID.test(sourceId) && sourceId !== itemId
-      ? exactSessionPath(body, itemId, sourceId)
+      ? exactSessionPath(body, itemId, sourceId, named?.directRelay)
       : undefined;
   if (
     !session ||
@@ -546,7 +570,8 @@ async function prepareVenaryoHls(
   schedule();
   const runtimeTicks = object(body)?.VenaryoRuntimeTicks;
   return {
-    url: sessionUrl + '/index.m3u8',
+    url: sessionUrl + (named?.directRelay ? '/source.mp4' : '/index.m3u8'),
+    ...(named?.directRelay && { delivery: 'proxy' as const }),
     ...(named && index(runtimeTicks) && runtimeTicks > 0 && { runtimeTicks }),
     sourceId,
     close,

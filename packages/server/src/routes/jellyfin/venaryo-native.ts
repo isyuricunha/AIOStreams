@@ -43,6 +43,7 @@ import {
   type VenaryoAudioOnlyPlan,
   type VenaryoVideoEncodePlan,
   venaryoInitialPlan,
+  venaryoDirectRelayPlan,
   VENARYO_PUBLIC_CREDENTIAL_SCOPE,
 } from './venaryo-native-policy.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
@@ -207,6 +208,30 @@ export function initializeVenaryoPlayback(): void {
           Number.isSafeInteger(measuredTicks) && measuredTicks > 0
             ? measuredTicks
             : undefined;
+        if (request.directRelay) {
+          // Public source only. Existing protected private delivery is separate.
+          if (
+            sourceScope(url) !== VENARYO_PUBLIC_CREDENTIAL_SCOPE ||
+            !lease.relay ||
+            !venaryoDirectRelayPlan(
+              observed,
+              request.deviceProfile,
+              request.audioStreamIndex
+            )
+          )
+            return unavailable('mediated-no-plan');
+          playbackLogs.attempt(
+            'proxy',
+            'device-compatible-relay',
+            verifiedSource
+          )('selected');
+          return {
+            target: request.target,
+            container: 'mp4',
+            runtimeTicks,
+            direct: lease.relay(),
+          };
+        }
         const remux = venaryoInitialPlan(
           observed,
           request.deviceProfile,

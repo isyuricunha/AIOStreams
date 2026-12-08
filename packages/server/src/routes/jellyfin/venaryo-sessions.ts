@@ -81,7 +81,8 @@ const WEB_HLS_REFRESH_GRACE_MS = 10_000;
 const WEB_HLS_COOKIE_VALUE = /^[0-9a-f]{64}$/;
 // Only mounts without configuration credentials in the path are supported.
 const WEB_HLS_MOUNT = /^\/jellyfin(?:\/(?:p|u)\/[a-z0-9][a-z0-9_-]{0,63})?$/;
-const HLS_ASSET = /^(?:index\.m3u8|init\.mp4|segment-\d{6}\.(?:ts|m4s))$/;
+const HLS_ASSET =
+  /^(?:index\.m3u8|source\.mp4|init\.mp4|segment-\d{6}\.(?:ts|m4s))$/;
 
 function tokenHash(token: string): Buffer {
   return createHash('sha256').update(token).digest();

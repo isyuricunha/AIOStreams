@@ -120,7 +120,7 @@ const browserCannot = () =>
   t({
     comment: 'Follows "Playback failed:"',
     message:
-      'this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app.',
+      'this version could not be played with the available playback methods. Try another version or player.',
   });
 
 const streamStopped = () =>

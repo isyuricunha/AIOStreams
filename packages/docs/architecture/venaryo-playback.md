@@ -81,3 +81,8 @@ Only a numeric HTTP error status supplied by an actual HLS network failure is
 reported. No source URLs, headers, provider messages, or raw viewer/session/item
 identifiers enter the log. If no receipt arrives or the client goes offline,
 you may only see the selection.
+
+
+### Original-byte HTTPS relay
+
+When the built-in browser rejects a finite, public source, named preparation can first request a protected original-byte relay. It is deliberately limited to exact FFprobe-verified progressive MP4 with H.264 video and zero or one compatible AAC audio track, and an explicit browser codec profile. The server returns a same-origin, session-scoped MP4 asset, never a raw URL submitted by the client. No FFmpeg encoding or remux job is started. The existing reader enforces representation stability, restricted DNS, redirect and header policies; sequential inputs remain subject to existing limits. Delivery supports full and single byte ranges, normalizes MIME and disposition, rejects multi-range requests and bounds each upstream read. Cookie access, profile entitlement, lease renewal, expiry and logout follow the managed playback session rules. On startup failure, the browser retires the relay and tries existing managed HLS conversion once. Other formats and running playback recovery remain subject to the existing compatibility and failover constraints.

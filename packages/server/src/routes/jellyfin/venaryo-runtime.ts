@@ -28,6 +28,8 @@ import {
 } from './venaryo-software-planning.js';
 
 export interface VenaryoOpenSource {
+  /** Verified original-byte reader. No FFmpeg job is started. */
+  relay?(): ProgressiveHttpReader;
   /** Advisory only; no route is allowed to execute it on this evidence alone. */
   softwareCandidate(
     request: VenaryoSoftwareCandidateRequest,
@@ -300,6 +302,23 @@ export function createVenaryoRuntime(
           observing = false;
           probes.delete(task);
         }
+      },
+      relay() {
+        assertLeaseOpen();
+        if (started || observing)
+          throw new VenaryoRuntimeError('source-in-use');
+        if (!observation) throw new VenaryoRuntimeError('unobserved-source');
+        started = true;
+        // A sequential response remains bounded by its lease and is unlocked
+        // only when the first authorized media request actually arrives.
+        return Object.freeze({
+          size: reader.size,
+          async open(start: number, end: number, signal: AbortSignal) {
+            assertLeaseOpen(signal);
+            sequential?.enablePlayback();
+            return reader.open(start, end, signal);
+          },
+        });
       },
       start(plan, jobSignal, lease) {
         assertLeaseOpen(jobSignal);

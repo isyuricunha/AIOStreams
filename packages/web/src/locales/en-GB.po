@@ -5624,11 +5624,6 @@ msgstr "This app decodes Dolby and DTS audio itself, which loses Atmos."
 msgid "This browser"
 msgstr "This browser"
 
-#. Follows "Playback failed:"
-#: src/lib/playback/video.ts
-msgid "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
-msgstr "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
-
 #: src/lib/playback/shaders.ts
 msgid "This browser keeps no files for this site."
 msgstr "This browser keeps no files for this site."
@@ -5752,6 +5747,11 @@ msgstr "This trailer didn't play: {failure}"
 #: src/app/trailer/page.tsx
 msgid "This trailer is gone."
 msgstr "This trailer is gone."
+
+#. Follows "Playback failed:"
+#: src/lib/playback/video.ts
+msgid "this version could not be played with the available playback methods. Try another version or player."
+msgstr "this version could not be played with the available playback methods. Try another version or player."
 
 #: src/app/player/page.tsx
 msgid "This version didn't start."

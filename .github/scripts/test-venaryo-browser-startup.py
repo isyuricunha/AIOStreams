@@ -24,11 +24,12 @@ GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
 SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
-    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad"), 1)}
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad", "relay"), 1)}
 NAMES = {v: k for k, v in SOURCES.items()}
 HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
 NAMED_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['named']}/{GRANT}"
 HEADER_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['header']}/{GRANT}"
+RELAY = f"/Videos/{ITEM}/Venaryo/{SOURCES['relay']}/{GRANT}"
 TITLE = {
     "Id": ITEM, "Type": "Movie", "Name": "Synthetic clip", "MediaType": "Video",
     "RunTimeTicks": 40_000_000, "UserData": {}, "MediaStreams": [],
@@ -60,6 +61,9 @@ async def verify(clip, tls, pin):
     available = asyncio.Event()
     origin = ""
     named_renewals = []
+    relay_prepares = []
+    relay_reads = []
+    relay_native_reads = []
     header_prepares = []
     header_media_requests = []
     header_segment_requests = []
@@ -92,6 +96,9 @@ async def verify(clip, tls, pin):
                 await available.wait()
             elif case == "switch":
                 await unblock.wait()
+            elif case == "relay":
+                relay_native_reads.append(True)
+                raise web.HTTPBadGateway()
             elif case in ("invalid", "named"):
                 return web.Response(body=b"invalid clip", content_type="video/mp4")
             return web.FileResponse(clip)
@@ -120,9 +127,19 @@ async def verify(clip, tls, pin):
                 "Path": origin + "/media/" + NAMES[sid], "MediaStreams": [], "VenaryoOfferId": "offer-" + sid,
                 **({"aiostreams": {"id": sid, "type": "http", "name": "Synthetic", "description": "",
                                  "addon": "", "visualTags": [], "audioTags": [], "audioChannels": [],
-                                 "languages": []}} if NAMES[sid] == "named" else {}),
+                                 "languages": []}} if NAMES[sid] in ("named", "relay") else {}),
 
             }]})
+        if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["relay"]:
+            relay_prepares.append(body)
+            assert body.get("VenaryoDirectRelay") is True
+            assert body.get("DeviceProfile", {}).get("DirectPlayProfiles", [])[0]["Container"] == "mp4"
+            return web.json_response({"PlaySessionId": GRANT, "VenaryoDirectUrl": RELAY + "/source.mp4", "VenaryoRuntimeTicks": 40_000_000})
+        if path == RELAY + "/source.mp4":
+            relay_reads.append(req.headers.get("Range"))
+            return web.FileResponse(clip, headers={"Content-Type": "video/mp4", "Content-Disposition": "inline"})
+        if path.endswith("/Venaryo/Prepare") and body.get("VenaryoDirectRelay") is True:
+            raise web.HTTPNotFound()
         if path.endswith("/Venaryo/Prepare") and body.get("VenaryoAutomaticMediated"):
             sid = SOURCES["prepared"]
             return web.json_response({
@@ -253,6 +270,12 @@ async def verify(clip, tls, pin):
             assert named_renewals and not events("named", "") and not events("named", event="fallback")
             await page.close()
 
+            page = await launch(play("relay"))
+            await page.wait_for_function("document.querySelector('video')?.currentTime > 0.2", timeout=20_000)
+            assert relay_native_reads and relay_reads and len(relay_prepares) == 1
+            assert (await page.evaluate("document.querySelector('video').currentSrc")).endswith("/source.mp4")
+            await page.close()
+
             page = await launch(play("header"))
             await page.wait_for_function("document.querySelector('video')?.currentTime > 0.2", timeout=20_000)
             assert header_list_requests and all(header_list_requests)
@@ -334,4 +357,4 @@ if __name__ == "__main__":
         ], check=True)
         tls, pin = synthetic_tls(tmp)
         asyncio.run(verify(clip, tls, pin))
-    print("Verified: header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
+    print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

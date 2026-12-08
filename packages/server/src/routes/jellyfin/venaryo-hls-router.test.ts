@@ -60,6 +60,7 @@ async function harness({
   selectedId = sourceId,
   maxSessions = 2,
   cleanupTimeoutMs,
+  direct = false,
   beforeAuthenticate,
   beforeResolve,
 }: {
@@ -68,6 +69,7 @@ async function harness({
   selectedId?: string;
   maxSessions?: number;
   cleanupTimeoutMs?: number;
+  direct?: boolean;
   beforeAuthenticate?: (viewer: typeof owner) => Promise<void>;
   beforeResolve?: (signal: AbortSignal) => Promise<void>;
 } = {}) {
@@ -145,9 +147,19 @@ async function harness({
     await beforeAuthenticate?.(viewer);
     return { owner: viewer, snapshot, revision: 'revision-one' };
   });
+  const bytes = Buffer.from('fixture-media-representation');
+  const readRelay = vi.fn(async (start: number, end: number) =>
+    Readable.from([bytes.subarray(start, end)])
+  );
   const prepareExactSource = vi.fn(
     async (_proof: unknown, _play: unknown, signal: AbortSignal) => {
       await beforeResolve?.(signal);
+      if (direct)
+        return {
+          target: { itemId, sourceId: selectedId },
+          container: 'mp4' as const,
+          direct: { size: bytes.length, open: readRelay },
+        };
       return exact
         ? {
             target: { itemId, sourceId: selectedId },
@@ -233,6 +245,8 @@ async function harness({
   return {
     web,
     prepare,
+    bytes,
+    readRelay,
     grant,
     start,
     release,
@@ -676,5 +690,68 @@ describe('private automatic mediated remux in the existing Prepare action', () =
       expect(invalid.start).not.toHaveBeenCalled();
       expect(invalid.prepareAutomatic.mock.calls[0][2].aborted).toBe(true);
     }
+  });
+});
+
+describe('authenticated original-byte relay', () => {
+  it('requires a named relay grant, serves exact bytes and denies HLS assets and foreign authorization', async () => {
+    const h = await harness({ direct: true });
+    expect((await h.prepare()).status).toBe(404);
+    const response = await h.prepare({ ...play, VenaryoDirectRelay: true });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      VenaryoDirectUrl: string;
+      TranscodingUrl?: string;
+    };
+    const cookie = response.headers.get('Set-Cookie')!.split(';', 1)[0];
+    expect(body.TranscodingUrl).toBeUndefined();
+    expect(body.VenaryoDirectUrl).toMatch(/\/source\.mp4$/);
+    expect((await h.web(body.VenaryoDirectUrl)).status).toBe(404);
+    expect(
+      (
+        await h.web(body.VenaryoDirectUrl, {
+          headers: { Cookie: cookie, Authorization: 'Fixture other' },
+        })
+      ).status
+    ).toBe(404);
+    expect(
+      (
+        await h.web(body.VenaryoDirectUrl.replace('source.mp4', 'index.m3u8'), {
+          headers: { Cookie: cookie },
+        })
+      ).status
+    ).toBe(404);
+    const head = await h.web(body.VenaryoDirectUrl, {
+      method: 'HEAD',
+      headers: { Cookie: cookie },
+    });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe(String(h.bytes.length));
+    expect(h.readRelay).not.toHaveBeenCalled();
+    const partial = await h.web(body.VenaryoDirectUrl, {
+      headers: { Cookie: cookie, Range: 'bytes=2-5' },
+    });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('content-range')).toBe(
+      `bytes 2-5/${h.bytes.length}`
+    );
+    expect(partial.headers.get('content-type')).toBe('video/mp4');
+    expect(partial.headers.get('content-disposition')).toBe('inline');
+    expect(
+      Buffer.from(await partial.arrayBuffer()).equals(h.bytes.subarray(2, 6))
+    ).toBe(true);
+    expect(h.start).not.toHaveBeenCalled();
+    const invalid = await h.web(body.VenaryoDirectUrl, {
+      headers: { Cookie: cookie, Range: 'bytes=999-' },
+    });
+    expect(invalid.status).toBe(416);
+    expect(invalid.headers.get('content-range')).toBe(
+      `bytes */${h.bytes.length}`
+    );
+    h.denyRevision();
+    expect(
+      (await h.web(body.VenaryoDirectUrl, { headers: { Cookie: cookie } }))
+        .status
+    ).toBe(404);
   });
 });

@@ -103,6 +103,7 @@ vi.mock('./venaryo-native-policy.js', () => ({
   VENARYO_PUBLIC_CREDENTIAL_SCOPE: 'public-direct',
   publicVenaryoSource: harness.sourceUrl,
   venaryoInitialPlan: harness.baselinePlan,
+  venaryoDirectRelayPlan: () => 'mp4',
   venaryoAutomaticRemuxClient: () => true,
   venaryoAudioOnlyRequest: harness.audioEligibility,
   venaryoAudioOnlyPlan: harness.audioPlan,
@@ -542,7 +543,7 @@ describe('native Venaryo software activation and capacity', () => {
     expect(lease.start).not.toHaveBeenCalled();
     const signal = new AbortController().signal;
     expect(harness.playbackLog).not.toHaveBeenCalled();
-    prepared!.start(signal, 123);
+    prepared!.start!(signal, 123);
     expect(lease.start).toHaveBeenCalledWith(remux, signal, { expiresAt: 123 });
     await Promise.resolve();
     const events = harness.playbackLog.mock.calls.map(([record]) => record);
@@ -575,20 +576,22 @@ describe('native Venaryo software activation and capacity', () => {
     const third = (await prepare())!;
     expect(lease.start).not.toHaveBeenCalled();
     const signal = new AbortController().signal;
-    first.start(signal, 123);
+    first.start!(signal, 123);
     expect(lease.start).toHaveBeenCalledExactlyOnceWith(snd, signal, {
       expiresAt: 123,
     });
-    expect(() => second.start(signal, 124)).toThrow(
+    expect(() => second.start!(signal, 124)).toThrow(
       'software encoding is busy'
     );
     jobs[0].resolve();
     await jobs[0].promise;
-    second.start(signal, 124);
-    expect(() => third.start(signal, 125)).toThrow('software encoding is busy');
+    second.start!(signal, 124);
+    expect(() => third.start!(signal, 125)).toThrow(
+      'software encoding is busy'
+    );
     jobs[1].reject(new Error('fixture failure'));
     await jobs[1].promise.catch(() => {});
-    expect(() => third.start(signal, 125)).not.toThrow();
+    expect(() => third.start!(signal, 125)).not.toThrow();
     jobs[2].resolve();
     await jobs[2].promise;
     expect(lease.start).toHaveBeenCalledTimes(3);
@@ -606,8 +609,8 @@ describe('native Venaryo software activation and capacity', () => {
       done: Promise.resolve(),
     });
     const signal = new AbortController().signal;
-    expect(() => first.start(signal, 123)).toThrow('aggregate busy');
-    expect(() => next.start(signal, 124)).not.toThrow();
+    expect(() => first.start!(signal, 123)).toThrow('aggregate busy');
+    expect(() => next.start!(signal, 124)).not.toThrow();
   });
 });
 
@@ -670,7 +673,7 @@ describe('video conversion honors exact resulting mode', () => {
         signal
       );
       expect(lease.start).not.toHaveBeenCalled();
-      prepared!.start(signal, 121);
+      prepared!.start!(signal, 121);
       expect(lease.start).toHaveBeenCalledExactlyOnceWith(plan, signal, {
         expiresAt: 121,
       });
@@ -698,11 +701,13 @@ describe('video conversion honors exact resulting mode', () => {
       done: Promise.resolve(),
     });
     const signal = new AbortController().signal;
-    audio.start(signal, 121);
-    expect(() => video.start(signal, 121)).toThrow('software encoding is busy');
+    audio.start!(signal, 121);
+    expect(() => video.start!(signal, 121)).toThrow(
+      'software encoding is busy'
+    );
     running.resolve();
     await running.promise;
-    expect(() => video.start(signal, 121)).not.toThrow();
+    expect(() => video.start!(signal, 121)).not.toThrow();
   });
 });
 

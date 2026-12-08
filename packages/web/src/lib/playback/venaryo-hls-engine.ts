@@ -8,12 +8,13 @@ type RendererError = Extract<EngineEvent, { type: 'failed' | 'unplayable' }>;
 type Prepare = (
   file: EngineFile,
   signal: AbortSignal,
-  onLeaseFailure: () => void
+  onLeaseFailure: () => void,
+  skipRelay?: boolean
 ) => Promise<VenaryoHlsPlayback | undefined>;
 
 interface Attempt {
   file: EngineFile;
-  phase: 'original' | 'opening' | 'remux' | 'failed';
+  phase: 'original' | 'opening' | 'remux' | 'proxy' | 'failed';
   tried: boolean;
   started: boolean;
   abort: AbortController;
@@ -70,13 +71,26 @@ export function venaryoHlsFallback(
       }
     }
 
-    async function open(attempt: Attempt, unsupported: Unsupported) {
+    async function open(
+      attempt: Attempt,
+      unsupported: Unsupported,
+      skipRelay = false
+    ) {
       let playback: VenaryoHlsPlayback | undefined;
       try {
-        playback = await prepare(attempt.file, attempt.abort.signal, () =>
-          // Classify only the renderer that actually lost its lease. Keep the
-          // original user-facing error and existing engine/version recovery.
-          failed(attempt, undefined, { reason: 'hls-lease-renewal-failed' })
+        const attemptSignal = attempt.abort.signal;
+        playback = await prepare(
+          attempt.file,
+          attemptSignal,
+          () => {
+            if (attemptSignal.aborted) return;
+            if (attempt.phase === 'proxy') {
+              retryConverted(attempt);
+              return;
+            }
+            failed(attempt, undefined, { reason: 'hls-lease-renewal-failed' });
+          },
+          skipRelay
         );
       } catch {
         // The existing unsupported result remains authoritative.
@@ -102,7 +116,7 @@ export function venaryoHlsFallback(
         }
         return;
       }
-      attempt.phase = 'remux';
+      attempt.phase = playback.delivery === 'proxy' ? 'proxy' : 'remux';
       attempt.remux = playback;
       engine.load({
         ...attempt.file,
@@ -110,15 +124,39 @@ export function venaryoHlsFallback(
         headers: undefined,
         source: {
           ...attempt.file.source,
-          Container: 'ts',
+          Container: playback.delivery === 'proxy' ? 'mp4' : 'ts',
           ...(attempt.file.source.VenaryoRequiresMediation && {
             RunTimeTicks: playback.runtimeTicks,
           }),
         },
-        ...(attempt.file.source.VenaryoRequiresMediation && {
-          progressiveVodHls: true as const,
-        }),
+        ...(attempt.file.source.VenaryoRequiresMediation &&
+          playback.delivery !== 'proxy' && {
+            progressiveVodHls: true as const,
+          }),
       });
+    }
+
+    function retryConverted(attempt: Attempt, positionMs?: number) {
+      if (
+        current !== attempt ||
+        attempt.phase !== 'proxy' ||
+        !attempt.unsupported
+      )
+        return;
+      // Release the exact previous grant and ignore events from the retired
+      // renderer before requesting a new, conversion-only preparation.
+      attempt.phase = 'opening';
+      attempt.abort.abort();
+      void attempt.remux?.close();
+      attempt.remux = undefined;
+      current = undefined;
+      engine.close();
+      current = attempt;
+      attempt.abort = new AbortController();
+      attempt.started = false;
+      if (positionMs !== undefined)
+        attempt.file = { ...attempt.file, startMs: positionMs };
+      void open(attempt, attempt.unsupported, true);
     }
 
     const engine = inner((event) => {
@@ -134,13 +172,38 @@ export function venaryoHlsFallback(
       if (event.type === 'unplayable' || event.type === 'failed') {
         if (attempt.phase === 'opening') return;
         if (attempt.phase === 'remux') return failed(attempt, event);
-        if (event.type === 'unplayable' && !attempt.started && !attempt.tried) {
+        if (attempt.phase === 'proxy') {
+          if (attempt.started) {
+            // Running failures follow native position-aware version recovery.
+            attempt.phase = 'remux';
+            return failed(attempt, event);
+          }
+          return retryConverted(
+            attempt,
+            event.type === 'unplayable' ? event.positionMs : undefined
+          );
+        }
+        if (
+          !attempt.started &&
+          !attempt.tried &&
+          (event.type === 'unplayable' ||
+            event.diagnostic?.reason === 'native-network' ||
+            event.diagnostic?.reason === 'native-source-unusable')
+        ) {
+          const unsupported: Unsupported =
+            event.type === 'unplayable'
+              ? event
+              : {
+                  type: 'unplayable',
+                  reason: event.error,
+                  diagnostic: event.diagnostic,
+                };
           attempt.tried = true;
           attempt.phase = 'opening';
-          attempt.unsupported = event;
-          if (event.positionMs !== undefined)
-            attempt.file = { ...attempt.file, startMs: event.positionMs };
-          void open(attempt, event);
+          attempt.unsupported = unsupported;
+          if (unsupported.positionMs !== undefined)
+            attempt.file = { ...attempt.file, startMs: unsupported.positionMs };
+          void open(attempt, unsupported);
           return;
         }
       }
