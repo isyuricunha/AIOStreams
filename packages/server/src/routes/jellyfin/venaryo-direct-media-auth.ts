@@ -51,6 +51,12 @@ function finish(res: Response, status: number): void {
 // headers never authorize a request.
 export const venaryoDirectMediaAuth: Router = Router();
 venaryoDirectMediaAuth.get('/Venaryo/DirectMediaAccess', async (req, res) => {
+  // A gateway using forward_auth must never allow media just because the
+  // matching app setting was omitted. Only POST reports optional support.
+  if (!appConfig.bootstrap.venaryoDirectMediaBrowserGateEnabled) {
+    finish(res, 401);
+    return;
+  }
   const grant = decodeSignedPayload<MediaGrant>(readCookie(req, cookie));
   if (
     !grant ||
@@ -75,6 +81,11 @@ venaryoDirectMediaAuth.get('/Venaryo/DirectMediaAccess', async (req, res) => {
 });
 
 venaryoDirectMediaAuth.post('/Venaryo/DirectMediaAccess', async (req, res) => {
+  if (!appConfig.bootstrap.venaryoDirectMediaBrowserGateEnabled) {
+    res.set('Cache-Control', 'private, no-store');
+    res.status(404).json({ Code: 'VENARYO_DIRECT_MEDIA_GATE_DISABLED' });
+    return;
+  }
   const auth =
     sameOriginControl(req) && (await venaryoFreshContext(req, false));
   const session = auth && readToken(auth.owner.token)?.s;

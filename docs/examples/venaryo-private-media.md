@@ -16,11 +16,19 @@ After 90 days without renewal, sign in again to use protected media. If a device
 is offline when it signs out, server revocation cannot be confirmed; do not
 treat local credential removal as proof of server logout.
 
-Deploy the matching server and web builds before importing the supplied Caddy
-fragment. Import it inside the existing method-and-path media handler, before
-its media reverse proxy. Keep the default rejection for unrecognized media
-paths, the non-public sidecar listener, and the response's private, no-store
-cache policy. Do not add a public route that can bypass the gateway. Confirm
+An application-only update leaves the browser gate off. Existing browser
+sessions can keep playing through an unchanged gateway; the update alone
+does not protect previously public media URLs. To enable the browser gate,
+deploy the matching server and web builds, set
+`VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED=true` on every Venaryo instance,
+and restart them. Use the configured canonical HTTPS origin. Reauthenticate
+older sessions and verify a browser can obtain a grant before importing the
+supplied Caddy fragment. Import it inside the existing method-and-path media
+handler, before its media reverse proxy. If the fragment is active while the
+app opt-in is missing, the gateway denies cookie-based media requests. Do not
+disable the flag while relying on that route for browser playback. Keep the
+default rejection for unrecognized media paths, the non-public sidecar listener,
+and the response's private, no-store cache policy. Do not add a public route that can bypass the gateway. Confirm
 the public proxy does not cache these paths. Validate the candidate Caddyfile
 and keep the prior deployment configuration available for rollback.
 

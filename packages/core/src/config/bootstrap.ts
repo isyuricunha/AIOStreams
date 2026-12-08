@@ -32,6 +32,8 @@ export const bootstrap = {
   buildCommitTime: Env.BUILD_COMMIT_TIME,
   systemLifecycleEnabled: Env.SYSTEM_LIFECYCLE_ENABLED,
   // Operator-only: no values are read from or exposed through SettingsStore.
+  venaryoDirectMediaBrowserGateEnabled:
+    Env.VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED,
   venaryoPrivateMediaHeaders: Env.VENARYO_PRIVATE_MEDIA_HEADERS,
   venaryoPlayback: Object.freeze({
     enabled: Env.VENARYO_HTTP_PLAYBACK_ENABLED,

@@ -75,7 +75,7 @@ test('401 says to reauthenticate and 403 says the account was refused, without o
   assert.equal(await open(), 'loaded', 'a later successful sign-in can open');
 });
 
-test('only the explicit old Venaryo route response allows legacy media playback', async (t) => {
+test('only explicit opt-out or a known legacy route can waive preflight', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () =>
     Response.json(
       {
@@ -86,7 +86,19 @@ test('only the explicit old Venaryo route response allows legacy media playback'
     )
   );
   assert.equal(await open(), 'loaded');
+  fetch.mock.mockImplementation(async () =>
+    Response.json(
+      { Code: 'VENARYO_DIRECT_MEDIA_GATE_DISABLED' },
+      { status: 404 }
+    )
+  );
+  assert.equal(await open(), 'loaded');
   for (const response of [
+    Response.json(
+      { Code: 'VENARYO_DIRECT_MEDIA_GATE_DISABLED' },
+      { status: 401 }
+    ),
+    Response.json({ Code: 'UNRELATED_ROUTE_DISABLED' }, { status: 404 }),
     new Response('Not Found', { status: 404 }),
     Response.json({ Message: 'Unknown profile' }, { status: 404 }),
     Response.json(
@@ -103,7 +115,10 @@ test('only the explicit old Venaryo route response allows legacy media playback'
     new Response('<html>Sign in</html>', { status: 200 }),
   ]) {
     fetch.mock.mockImplementation(async () => response);
-    assert.equal(await open(), 'unavailable');
+    assert.equal(
+      await open(),
+      response.status === 401 ? 'signed-out' : 'unavailable'
+    );
   }
 });
 

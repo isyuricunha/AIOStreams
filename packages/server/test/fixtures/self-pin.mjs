@@ -17,7 +17,7 @@ if (directory)
     DATABASE_URI: `sqlite://${join(directory, 'fixture.sqlite')}`,
     DATA_FOLDER: directory,
     BASE_URL:
-      process.argv.includes('--private-media') &&
+      process.argv.includes('--gateway-fixture') &&
       /^https:\/\/127\.0\.0\.1:\d{1,5}$/.test(
         process.env.TEST_MEDIA_ORIGIN ?? ''
       )
@@ -25,12 +25,22 @@ if (directory)
         : process.argv.includes('--media-control')
           ? 'https://player.example.test'
           : 'http://127.0.0.1:3000',
+    VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED:
+      process.argv.includes('--browser-gate') ||
+      process.argv.includes('--media-control')
+        ? 'true'
+        : 'false',
     VENARYO_PRIVATE_MEDIA_HEADERS: process.argv.includes('--private-media')
       ? 'true'
       : 'false',
     LOG_LEVEL: 'info',
     JELLYFIN_PIN_SIGN_IN: 'true',
   });
+if (
+  process.argv.includes('--gateway-fixture') &&
+  !process.argv.includes('--browser-gate')
+)
+  delete process.env.VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED;
 const { initDb, initialiseConfig, closeDb, UserRepository, mintToken, config } =
   await import('@aiostreams/core');
 let server;
@@ -110,6 +120,14 @@ try {
       password
     );
     const apiKey = mintToken({ u: uuid, p: encryptedPassword, a: apiKeyId });
+    const legacyToken = process.argv.includes('--gateway-fixture')
+      ? mintToken({
+          u: uuid,
+          p: encryptedPassword,
+          k: 'open',
+          d: 'legacy-fixture',
+        })
+      : undefined;
     let peerOrigin;
     if (process.argv.includes('--two-contexts')) {
       peer = fork(process.argv[1], ['--peer'], {
@@ -136,6 +154,7 @@ try {
       wrong,
       ownerPin,
       apiKey,
+      legacyToken,
       pinOnly: config.jellyfin.pinSignIn,
     });
     let configSave = 0;

@@ -25,7 +25,8 @@ The server deliberately does not send the user's token down this path. If a
 required player relies on a copied URL, does not share the browser cookie, or
 cannot isolate credentials by destination, keep rollout blocked for that
 player until it gains a verified scoped transport. Do not add a credential to
-the URL. The same-origin browser path uses its own revocable cookie.
+the URL. The same-origin browser path uses its own revocable cookie and independent
+`VENARYO_DIRECT_MEDIA_BROWSER_GATE_ENABLED` setting.
 
 ## Server-side reader
 
@@ -76,5 +77,8 @@ An isolated smoke test is included. With the repository dependencies installed,
 core built, and Caddy, OpenSSL and FFmpeg available, run
 `node --import tsx test/private-media-gateway.mjs` in `packages/server`. It
 uses only loopback, a temporary trusted test certificate, a fresh SQLite
-account and generated footage. Passing it is not certification of any
+account and generated footage. Run it again with `app-only` and with
+`gate-without-app-opt-in` as the final argument to check staged rollout:
+the former preserves ungated playback during a matching app upgrade; the
+latter must deny playback at the gateway. Passing is not certification of any
 third-party player or external provider.

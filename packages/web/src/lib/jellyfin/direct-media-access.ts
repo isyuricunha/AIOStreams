@@ -23,19 +23,19 @@ function authorizationUrl(base: string): string | undefined {
 const controlPath = '/Venaryo/DirectMediaAccess';
 
 type AccessResult =
-  'granted' | 'legacy' | 'signed-out' | 'forbidden' | 'unavailable';
+  'granted' | 'not-required' | 'signed-out' | 'forbidden' | 'unavailable';
 
 export type DirectMediaAccessFailure = Exclude<
   AccessResult,
-  'granted' | 'legacy'
+  'granted' | 'not-required'
 >;
 
 async function accessResult(response: Response): Promise<AccessResult> {
   if (response.status === 204) return 'granted';
   if (response.status === 401) return 'signed-out';
   if (response.status === 403) return 'forbidden';
-  // Prior Venaryo releases identify this exact unimplemented Jellyfin route.
-  // An arbitrary proxy 404 (or a login page returned with 200) is not an opt-out.
+  // Only a deliberate opt-out or the exact old Venaryo dispatcher response
+  // can waive preflight. An arbitrary proxy error is not an opt-out.
   if (
     response.status === 404 &&
     response.headers
@@ -44,9 +44,15 @@ async function accessResult(response: Response): Promise<AccessResult> {
       ?.trim()
       .toLowerCase() === 'application/json'
   ) {
-    const body = (await response.json()) as { Message?: unknown } | null;
-    if (body?.Message === `Unsupported Jellyfin endpoint: POST ${controlPath}`)
-      return 'legacy';
+    const body = (await response.json()) as {
+      Code?: unknown;
+      Message?: unknown;
+    } | null;
+    if (
+      body?.Code === 'VENARYO_DIRECT_MEDIA_GATE_DISABLED' ||
+      body?.Message === `Unsupported Jellyfin endpoint: POST ${controlPath}`
+    )
+      return 'not-required';
   }
   return 'unavailable';
 }
@@ -102,7 +108,7 @@ function authorizeDirectMedia(
     : Promise.resolve('signed-out');
 }
 
-/** Load only after a confirmed grant or a known legacy server response. */
+/** Load only after a grant or explicit confirmation that the server does not require one. */
 export function withDirectMediaAccess(
   client: JellyfinClient,
   mediaUrl: string,
@@ -112,7 +118,7 @@ export function withDirectMediaAccess(
   const access = authorizeDirectMedia(client, mediaUrl);
   if (!access) return allowed();
   void access.then((result) => {
-    if (result === 'granted' || result === 'legacy') allowed();
+    if (result === 'granted' || result === 'not-required') allowed();
     else blocked(result);
   });
 }

@@ -7,6 +7,10 @@ import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 const auth = vi.hoisted(() => ({
   current: vi.fn(async () => true),
   active: new Set<string>(),
+  bootstrap: {
+    baseUrl: 'https://player.example.test',
+    venaryoDirectMediaBrowserGateEnabled: true,
+  },
   renew: vi.fn(async (id: string): Promise<boolean> => auth.active.has(id)),
   context: vi.fn(async (req: express.Request) => {
     const token = req.get('authorization');
@@ -31,7 +35,7 @@ vi.mock('@aiostreams/core', () => ({
     revoke: async (id: string) => auth.active.delete(id),
     renew: auth.renew,
   },
-  config: { bootstrap: { baseUrl: 'https://player.example.test' } },
+  config: { bootstrap: auth.bootstrap },
   encodeSignedPayload: (payload: object) => {
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
     return body + '.' + mac(body);
@@ -106,6 +110,34 @@ const origin = {
   'Sec-Fetch-Site': 'same-origin',
   Authorization: 'first',
 };
+
+test('the disabled app signals optional preflight without authorizing a gateway', async () => {
+  auth.active.add('first');
+  const enabled = await fixtureRequest(endpoint, {
+    method: 'POST',
+    headers: origin,
+  });
+  expect(enabled.status).toBe(204);
+  const Cookie = enabled.headers.get('Set-Cookie')!.split(';')[0];
+  auth.bootstrap.venaryoDirectMediaBrowserGateEnabled = false;
+  auth.context.mockClear();
+  try {
+    const disabled = await fixtureRequest(endpoint, {
+      method: 'POST',
+      headers: origin,
+    });
+    expect(disabled.status).toBe(404);
+    expect(disabled.headers.has('Set-Cookie')).toBe(false);
+    expect(disabled.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(auth.context).not.toHaveBeenCalled();
+    for (const method of ['GET', 'HEAD'])
+      expect(
+        (await fixtureRequest(endpoint, { method, headers: { Cookie } })).status
+      ).toBe(401);
+  } finally {
+    auth.bootstrap.venaryoDirectMediaBrowserGateEnabled = true;
+  }
+});
 
 test('fails closed for anonymous requests, untrusted mint requests and forged cookies', async () => {
   expect((await fixtureRequest(endpoint)).status).toBe(401);
