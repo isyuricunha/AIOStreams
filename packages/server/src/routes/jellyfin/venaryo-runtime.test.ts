@@ -18,6 +18,12 @@ const calls = vi.hoisted(() => ({
   probeTransport: vi.fn(),
   probe: vi.fn(),
   openProgressiveReader: vi.fn(),
+  openSequentialReader: vi.fn(),
+  HttpSourceError: class extends Error {
+    constructor(readonly reason: string) {
+      super(reason);
+    }
+  },
   inspectProgressiveOpening: vi.fn(),
   read: vi.fn(),
   start: vi.fn(),
@@ -31,6 +37,7 @@ const calls = vi.hoisted(() => ({
 vi.mock('@aiostreams/core', () => ({
   encodeSignedPayload: () => 'synthetic-media-only',
   createHttpSourceReader: calls.createReader,
+  HttpSourceError: calls.HttpSourceError,
   isHlsVideoEncodeSource: calls.videoSourceAdmitted,
   HlsWorker: class {
     constructor(options: unknown) {
@@ -103,6 +110,7 @@ beforeEach(() => {
   calls.createReader.mockReturnValue({
     probeTransport: calls.probeTransport,
     openProgressiveReader: calls.openProgressiveReader,
+    openSequentialReader: calls.openSequentialReader,
     inspectProgressiveOpening: calls.inspectProgressiveOpening,
     close: calls.closeReader,
   });
@@ -562,5 +570,69 @@ describe('exact managed admission in the runtime', () => {
     } finally {
       await runtime.close();
     }
+  });
+});
+
+describe('bounded sequential playback fallback', () => {
+  it('uses one sequential representation only for named public playback and unlocks it at worker start', async () => {
+    const runtime = createVenaryoRuntime(
+      { ...config, origins: [] },
+      process.execPath,
+      undefined,
+      'https://player.example.com'
+    )!;
+    const publicSource = { ...source, credentialScope: 'public-direct' };
+    const enablePlayback = vi.fn();
+    const close = vi.fn(async () => {});
+    calls.openProgressiveReader.mockRejectedValueOnce(
+      new calls.HttpSourceError('range-ignored')
+    );
+    calls.openSequentialReader.mockResolvedValueOnce({
+      size: 16,
+      open: calls.read,
+      enablePlayback,
+      close,
+    });
+    const lease = await runtime.openSource(publicSource);
+    expect(calls.openSequentialReader).toHaveBeenCalledWith(publicSource, {
+      signal: expect.any(AbortSignal),
+      maxBytes: config.maxInputBytes,
+      probeBytes: 24 * 1024 ** 2,
+      reservedOutputBytes: config.maxOutputBytes * config.maxArtifacts,
+    });
+    expect(enablePlayback).not.toHaveBeenCalled();
+    await lease.observe();
+    expect(enablePlayback).not.toHaveBeenCalled();
+    calls.start.mockReturnValueOnce({ done: Promise.resolve() });
+    lease.start(plan);
+    expect(enablePlayback).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(close).toHaveBeenCalledOnce();
+    calls.inspectProgressiveOpening.mockResolvedValueOnce({
+      kind: 'inconclusive',
+      reason: 'missing-validator',
+    });
+    expect(await runtime.inspectSource(publicSource)).toBeUndefined();
+    expect(calls.openSequentialReader).toHaveBeenCalledOnce();
+    await runtime.close();
+  });
+
+  it('never retries access errors or non-public scopes through the sequential lane', async () => {
+    const runtime = createVenaryoRuntime(
+      config,
+      process.execPath,
+      undefined,
+      'https://player.example.com'
+    )!;
+    const error = new calls.HttpSourceError('access-denied');
+    calls.openProgressiveReader.mockRejectedValueOnce(error);
+    await expect(
+      runtime.openSource({ ...source, credentialScope: 'public-direct' })
+    ).rejects.toBe(error);
+    const ignored = new calls.HttpSourceError('range-ignored');
+    calls.openProgressiveReader.mockRejectedValueOnce(ignored);
+    await expect(runtime.openSource(source)).rejects.toBe(ignored);
+    expect(calls.openSequentialReader).not.toHaveBeenCalled();
+    await runtime.close();
   });
 });

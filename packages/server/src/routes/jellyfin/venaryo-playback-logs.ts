@@ -29,6 +29,7 @@ export type PlaybackReason =
   | 'mediated-http-busy'
   | 'mediated-http-invalid-range'
   | 'mediated-http-range-ignored'
+  | 'mediated-http-sequential-limit'
   | 'mediated-http-missing-validator'
   | 'mediated-http-changed'
   | 'mediated-http-error-document'

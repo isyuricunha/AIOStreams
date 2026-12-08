@@ -1,6 +1,16 @@
 import { lookup, type LookupAddress } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
-import { Readable } from 'node:stream';
+import { addAbortSignal, Readable } from 'node:stream';
+import {
+  mkdtemp,
+  open,
+  unlink,
+  rmdir,
+  statfs,
+  type FileHandle,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Pool, type Dispatcher } from 'undici';
 import type { AuthorizedProbeTransport, HealthSource } from './health.js';
 
@@ -32,6 +42,20 @@ export interface ProgressiveHttpReader {
   open(start: number, end: number, signal: AbortSignal): Promise<Readable>;
 }
 
+export interface SequentialHttpReader extends ProgressiveHttpReader {
+  /** Unlock reads beyond the bounded metadata window only when a worker starts. */
+  enablePlayback(): void;
+  close(): Promise<void>;
+}
+
+export interface HttpSequentialOpeningOptions {
+  readonly signal: AbortSignal;
+  readonly maxBytes: number;
+  readonly probeBytes: number;
+  /** Worst-case shared temporary filesystem budget for worker artifacts. */
+  readonly reservedOutputBytes?: number;
+}
+
 export interface HttpProgressiveOpeningOptions {
   /** Cancels inspection before it returns an admitted representation. */
   readonly signal: AbortSignal;
@@ -61,6 +85,11 @@ export interface HttpSourceReader {
     source: HealthSource,
     options: HttpProgressiveOpeningOptions
   ): Promise<HttpProgressiveOpening>;
+  /** Explicit playback only; one finite public representation, never a health probe. */
+  openSequentialReader(
+    source: HealthSource,
+    options: HttpSequentialOpeningOptions
+  ): Promise<SequentialHttpReader>;
   close(): Promise<void>;
 }
 
@@ -74,6 +103,7 @@ export class HttpSourceError extends Error {
       | 'transport'
       | 'invalid-range'
       | 'range-ignored'
+      | 'sequential-limit'
       | 'missing-validator'
       | 'access-denied'
       | 'missing'
@@ -513,7 +543,9 @@ export function createHttpSourceOperations(
   grants: readonly HttpSourceGrant[],
   options: HttpSourceOptions,
   send: Send
-): Omit<HttpSourceReader, 'close'> {
+): Omit<HttpSourceReader, 'close'> & {
+  closeSequentialReader(): Promise<void>;
+} {
   if (grants.length > MAX_GRANTS)
     throw new RangeError('Too many HTTP media grants');
   const approved = grants.map(approvedGrant);
@@ -534,6 +566,7 @@ export function createHttpSourceOperations(
     16 * 1024 * 1024
   );
   let active = 0;
+  let closeSequential: (() => Promise<void>) | undefined;
   function authorize(source: HealthSource): Authorized {
     const url = mediaUrl(source.url);
     const grant =
@@ -572,8 +605,8 @@ export function createHttpSourceOperations(
   }
   async function connect(
     source: Authorized,
-    start: number,
-    end: number,
+    start: number | undefined,
+    end: number | undefined,
     signal: AbortSignal,
     validator?: {
       readonly url: string;
@@ -582,10 +615,14 @@ export function createHttpSourceOperations(
   ): Promise<Connection> {
     let current = source.url;
     let grant = source.grant;
-    let headers = {
+    const range: Record<string, string> =
+      start !== undefined && end !== undefined
+        ? { range: `bytes=${start}-${end - 1}` }
+        : {};
+    let headers: Record<string, string> = {
       ...source.headers,
       'accept-encoding': 'identity',
-      range: `bytes=${start}-${end - 1}`,
+      ...range,
     };
     for (let hop = 0; ; hop++) {
       signal.throwIfAborted();
@@ -629,7 +666,7 @@ export function createHttpSourceOperations(
         // across an origin boundary (including a later redirect back).
         headers = {
           'accept-encoding': 'identity',
-          range: `bytes=${start}-${end - 1}`,
+          ...range,
         };
       }
       current = next;
@@ -853,7 +890,312 @@ export function createHttpSourceOperations(
     });
   }
 
+  async function openSequential(
+    source: HealthSource,
+    {
+      signal,
+      maxBytes,
+      probeBytes,
+      reservedOutputBytes = 512 * 1024 ** 2,
+    }: HttpSequentialOpeningOptions
+  ): Promise<SequentialHttpReader> {
+    const authorized = authorize(source);
+    if (!authorized.grant.resolvedPublic)
+      throw new HttpSourceError('not-authorized');
+    if (signal.aborted) throw new HttpSourceError('cancelled');
+    if (closeSequential || active >= maxConcurrent)
+      throw new HttpSourceError('busy');
+    if (
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < PROBE_LIMIT ||
+      maxBytes > 32 * 1024 ** 3 ||
+      !Number.isSafeInteger(probeBytes) ||
+      probeBytes < PROBE_LIMIT ||
+      probeBytes > maxBytes ||
+      !Number.isSafeInteger(reservedOutputBytes) ||
+      reservedOutputBytes < 0 ||
+      reservedOutputBytes > 64 * 1024 ** 3
+    )
+      throw new HttpSourceError('sequential-limit');
+
+    // One response and one anonymous file per transport. The file is unlinked
+    // immediately; closing the descriptor (including a process crash) frees it.
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    let expired = false;
+    let bodyFailed = false;
+    const failureReason = (): HttpSourceError['reason'] =>
+      signal.aborted
+        ? 'cancelled'
+        : expired
+          ? 'timeout'
+          : bodyFailed
+            ? 'transport'
+            : controller.signal.aborted
+              ? 'cancelled'
+              : 'transport';
+    const checkAborted = () => {
+      if (controller.signal.aborted) throw new HttpSourceError(failureReason());
+    };
+    const expire = () => {
+      expired = true;
+      abort();
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    let body: WireBody | undefined;
+    let file: FileHandle | undefined;
+    let iterator: AsyncIterator<Buffer> | undefined;
+    let queue: Promise<void> = Promise.resolve();
+    let written = 0;
+    let size = 0;
+    let pending: Buffer = Buffer.alloc(0);
+    let limit = probeBytes;
+    let closing: Promise<void> | undefined;
+    const opening = Promise.withResolvers<void>();
+    active++;
+    const cleanup = () => {
+      if (closing) return closing;
+      closing = opening.promise.then(async () => {
+        if (body) discard(body);
+        await queue.catch(() => {});
+        try {
+          pending = Buffer.alloc(0);
+          iterator = undefined;
+          await file?.close();
+        } finally {
+          signal.removeEventListener('abort', abort);
+          controller.signal.removeEventListener('abort', onAbort);
+          closeSequential = undefined;
+          active--;
+        }
+      });
+      abort();
+      return closing;
+    };
+    const onAbort = () => {
+      if (body) discard(body);
+      void cleanup().catch(() => {});
+    };
+    closeSequential = cleanup;
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(expire, timeoutMs);
+    if (signal.aborted) abort();
+
+    async function pullTo(end: number, rangeSignal?: AbortSignal) {
+      // Serialized demand-driven reads; retain at most one incoming chunk
+      // between demands rather than downloading the whole input in advance.
+      checkAborted();
+      if (end > limit) throw new HttpSourceError('sequential-limit');
+      if (rangeSignal?.aborted) return;
+      if (written >= end && (end !== size || !iterator)) return;
+      // Each active demand has its own deadline, including queue wait. A
+      // cancelled demand leaves the pending iterator read reusable.
+      const readDeadline = setTimeout(expire, timeoutMs);
+      const stopDeadline = () => clearTimeout(readDeadline);
+      rangeSignal?.addEventListener('abort', stopDeadline, { once: true });
+      const task = queue
+        .then(async () => {
+          checkAborted();
+          if (rangeSignal?.aborted) return;
+          if (written >= end && (end !== size || !iterator)) return;
+          try {
+            while (written < end) {
+              checkAborted();
+              if (rangeSignal?.aborted) return;
+              if (!pending.length) {
+                const next = await iterator!.next();
+                if (next.done || !Buffer.isBuffer(next.value))
+                  throw new HttpSourceError('changed');
+                if (next.value.length > size - written)
+                  throw new HttpSourceError('changed');
+                pending = next.value;
+                if (!pending.length) continue;
+              }
+              if (rangeSignal?.aborted) return;
+              const count = Math.min(end - written, pending.length);
+              let offset = 0;
+              while (offset < count) {
+                const { bytesWritten } = await file!.write(
+                  pending,
+                  offset,
+                  count - offset,
+                  written + offset
+                );
+                if (bytesWritten <= 0) throw new HttpSourceError('transport');
+                offset += bytesWritten;
+              }
+              written += count;
+              pending = pending.subarray(count);
+            }
+            if (written === size && iterator) {
+              // Validate framing/EOF before exposing the final bytes.
+              for (;;) {
+                const next = await iterator.next();
+                if (next.done) break;
+                if (next.value.length) throw new HttpSourceError('changed');
+              }
+              iterator = undefined;
+            }
+          } finally {
+            stopDeadline();
+          }
+        })
+        .finally(() => {
+          stopDeadline();
+          rangeSignal?.removeEventListener('abort', stopDeadline);
+        });
+      queue = task.catch(() => {});
+      try {
+        await task;
+      } catch (error) {
+        const failure =
+          error instanceof HttpSourceError
+            ? error
+            : new HttpSourceError(failureReason());
+        if (failure.reason !== 'sequential-limit') abort();
+        throw failure;
+      }
+    }
+
+    try {
+      const { response } = await connect(
+        authorized,
+        undefined,
+        undefined,
+        controller.signal
+      );
+      body = response.body;
+      body.on('error', () => {
+        if (!controller.signal.aborted) {
+          bodyFailed = true;
+          abort();
+        }
+      });
+      checkAborted();
+      if (response.statusCode !== 200)
+        throw publicStatusError(response.statusCode);
+      if (singleHeader(response, 'content-range') !== undefined)
+        throw new HttpSourceError('invalid-range');
+      const encoding = singleHeader(response, 'content-encoding');
+      if (
+        (encoding && encoding.toLowerCase() !== 'identity') ||
+        isManifest(mime(response))
+      )
+        throw new HttpSourceError('unsupported-media');
+      const length = singleHeader(response, 'content-length');
+      size = Number(length);
+      if (
+        !length ||
+        !/^\d+$/.test(length) ||
+        !Number.isSafeInteger(size) ||
+        size < 16 ||
+        size > maxBytes
+      )
+        throw new HttpSourceError('sequential-limit');
+
+      const root = tmpdir();
+      const disk = await statfs(root, { bigint: true });
+      // Reserve capacity for the input without preallocating it. Leave room
+      // for the OS and other work; the HLS worker has its own output bound.
+      if (
+        disk.bavail * disk.bsize <
+        BigInt(size) + BigInt(reservedOutputBytes) + 1024n ** 3n
+      )
+        throw new HttpSourceError('sequential-limit');
+      const directory = await mkdtemp(join(root, 'venaryo-input-'));
+      const path = join(directory, 'source');
+      try {
+        file = await open(path, 'wx+', 0o600);
+        await unlink(path);
+      } finally {
+        // Only our newly created directory, never recurse into other paths.
+        await rmdir(directory);
+      }
+      iterator = body[Symbol.asyncIterator]();
+      const prefixLength = Math.min(PROBE_LIMIT, size);
+      await pullTo(prefixLength);
+      const prefix = Buffer.alloc(prefixLength);
+      if (
+        (await file.read(prefix, 0, prefix.length, 0)).bytesRead !==
+          prefixLength ||
+        !isProgressive(prefix)
+      )
+        throw new HttpSourceError('unsupported-media');
+      checkAborted();
+      return Object.freeze({
+        size,
+        enablePlayback() {
+          limit = maxBytes;
+        },
+        close: cleanup,
+        async open(start: number, end: number, rangeSignal: AbortSignal) {
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            end <= start ||
+            end > size ||
+            end - start > maxRangeBytes
+          )
+            throw new HttpSourceError('invalid-range');
+          if (end > limit) throw new HttpSourceError('sequential-limit');
+          if (rangeSignal.aborted) throw new HttpSourceError('cancelled');
+          checkAborted();
+          // FFprobe/FFmpeg can close a loopback request while seeking. A
+          // cancelled range must not destroy the one upstream representation.
+          // Finish at most the currently pending read, then stop pulling.
+          const cancelled = Promise.withResolvers<never>();
+          const cancel = () =>
+            cancelled.reject(new HttpSourceError('cancelled'));
+          rangeSignal.addEventListener('abort', cancel, { once: true });
+          try {
+            if (rangeSignal.aborted) cancel();
+            await Promise.race([pullTo(end, rangeSignal), cancelled.promise]);
+          } finally {
+            rangeSignal.removeEventListener('abort', cancel);
+          }
+          const lifetime = AbortSignal.any([rangeSignal, controller.signal]);
+          checkAborted();
+          if (rangeSignal.aborted) throw new HttpSourceError('cancelled');
+          async function* read() {
+            for (let offset = start; offset < end;) {
+              checkAborted();
+              if (rangeSignal.aborted) throw new HttpSourceError('cancelled');
+              const chunk = Buffer.alloc(Math.min(64 * 1024, end - offset));
+              const { bytesRead } = await file!.read(
+                chunk,
+                0,
+                chunk.length,
+                offset
+              );
+              if (!bytesRead) throw new HttpSourceError('changed');
+              offset += bytesRead;
+              yield chunk.subarray(0, bytesRead);
+            }
+          }
+          const stream = Readable.from(read(), { objectMode: false });
+          stream.on('error', () => {});
+          return addAbortSignal(lifetime, stream);
+        },
+      });
+    } catch (error) {
+      const failure =
+        error instanceof HttpSourceError
+          ? error
+          : new HttpSourceError(failureReason());
+      void cleanup().catch(() => {});
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+      opening.resolve();
+    }
+  }
+
   return {
+    openSequentialReader: openSequential,
+    closeSequentialReader: async () => {
+      await closeSequential?.();
+    },
     probeTransport: async (source, options) => {
       const byteLimit = limit(options.byteLimit, PROBE_LIMIT, 16, 16_384);
       const result = await collect(
@@ -1003,7 +1345,8 @@ export function createHttpSourceReader(
     ...reader,
     async close() {
       closed = true;
-      await Promise.all([
+      const results = await Promise.allSettled([
+        reader.closeSequentialReader(),
         ...[
           ...pools.values(),
           ...[...publicPools.values()].map((entry) => entry.pool),
@@ -1013,6 +1356,8 @@ export function createHttpSourceReader(
       pools.clear();
       publicPools.clear();
       retiring.clear();
+      if (results.some((result) => result.status === 'rejected'))
+        throw new HttpSourceError('transport');
     },
   };
 }

@@ -7,6 +7,8 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
   createHttpSourceReader,
+  HttpSourceError,
+  type SequentialHttpReader,
   ExactSourceProber,
   type ExactSourceObservation,
   HlsWorker,
@@ -239,7 +241,8 @@ export function createVenaryoRuntime(
 
   function sourceLease(
     input: ProgressiveHttpReader,
-    sourceSignal: AbortSignal
+    sourceSignal: AbortSignal,
+    sequential?: SequentialHttpReader
   ): VenaryoOpenSource {
     if (
       !Number.isSafeInteger(input.size) ||
@@ -318,6 +321,7 @@ export function createVenaryoRuntime(
           )
             throw new VenaryoRuntimeError('unsupported-source');
         }
+        sequential?.enablePlayback();
         const job = worker.start(
           {
             reader,
@@ -330,6 +334,13 @@ export function createVenaryoRuntime(
           lease
         );
         started = true;
+        if (sequential)
+          void job.done
+            .then(
+              () => sequential.close(),
+              () => sequential.close()
+            )
+            .catch(() => {});
         return job;
       },
     };
@@ -347,12 +358,39 @@ export function createVenaryoRuntime(
       assertOpen(signal);
       const sourceSignal = scopedSignal(signal);
       const selected = selectTransport(source, actor);
-      const input = await selected.reader.openProgressiveReader(
-        selected.source,
-        sourceSignal
-      );
-      assertOpen(signal);
-      return sourceLease(input, sourceSignal);
+      try {
+        const input = await selected.reader.openProgressiveReader(
+          selected.source,
+          sourceSignal
+        );
+        assertOpen(signal);
+        return sourceLease(input, sourceSignal);
+      } catch (error) {
+        if (
+          selected.reader !== transport ||
+          !resolvedPublicOrigin ||
+          selected.source.credentialScope !== 'public-direct' ||
+          !(error instanceof HttpSourceError) ||
+          (error.reason !== 'range-ignored' &&
+            error.reason !== 'missing-validator')
+        )
+          throw error;
+        // Named playback only. Never materialize a source for automatic
+        // ranking/preflight. Probe and FFmpeg share the same single response.
+        const input = await transport.openSequentialReader(selected.source, {
+          signal: sourceSignal,
+          maxBytes: maxSourceBytes,
+          probeBytes: maxProbeBytes,
+          reservedOutputBytes: config.maxOutputBytes * config.maxArtifacts,
+        });
+        try {
+          assertOpen(signal);
+          return sourceLease(input, sourceSignal, input);
+        } catch (failure) {
+          await input.close();
+          throw failure;
+        }
+      }
     },
     async inspectSource(source, signal, actor) {
       assertOpen(signal);

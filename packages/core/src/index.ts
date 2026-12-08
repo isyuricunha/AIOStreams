@@ -126,6 +126,7 @@ export {
   canUseResolvedPublicHttpSource,
   HttpSourceError,
   type ProgressiveHttpReader,
+  type SequentialHttpReader,
 } from './playback/http-source.js';
 export {
   HlsWorker,

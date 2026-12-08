@@ -5,6 +5,10 @@ import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { request } from 'undici';
 import { ExactSourceProber } from './exact-source-probe.js';
+import { HlsWorker } from './hls-worker.js';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { StreamHealthEngine, type HealthSource } from './health.js';
 import {
@@ -1073,5 +1077,463 @@ test('public status failures after opening remain distinct from invalid ranges',
     );
     const file = await reader.openProgressiveReader(resolvedSource, signal());
     await assert.rejects(file.open(16, 32, signal()), reason(expected));
+  }
+});
+
+test('single-response sequential fallback reads only demanded bytes, preserves identity and releases its one slot', async () => {
+  const content = Buffer.concat([media, Buffer.alloc(8192, 0x42)]);
+  let requests = 0;
+  let pulled = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_, url, headers) => {
+      requests++;
+      assert.equal(url.href, resolvedSource.url);
+      assert.equal(headers.range, undefined);
+      assert.equal(headers['if-match'], undefined);
+      assert.equal(headers['if-unmodified-since'], undefined);
+      return response(
+        200,
+        {
+          'content-length': String(content.length),
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment',
+        },
+        Readable.from(
+          (function* () {
+            for (let i = 0; i < content.length; i += 1024) {
+              pulled += Math.min(1024, content.length - i);
+              yield content.subarray(i, i + 1024);
+            }
+          })(),
+          { objectMode: false, highWaterMark: 1 }
+        )
+      );
+    }
+  );
+  const options = { signal: signal(), maxBytes: 32768, probeBytes: 4096 };
+  try {
+    const file = await reader.openSequentialReader(resolvedSource, options);
+    assert.equal(file.size, content.length);
+    assert(
+      pulled < content.length,
+      'opening must not fetch the whole representation'
+    );
+    await assert.rejects(
+      file.open(4096, 4097, signal()),
+      reason('sequential-limit')
+    );
+    await assert.rejects(
+      reader.openSequentialReader(resolvedSource, options),
+      reason('busy')
+    );
+    const prefix = await file.open(0, 16, signal());
+    assert.deepEqual(
+      Buffer.concat(await prefix.toArray()),
+      content.subarray(0, 16)
+    );
+    file.enablePlayback();
+    const [a, b] = await Promise.all([
+      file.open(7000, 7300, signal()),
+      file.open(200, 300, signal()),
+    ]);
+    assert.deepEqual(
+      Buffer.concat(await a.toArray()),
+      content.subarray(7000, 7300)
+    );
+    assert.deepEqual(
+      Buffer.concat(await b.toArray()),
+      content.subarray(200, 300)
+    );
+    const tail = await file.open(8000, content.length, signal());
+    assert.deepEqual(
+      Buffer.concat(await tail.toArray()),
+      content.subarray(8000)
+    );
+    assert.equal(requests, 1);
+    await file.close();
+    const next = await reader.openSequentialReader(resolvedSource, options);
+    await next.close();
+    assert.equal(requests, 2);
+  } finally {
+    await reader.closeSequentialReader();
+  }
+});
+
+test('sequential source rejects absent, oversized or malformed lengths, non-media, partial and private responses', async () => {
+  const options = { signal: signal(), maxBytes: 8192, probeBytes: 4096 };
+  for (const [status, headers, bytes, expected] of [
+    [200, {}, media, 'sequential-limit'],
+    [200, { 'content-length': '999999' }, media, 'sequential-limit'],
+    [200, { 'content-length': '5e3' }, media, 'sequential-limit'],
+    [
+      200,
+      { 'content-length': String(media.length), 'content-encoding': 'gzip' },
+      media,
+      'unsupported-media',
+    ],
+    [
+      200,
+      { 'content-length': '32' },
+      Buffer.alloc(32, 0x61),
+      'unsupported-media',
+    ],
+    [206, { 'content-length': String(media.length) }, media, 'http-status'],
+    [403, {}, media, 'access-denied'],
+  ] as const) {
+    const reader = createHttpSourceOperations([], resolvedOptions, async () =>
+      response(status, headers, Readable.from([bytes]))
+    );
+    await assert.rejects(
+      reader.openSequentialReader(resolvedSource, options),
+      reason(expected)
+    );
+    await reader.closeSequentialReader();
+  }
+  const strict = createHttpSourceOperations([grant], {}, async () => {
+    assert.fail('sequential private source must not reach transport');
+  });
+  await assert.rejects(
+    strict.openSequentialReader(source, options),
+    reason('not-authorized')
+  );
+});
+
+test('single-response fallback rejects truncated and overlong data without reopening', async () => {
+  for (const content of [
+    media.subarray(0, 4500),
+    Buffer.concat([media, Buffer.alloc(1)]),
+  ]) {
+    let requests = 0;
+    const reader = createHttpSourceOperations([], resolvedOptions, async () => {
+      requests++;
+      return response(
+        200,
+        { 'content-length': String(media.length) },
+        Readable.from([content.subarray(0, 4096), content.subarray(4096)])
+      );
+    });
+    try {
+      const file = await reader.openSequentialReader(resolvedSource, {
+        signal: signal(),
+        maxBytes: 8192,
+        probeBytes: 4096,
+      });
+      file.enablePlayback();
+      await assert.rejects(
+        file.open(4096, media.length, signal()),
+        reason('changed')
+      );
+      assert.equal(requests, 1);
+    } finally {
+      await reader.closeSequentialReader();
+    }
+  }
+});
+
+test('cancellation retires the sequential response and frees its slot', async () => {
+  const controller = new AbortController();
+  const bodies: Readable[] = [];
+  const reader = createHttpSourceOperations([], resolvedOptions, async () => {
+    const body = Readable.from([media.subarray(0, 4096), media.subarray(4096)]);
+    bodies.push(body);
+    return response(200, { 'content-length': String(media.length) }, body);
+  });
+  const options = {
+    signal: controller.signal,
+    maxBytes: 8192,
+    probeBytes: 4096,
+  };
+  const file = await reader.openSequentialReader(resolvedSource, options);
+  controller.abort();
+  await file.close();
+  assert.equal(bodies[0].destroyed, true);
+  await assert.rejects(file.open(0, 16, signal()), reason('cancelled'));
+  const next = await reader.openSequentialReader(resolvedSource, {
+    ...options,
+    signal: signal(),
+  });
+  await next.close();
+  assert.equal(bodies.length, 2);
+});
+
+test(
+  'real FFprobe and FFmpeg remux a single HTTP 200 representation without Range or validators',
+  {
+    timeout: 30_000,
+    skip: ['/usr/bin/ffmpeg', '/usr/bin/ffprobe'].some(
+      (bin) =>
+        spawnSync(bin, ['-version'], { timeout: 2000, stdio: 'ignore' })
+          .status !== 0
+    ),
+  },
+  async () => {
+    const fixture = spawnSync(
+      '/usr/bin/ffmpeg',
+      [
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x96:rate=12',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000',
+        '-t',
+        '3',
+        '-c:v',
+        'libx264',
+        '-threads:v',
+        '1',
+        '-g',
+        '12',
+        '-c:a',
+        'aac',
+        '-movflags',
+        'frag_keyframe+empty_moov',
+        '-f',
+        'mp4',
+        'pipe:1',
+      ],
+      { timeout: 10000, maxBuffer: 1024 * 1024 }
+    );
+    assert.equal(fixture.status, 0, fixture.stderr?.toString());
+    const bytes = fixture.stdout;
+    let requests = 0;
+    const server = createServer((req, res) => {
+      requests++;
+      assert.equal(req.headers.range, undefined);
+      assert.equal(req.headers.authorization, 'Bearer synthetic-only');
+      res.writeHead(200, {
+        'content-length': bytes.length,
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="fixture.mp4"',
+      });
+      res.end(bytes);
+    });
+    const listening = once(server, 'listening');
+    server.listen(0, '127.0.0.1');
+    await listening;
+    const address = server.address();
+    assert(address && typeof address === 'object');
+    const root = await mkdtemp(join(tmpdir(), 'venaryo-sequential-test-'));
+    const worker = new HlsWorker({
+      ffmpegPath: '/usr/bin/ffmpeg',
+      maxInputBytes: 1024 * 1024,
+    });
+    // Test-only loopback wire adapter. Public production socket authorization remains intact.
+    const reader = createHttpSourceOperations(
+      [],
+      resolvedOptions,
+      async (_, url, headers, abort) => {
+        assert.equal(url.href, resolvedSource.url);
+        return request(`http://127.0.0.1:${address.port}/fixture`, {
+          method: 'GET',
+          headers,
+          signal: abort,
+        });
+      }
+    );
+    try {
+      const file = await reader.openSequentialReader(
+        {
+          ...resolvedSource,
+          headers: { Authorization: 'Bearer synthetic-only' },
+        },
+        {
+          signal: signal(),
+          maxBytes: 1024 * 1024,
+          probeBytes: 1024 * 1024,
+        }
+      );
+      const probe = new ExactSourceProber({ ffprobePath: '/usr/bin/ffprobe' });
+      const observed = await probe.probe(file);
+      assert.equal(observed.container, 'mp4');
+      assert.equal(observed.tracks[0].codec, 'h264');
+      assert.equal(observed.tracks[1].codec, 'aac');
+      file.enablePlayback();
+      const job = worker.start(
+        {
+          reader: file,
+          format: observed.format,
+          durationSeconds: observed.durationSeconds,
+        },
+        {
+          mode: 'remux',
+          container: 'mpegts',
+          video: { index: 0, codec: 'h264', action: 'copy' },
+          audio: { index: 1, codec: 'aac', action: 'copy' },
+        }
+      );
+      const artifact = await job.ready;
+      await job.done;
+      const manifest = await artifact.open('index.m3u8');
+      assert(manifest);
+      const playlist = Buffer.concat(
+        await manifest.stream.toArray()
+      ).toString();
+      assert.match(playlist, /#EXT-X-ENDLIST/);
+      await writeFile(join(root, 'index.m3u8'), playlist);
+      for (const name of playlist
+        .split('\n')
+        .filter((line) => line.startsWith('segment-'))) {
+        const segment = await artifact.open(name);
+        assert(segment);
+        await writeFile(
+          join(root, name),
+          Buffer.concat(await segment.stream.toArray())
+        );
+      }
+      const decoded = spawnSync(
+        '/usr/bin/ffmpeg',
+        [
+          '-nostdin',
+          '-xerror',
+          '-v',
+          'error',
+          '-i',
+          join(root, 'index.m3u8'),
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 10000 }
+      );
+      assert.equal(decoded.status, 0, decoded.stderr?.toString());
+      assert.equal(requests, 1);
+      await file.close();
+      await artifact.release();
+    } finally {
+      await worker.close();
+      await reader.closeSequentialReader();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+test('sequential opening distinguishes transport errors from a deadline', async () => {
+  const transport = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async () => {
+      throw new Error('synthetic connection reset');
+    }
+  );
+  const options = { signal: signal(), maxBytes: 8192, probeBytes: 4096 };
+  await assert.rejects(
+    transport.openSequentialReader(resolvedSource, options),
+    reason('transport')
+  );
+  await transport.closeSequentialReader();
+
+  const timeout = createHttpSourceOperations(
+    [],
+    { ...resolvedOptions, timeoutMs: 25 },
+    async (_, __, ___, abort) => {
+      await new Promise<void>((_, reject) =>
+        abort.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        })
+      );
+      throw new Error('unreachable');
+    }
+  );
+  await assert.rejects(
+    timeout.openSequentialReader(resolvedSource, options),
+    reason('timeout')
+  );
+  await timeout.closeSequentialReader();
+});
+
+test('cancelled loopback range preserves the single upstream body for a later seek', async () => {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let requests = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    { ...resolvedOptions, timeoutMs: 100 },
+    async () => {
+      requests++;
+      return response(
+        200,
+        { 'content-length': String(media.length) },
+        Readable.from(
+          (async function* () {
+            yield media.subarray(0, 4096);
+            arrived.resolve();
+            await release.promise;
+            yield media.subarray(4096);
+          })(),
+          { objectMode: false, highWaterMark: 1 }
+        )
+      );
+    }
+  );
+  try {
+    const file = await reader.openSequentialReader(resolvedSource, {
+      signal: signal(),
+      maxBytes: 8192,
+      probeBytes: 4096,
+    });
+    file.enablePlayback();
+    const controller = new AbortController();
+    const demand = file.open(4096, 4200, controller.signal);
+    await arrived.promise;
+    controller.abort();
+    await assert.rejects(demand, reason('cancelled'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const cached = await file.open(0, 16, signal());
+    assert.deepEqual(
+      Buffer.concat(await cached.toArray()),
+      media.subarray(0, 16)
+    );
+    release.resolve();
+    const next = await file.open(4096, media.length, signal());
+    assert.deepEqual(Buffer.concat(await next.toArray()), media.subarray(4096));
+    assert.equal(requests, 1);
+    await file.close();
+  } finally {
+    release.resolve();
+    await reader.closeSequentialReader();
+  }
+});
+
+test('idle upstream error releases the sole spool slot without another read', async () => {
+  const bodies: Readable[] = [];
+  const reader = createHttpSourceOperations([], resolvedOptions, async () => {
+    const body = new Readable({ read() {} });
+    body.push(media.subarray(0, 4096));
+    bodies.push(body);
+    return response(200, { 'content-length': String(media.length) }, body);
+  });
+  const options = { signal: signal(), maxBytes: 8192, probeBytes: 4096 };
+  try {
+    await reader.openSequentialReader(resolvedSource, options);
+    bodies[0].destroy(new Error('synthetic origin reset'));
+    let next;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        next = await reader.openSequentialReader(resolvedSource, options);
+        break;
+      } catch (error) {
+        if (!reason('busy')(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    assert(next, 'idle error must retire the old spool');
+    assert.equal(bodies.length, 2);
+    await next.close();
+  } finally {
+    await reader.closeSequentialReader();
   }
 });
