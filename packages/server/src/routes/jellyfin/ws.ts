@@ -29,6 +29,7 @@ const logger = createLogger('jellyfin');
 const MAX_SOCKETS_PER_USER = 16;
 const MAX_SOCKETS_TOTAL = 50_000;
 const KEEPALIVE_SECONDS = 60;
+const MAX_PENDING_FRAMES = 64;
 
 const SOCKET_PATH =
   /^\/jellyfin(?:\/([^/?]+)\/([^/?]+))?(?:\/(?:emby|mediabrowser))?\/(?:socket|websocket)(?:\?|$)/i;
@@ -39,6 +40,7 @@ interface SocketUser {
   /** The id the client signed in as, stamped on every push so it keeps it. */
   userId: string;
   deviceId: string;
+  token: string;
 }
 
 function reject(socket: Duplex, status: number, text: string) {
@@ -84,6 +86,7 @@ async function authenticateUpgrade(
     scope: user.watch,
     userId: user.userId,
     deviceId: query.get('deviceId') ?? user.payload.d ?? '',
+    token: apiKey,
   };
 }
 
@@ -97,11 +100,8 @@ function scopeKey(scope: WatchScope): string {
  */
 export function attachJellyfinWebSocket(server: HttpServer): void {
   const wss = new WebSocketServer({ noServer: true });
-  const byScope = new Map<string, Map<WebSocket, string>>();
-
-  const send = (ws: WebSocket, type: string, data?: unknown) => {
-    if (ws.readyState === ws.OPEN) ws.send(frame(type, data));
-  };
+  type SocketDelivery = { userId: string; send(text: string | Buffer): void };
+  const byScope = new Map<string, Map<WebSocket, SocketDelivery>>();
 
   // Per configuration, or profiles would multiply the cap.
   const socketsOf = (uuid: string): number => {
@@ -127,8 +127,8 @@ export function attachJellyfinWebSocket(server: HttpServer): void {
           const sockets = byScope.get(key);
           if (!sockets?.size) continue;
           const UserDataList = JSON.parse(data.toString()) as unknown[];
-          for (const [ws, userId] of sockets) {
-            send(ws, 'UserDataChanged', { UserId: userId, UserDataList });
+          for (const { userId, send } of sockets.values()) {
+            send(frame('UserDataChanged', { UserId: userId, UserDataList }));
           }
         }
       }
@@ -158,14 +158,44 @@ export function attachJellyfinWebSocket(server: HttpServer): void {
         sockets = new Map();
         byScope.set(key, sockets);
       }
-      sockets.set(ws, user.userId);
+      // Every frame, including remote commands, follows the same session check
+      // as HTTP. Serialize delivery without letting a slow check grow memory.
+      let pending = Promise.resolve();
+      let queued = 0;
+      const send = (text: string | Buffer) => {
+        if (ws.readyState !== ws.OPEN) return;
+        if (queued >= MAX_PENDING_FRAMES) {
+          ws.close(1013);
+          return;
+        }
+        queued++;
+        pending = pending
+          .then(async () => {
+            if (ws.readyState !== ws.OPEN) return;
+            const current = await userForToken(user.token);
+            if (
+              !current ||
+              current.userId !== user.userId ||
+              scopeKey(current.watch) !== key
+            ) {
+              ws.close(1008);
+              return;
+            }
+            if (ws.readyState === ws.OPEN) ws.send(text, { binary: false });
+          })
+          .catch(() => {
+            if (ws.readyState === ws.OPEN) ws.close(1011);
+          })
+          .finally(() => {
+            queued--;
+          });
+      };
+      sockets.set(ws, { userId: user.userId, send });
       const client = clientKey(user.userId, user.deviceId);
-      addClientSocket(client, ws);
-      send(ws, 'ForceKeepAlive', KEEPALIVE_SECONDS);
-      const timer = setInterval(
-        () => send(ws, 'ForceKeepAlive', KEEPALIVE_SECONDS),
-        (KEEPALIVE_SECONDS * 1000) / 2
-      );
+      addClientSocket(client, ws, send);
+      const keepAlive = () => send(frame('ForceKeepAlive', KEEPALIVE_SECONDS));
+      keepAlive();
+      const timer = setInterval(keepAlive, (KEEPALIVE_SECONDS * 1000) / 2);
       const release = () => {
         clearInterval(timer);
         removeClientSocket(client, ws);
@@ -178,7 +208,7 @@ export function attachJellyfinWebSocket(server: HttpServer): void {
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(String(raw)) as { MessageType?: string };
-          if (msg.MessageType === 'KeepAlive') send(ws, 'KeepAlive');
+          if (msg.MessageType === 'KeepAlive') send(frame('KeepAlive'));
         } catch {}
       });
       ws.on('close', release);

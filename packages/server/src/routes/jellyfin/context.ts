@@ -8,7 +8,6 @@ import {
   constants,
   createLogger,
   extractAuth,
-  getDb,
   getSimpleTextHash,
   isConfigUuid,
   isEncrypted,
@@ -27,7 +26,6 @@ import {
   profileUserId,
   recordClientAgent,
   serverId as instanceServerId,
-  sql,
   UserRepository,
   validateConfig,
   decryptString,
@@ -96,12 +94,10 @@ interface CachedConfig {
   userData: UserData;
   /** As saved, for variants to patch before the sync and validation. */
   stored: UserData;
-  updatedAt: string;
+  revision: string;
   loadedAt: number;
-  checkedAt: number;
 }
 const CONFIG_TTL = 300;
-const RECHECK_MS = 30_000;
 /* `memory` is required: the config must not leave the process, and a JSON
  * round trip would drop its `undefined` fields. */
 const configCache = Cache.getInstance<string, CachedConfig>(
@@ -112,17 +108,10 @@ const configCache = Cache.getInstance<string, CachedConfig>(
 );
 const inFlight = new Map<string, Promise<CachedConfig | null>>();
 
-async function configUpdatedAt(uuid: string): Promise<string> {
-  const row = await getDb().maybeOne<{ updated_at: string | Date | null }>(
-    sql`SELECT updated_at FROM users WHERE uuid = ${uuid}`
-  );
-  const v = row?.updated_at;
-  return v instanceof Date ? v.toISOString() : String(v ?? '');
-}
-
 async function loadConfig(
   uuid: string,
-  encryptedPassword: string
+  encryptedPassword: string,
+  revision: string
 ): Promise<CachedConfig | null> {
   const dec = decryptString(encryptedPassword);
   if (!dec.success || dec.data == null) return null;
@@ -146,9 +135,8 @@ async function loadConfig(
   return {
     userData: await syncAndValidate(userData),
     stored,
-    updatedAt: await configUpdatedAt(uuid),
+    revision,
     loadedAt: Date.now(),
-    checkedAt: Date.now(),
   };
 }
 
@@ -191,38 +179,35 @@ export async function resolveUuid(uuidOrAlias: string): Promise<string | null> {
   return alias?.uuid ?? null;
 }
 
-/** The cached entry, whose `updatedAt` identifies the configuration version. */
+/** The cached entry, whose `revision` identifies the configuration version. */
 export async function resolveConfigEntry(
   uuid: string,
   encryptedPassword: string
 ): Promise<CachedConfig | null> {
-  const key = `${uuid}|${getSimpleTextHash(encryptedPassword)}`;
-  let entry = await configCache.get(key).catch(() => undefined);
-  if (entry && Date.now() - entry.checkedAt > RECHECK_MS) {
-    // Synced lists were merged in at load, so an unchanged config still expires.
-    const expired = Date.now() - entry.loadedAt > CONFIG_TTL * 1000;
-    if (expired || (await configUpdatedAt(uuid)) !== entry.updatedAt) {
-      await configCache.delete(key).catch(() => undefined);
-      entry = undefined;
-    } else {
-      entry = { ...entry, checkedAt: Date.now() };
-      void configCache.set(key, entry, CONFIG_TTL).catch(() => undefined);
-    }
+  // Sessions must consult the committed revision before using a local cache.
+  const revision = await UserRepository.getConfigRevision(uuid);
+  if (revision === null) return null;
+  const key = `${uuid}|${revision}|${getSimpleTextHash(encryptedPassword)}`;
+  const current = await configCache.get(key).catch(() => undefined);
+  if (current && Date.now() - current.loadedAt <= CONFIG_TTL * 1000)
+    return current;
+  let pending = inFlight.get(key);
+  if (!pending) {
+    pending = loadConfig(uuid, encryptedPassword, revision)
+      .then(async (loaded) => {
+        // A config load spanning a write must not serve obsolete authorization.
+        if (
+          !loaded ||
+          (await UserRepository.getConfigRevision(uuid)) !== revision
+        )
+          return null;
+        void configCache.set(key, loaded, CONFIG_TTL).catch(() => undefined);
+        return loaded;
+      })
+      .finally(() => inFlight.delete(key));
+    inFlight.set(key, pending);
   }
-  if (!entry) {
-    let pending = inFlight.get(key);
-    if (!pending) {
-      pending = loadConfig(uuid, encryptedPassword).finally(() =>
-        inFlight.delete(key)
-      );
-      inFlight.set(key, pending);
-    }
-    const loaded = await pending;
-    if (!loaded) return null;
-    void configCache.set(key, loaded, CONFIG_TTL).catch(() => undefined);
-    entry = loaded;
-  }
-  return entry;
+  return pending;
 }
 
 /**
@@ -507,9 +492,8 @@ async function buildContext(
     entry = {
       userData: await syncAndValidate(input),
       stored,
-      updatedAt: `venaryo:${profileId}:${playbackSnapshot.revision}`,
+      revision: `venaryo:${profileId}:${playbackSnapshot.revision}`,
       loadedAt: now,
-      checkedAt: now,
     };
   } else {
     entry = await resolveConfigEntry(uuid, encryptedPassword);
@@ -633,7 +617,7 @@ async function buildContext(
     metas: new Map(),
     views: getViews,
     leafEvidence: getLeafEvidence,
-    scope: () => (scope ??= memoScope(finalUserData, entry.updatedAt)),
+    scope: () => (scope ??= memoScope(finalUserData, entry.revision)),
   };
 }
 
@@ -656,11 +640,17 @@ export function venaryoRequestBearer(req: Request): string | undefined {
 export async function venaryoFreshContext(
   req: Request,
   resolveSource: boolean
-): Promise<{
-  owner: Pick<JellyfinRequestContext, 'uuid' | 'profile' | 'token' | 'apiKey'>;
-  snapshot?: JellyfinRequestContext;
-  revision: string;
-} | undefined> {
+): Promise<
+  | {
+      owner: Pick<
+        JellyfinRequestContext,
+        'uuid' | 'profile' | 'token' | 'apiKey'
+      >;
+      snapshot?: JellyfinRequestContext;
+      revision: string;
+    }
+  | undefined
+> {
   const header = venaryoWebHeader(req);
   if (!header) return undefined;
   const { token, client } = header;
@@ -686,7 +676,10 @@ export async function venaryoFreshContext(
   );
   if (!config) return undefined;
   const profile = profileById(config.userData, payload.k ?? '');
-  if (!profile || (picked?.[1] === 'p' && (!profile.hidden || profile.address !== picked[2])))
+  if (
+    !profile ||
+    (picked?.[1] === 'p' && (!profile.hidden || profile.address !== picked[2]))
+  )
     return undefined;
   if (!resolveSource) {
     return {

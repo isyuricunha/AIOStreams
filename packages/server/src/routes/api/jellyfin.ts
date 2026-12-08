@@ -17,7 +17,7 @@ import { userApiRateLimiter } from '../../middlewares/ratelimit.js';
 import { attachSession } from '../../middlewares/auth.js';
 import { resolveConfigCredentials } from '../../utils/basic-auth.js';
 import { createResponse } from '../../utils/responses.js';
-import { resolveConfig, userUnlocks } from '../jellyfin/context.js';
+import { lockTag, resolveConfig, userUnlocks } from '../jellyfin/context.js';
 import { authenticationResult, userDto } from '../jellyfin/users.js';
 
 const logger = createLogger('jellyfin');
@@ -122,7 +122,8 @@ router.post('/quickconnect/approve', async (req, res, next) => {
     const entry = await quickConnectAuthorize(parsed.data.code, {
       uuid: creds.uuid,
       encryptedPassword: enc.data,
-      profile: parsed.data.profile,
+      profile: profile.id,
+      pinTag: lockTag(profile),
     });
     if (!entry) {
       res.status(404).json(

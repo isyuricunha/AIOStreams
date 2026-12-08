@@ -131,7 +131,9 @@ export interface QuickConnectEntry {
   dateAdded: string;
   uuid?: string;
   encryptedPassword?: string;
+  /** Exact profile and PIN tag at approval; empty profile id means owner. */
   profile?: string;
+  pinTag?: string;
 }
 
 const QUICK_CONNECT_TTL = 10 * 60;
@@ -178,7 +180,12 @@ export function quickConnectByCode(
 
 export async function quickConnectAuthorize(
   code: string,
-  credentials: { uuid: string; encryptedPassword: string; profile?: string }
+  credentials: {
+    uuid: string;
+    encryptedPassword: string;
+    profile: string;
+    pinTag: string;
+  }
 ): Promise<QuickConnectEntry | null> {
   const entry = await quickConnectByCode(code);
   if (!entry || entry.uuid) return null;

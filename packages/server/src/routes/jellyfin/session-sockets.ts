@@ -24,19 +24,23 @@ export function frame(MessageType: string, Data: unknown = null): string {
 
 type Listener = (key: string) => void;
 
-const sockets = new Map<string, Set<WebSocket>>();
+const sockets = new Map<string, Map<WebSocket, (text: Buffer) => void>>();
 const online = new Set<Listener>();
 const offline = new Set<Listener>();
 
-export function addClientSocket(key: string, ws: WebSocket): void {
+export function addClientSocket(
+  key: string,
+  ws: WebSocket,
+  send: (text: Buffer) => void
+): void {
   let set = sockets.get(key);
   if (!set) {
-    set = new Set();
+    set = new Map();
     sockets.set(key, set);
     sharedBackend().presence.add(key);
     for (const listener of online) listener(key);
   }
-  set.add(ws);
+  set.set(ws, send);
 }
 
 export function removeClientSocket(key: string, ws: WebSocket): void {
@@ -63,6 +67,5 @@ export function onClientOffline(listener: Listener): () => void {
 export function sendFrameToClient(key: string, text: Buffer): void {
   const set = sockets.get(key);
   if (!set) return;
-  for (const ws of set)
-    if (ws.readyState === ws.OPEN) ws.send(text, { binary: false });
+  for (const send of set.values()) send(text);
 }

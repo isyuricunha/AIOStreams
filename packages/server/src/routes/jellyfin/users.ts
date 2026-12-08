@@ -5,6 +5,7 @@ import {
   encryptString,
   getSimpleTextHash,
   isConfigUuid,
+  isProfileLockHash,
   liveCatalogs,
   mintToken,
   profileUserId,
@@ -42,6 +43,8 @@ import {
   resolvePickerAlias,
   type JellyfinRequestContext,
 } from './context.js';
+import { changeOwnPin, selfPinMinimum } from './profile-pin.js';
+import { resolveQuickConnectApproval } from './quickconnect.js';
 import { subtitleUrlFor, summaryItem } from './items.js';
 import {
   everyoneUserId,
@@ -126,7 +129,7 @@ export function userDto(
   uuid: string,
   userData: Faced,
   profile: Profile,
-  opts: { forKey?: boolean } = {}
+  opts: { forKey?: boolean; self?: boolean } = {}
 ) {
   const now = new Date().toISOString();
   const tag = avatarTag(profile.avatar);
@@ -147,6 +150,9 @@ export function userDto(
       profile: profile.id,
       owner: isOwner(profile),
       everyone: everyoneUserId(uuid),
+      ...(opts.self && profile.lock && isProfileLockHash(profile.lock)
+        ? { selfPinMinimum: selfPinMinimum(profile) }
+        : {}),
     },
     Policy: opts.forKey
       ? userPolicy({
@@ -237,7 +243,7 @@ export async function authenticationResult(
   const client = clientOf(req);
   return {
     User: {
-      ...userDto(uuid, userData, profile),
+      ...userDto(uuid, userData, profile, { self: true }),
       Configuration: await storedUserConfiguration(watchScopeOf(uuid, profile)),
     },
     SessionInfo: sessionInfo(uuid, userData, profile, client, req.userIp),
@@ -523,19 +529,14 @@ router.post(
         .json({ Message: 'Quick Connect code has not been approved' });
       return;
     }
-    const userData = await resolveConfig(entry.uuid, entry.encryptedPassword);
-    if (!userData) {
-      res.status(401).json({ Message: 'Configuration is no longer valid' });
+    const approved = await resolveQuickConnectApproval(entry, req.jfMount);
+    if (!approved) {
+      res
+        .status(401)
+        .json({ Message: 'Quick Connect approval is no longer valid' });
       return;
     }
-    const named = profileById(userData, entry.profile ?? '');
-    if (!named) {
-      logger.warn(
-        { uuid: entry.uuid, profile: entry.profile },
-        'quick connect profile no longer exists, signing in as the owner'
-      );
-    }
-    const profile = named ?? ownerOf(userData);
+    const { uuid, encryptedPassword, userData, profile } = approved;
     logger.info(
       {
         uuid: entry.uuid,
@@ -548,14 +549,16 @@ router.post(
     res.json(
       await authenticationResult(
         req,
-        entry.uuid,
-        entry.encryptedPassword,
+        uuid,
+        encryptedPassword,
         userData,
         profile
       )
     );
   })
 );
+
+router.post('/Users/Me/Pin', jf(changeOwnPin));
 
 router.get(
   '/Users/Me',
@@ -565,7 +568,10 @@ router.get(
       return;
     }
     res.json({
-      ...(await withLiveTv(ctx, userDto(ctx.uuid, ctx.userData, ctx.profile))),
+      ...(await withLiveTv(
+        ctx,
+        userDto(ctx.uuid, ctx.userData, ctx.profile, { self: true })
+      )),
       Configuration: await storedUserConfiguration(ctx.watch),
     });
   })
