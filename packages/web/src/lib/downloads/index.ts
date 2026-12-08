@@ -59,6 +59,7 @@ export function downloadable(source: SourceInfo): boolean {
   const support = downloadSupport();
   return (
     !!downloadsHost() &&
+    !source.VenaryoRequiresMediation &&
     !source.aiostreams?.ytId &&
     (support.torrent || !source.aiostreams?.torrent) &&
     (support.usenet || !source.aiostreams?.usenet) &&

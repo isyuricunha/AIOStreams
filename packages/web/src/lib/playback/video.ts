@@ -36,6 +36,7 @@ import { ownTrackLabel } from './controller';
 import {
   browserMediaRoute,
   browserVideoTimeline,
+  waitForPublishedVodPosition,
   type HlsRenderConfig,
 } from './video-hls-policy';
 import {
@@ -61,7 +62,8 @@ async function openHls(
   config: HlsRenderConfig,
   current: () => boolean,
   failed: (error: string, diagnostic: StartupDiagnostic) => void,
-  observePlaylist: (live: boolean, durationSeconds: number) => void
+  observePlaylist: (live: boolean, durationSeconds: number) => void,
+  signal: AbortSignal
 ): Promise<{ destroy(): void } | null> {
   const Hls = await import('hls.js/light').then(
     ({ default: renderer }) => renderer,
@@ -71,6 +73,18 @@ async function openHls(
   if (!Hls?.isSupported()) {
     failed(browserCannot(), hlsDiagnostic('otherError'));
     return null;
+  }
+  if (file.source.VenaryoRequiresMediation && config.startPosition > 0) {
+    const ready = await waitForPublishedVodPosition(
+      file.url,
+      config.startPosition,
+      signal
+    );
+    if (!current() || signal.aborted) return null;
+    if (!ready) {
+      failed(streamStopped(), hlsDiagnostic('networkError'));
+      return null;
+    }
   }
   const hls = new Hls(config);
   hls.on(Hls.Events.ERROR, (_, data) => {
@@ -503,7 +517,9 @@ export function videoEngine(
         for (const e of elements) e.addEventListener('load', onTrackLoad);
         const onFullscreen = () => set({ fullscreen: isFullscreen() });
         const stopFullscreen = onFullscreenChange(onFullscreen);
+        const opening = new AbortController();
         detach = () => {
+          opening.abort();
           deadline.close();
           setIntent = undefined;
           for (const [event, handler] of Object.entries(handlers))
@@ -547,7 +563,8 @@ export function videoEngine(
             (live, durationSeconds) => {
               timeline.observePlaylist(live, durationSeconds);
               reportDuration();
-            }
+            },
+            opening.signal
           ).then((opened) => {
             if (file === next) {
               hls = opened;

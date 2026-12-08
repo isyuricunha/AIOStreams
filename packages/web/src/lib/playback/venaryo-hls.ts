@@ -49,6 +49,7 @@ export interface AutomaticVenaryoHlsPlayback extends VenaryoHlsPlayback {
 
 export interface VenaryoHlsPlayback {
   readonly url: string;
+  readonly runtimeTicks?: number;
   /** Best-effort release. This grant is not a Jellyfin playback reporting session. */
   close(): Promise<void>;
 }
@@ -218,7 +219,15 @@ export async function openVenaryoHls(
     transport,
     options.onLeaseFailure
   );
-  return opened && { url: opened.url, close: opened.close };
+  return (
+    opened && {
+      url: opened.url,
+      close: opened.close,
+      ...(opened.runtimeTicks !== undefined && {
+        runtimeTicks: opened.runtimeTicks,
+      }),
+    }
+  );
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -535,8 +544,10 @@ async function prepareVenaryoHls(
   }
   lifetime.signal.addEventListener('abort', close, { once: true });
   schedule();
+  const runtimeTicks = object(body)?.VenaryoRuntimeTicks;
   return {
     url: sessionUrl + '/index.m3u8',
+    ...(named && index(runtimeTicks) && runtimeTicks > 0 && { runtimeTicks }),
     sourceId,
     close,
     ...(!named && {

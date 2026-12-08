@@ -20,6 +20,17 @@ function eligible(file: EngineFile): boolean {
   );
 }
 
+/** Conservative synchronous capability check for listings, without delaying native playback. */
+export function canOfferGrowingVod(): boolean {
+  return (
+    typeof MediaSource !== 'undefined' &&
+    typeof SourceBuffer !== 'undefined' &&
+    typeof SourceBuffer.prototype.appendBuffer === 'function' &&
+    typeof SourceBuffer.prototype.remove === 'function' &&
+    MediaSource.isTypeSupported(H264_AAC) &&
+    MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"')
+  );
+}
 export async function canLoadGrowingVod(): Promise<boolean> {
   if (
     typeof MediaSource === 'undefined' ||
@@ -40,42 +51,50 @@ export function venaryoBrowserPlayback(
   browser: EngineFactory,
   client: JellyfinClient,
   video: () => HTMLVideoElement | null,
-  attemptedMediatedSourceId?: string
+  attemptedMediatedSourceId?: string,
+  mediatedOnlyReason?: string,
+  enabled = true
 ): EngineFactory {
-  return venaryoHlsFallback(browser, async (file, signal, onLeaseFailure) => {
-    const el = video();
-    if (
-      !el ||
-      !eligible(file) ||
-      file.source.Id === attemptedMediatedSourceId ||
-      file.source.IsInfiniteStream ||
-      file.source.RequiresOpening ||
-      signal.aborted
-    ) {
-      return undefined;
-    }
-    const itemId = file.item.Id;
-    if (!itemId) return undefined;
-    // Preserve the legacy native-first lane for exact/named playback.
-    if (
-      (!(el.canPlayType(NATIVE_HLS) && el.canPlayType(H264_AAC)) &&
-        !(await canLoadGrowingVod())) ||
-      signal.aborted
-    )
-      return undefined;
-    return openVenaryoHls({
-      client,
-      pageUrl: window.location.href,
-      enabled: true,
-      itemId,
-      source: file.source,
-      // For this exact source and this HTML engine only, native playback
-      // actually failed. Don't reuse the earlier broad WebGPU direct profile.
-      deviceProfile: { ...deviceProfile(), DirectPlayProfiles: [] },
-      signal,
-      onLeaseFailure,
-    });
-  });
+  return venaryoHlsFallback(
+    browser,
+    async (file, signal, onLeaseFailure) => {
+      const el = video();
+      if (
+        !enabled ||
+        !el ||
+        !eligible(file) ||
+        file.source.Id === attemptedMediatedSourceId ||
+        file.source.IsInfiniteStream ||
+        file.source.RequiresOpening ||
+        signal.aborted
+      ) {
+        return undefined;
+      }
+      const itemId = file.item.Id;
+      if (!itemId) return undefined;
+      // Preserve the legacy native-first lane for exact/named playback.
+      if (
+        ((file.source.VenaryoRequiresMediation ||
+          !(el.canPlayType(NATIVE_HLS) && el.canPlayType(H264_AAC))) &&
+          !(await canLoadGrowingVod())) ||
+        signal.aborted
+      )
+        return undefined;
+      return openVenaryoHls({
+        client,
+        pageUrl: window.location.href,
+        enabled: true,
+        itemId,
+        source: file.source,
+        // For this exact source and this HTML engine only, native playback
+        // actually failed. Don't reuse the earlier broad WebGPU direct profile.
+        deviceProfile: { ...deviceProfile(), DirectPlayProfiles: [] },
+        signal,
+        onLeaseFailure,
+      });
+    },
+    mediatedOnlyReason
+  );
 }
 
 export async function prepareVenaryoBrowserAutomatically(

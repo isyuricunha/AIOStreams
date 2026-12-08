@@ -48,6 +48,12 @@ import {
   resolvePlayback,
 } from './resolve.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
+import { advertisesVenaryoPlayback } from './venaryo-native.js';
+import {
+  headerMediatedSource,
+  headerMediatedId,
+  projectHeaderMediatedSource,
+} from './venaryo-native-policy.js';
 
 const logger = createLogger('jellyfin');
 const router: Router = Router({ mergeParams: true });
@@ -296,10 +302,44 @@ async function playbackInfo(req: Request, res: Response) {
   const profile = bodyOf(req).DeviceProfile as DeviceProfile | undefined;
   const support = playSupportOf(req);
   const { memo, sources: versions, all } = await versionsFor(req, loc);
+  const mediated = new Map<MediaSourceRecord, string>();
+  if (
+    !support.headers &&
+    bodyOf(req).VenaryoMediatedHeaders === true &&
+    req.get('X-AIOStreams-Purpose') !== 'download' &&
+    (loc.descriptor.k === 'movie' || loc.descriptor.k === 'episode') &&
+    encodeItemId(loc.descriptor) === loc.itemId &&
+    param(req, 'itemId').replace(/-/g, '').toLowerCase() === loc.itemId &&
+    advertisesVenaryoPlayback(req)
+  ) {
+    for (const source of versions)
+      if (
+        headerMediatedSource(
+          source,
+          appConfig.bootstrap.baseUrl,
+          loc.ctx.userId
+        )
+      )
+        mediated.set(
+          source,
+          headerMediatedId(loc.ctx.userId, loc.itemId, source.msid)
+        );
+  }
+  // Preserve the existing native order and avoid selecting an unproven
+  // mediated source ahead of a version already offered to this client.
+  const candidates = mediated.size
+    ? [
+        ...versions.filter((source) => source.needs !== 'headers'),
+        ...mediated.keys(),
+      ]
+    : versions;
+  const effectiveSupport = mediated.size
+    ? { ...support, headers: true }
+    : support;
   const offered = memo
     ? offeredSources(
-        versions,
-        support,
+        candidates,
+        effectiveSupport,
         all ? Infinity : maxVersionsFor(loc.ctx)
       )
     : [];
@@ -321,11 +361,11 @@ async function playbackInfo(req: Request, res: Response) {
   // A named version past the limit joins the memo, which later routes read.
   // One no longer listed lends its id to none.
   const named = loc.requestedMsid
-    ? offeredSources(versions, support, Infinity).find(
-        (s) => s.msid === loc.requestedMsid
+    ? offeredSources(candidates, effectiveSupport, Infinity).find(
+        (s) => (mediated.get(s) ?? s.msid) === loc.requestedMsid
       )
     : undefined;
-  if (named && !memo.sources.includes(named)) {
+  if (named && !mediated.has(named) && !memo.sources.includes(named)) {
     memo.sources.push(named);
     await writePlaybackMemo(
       memo,
@@ -341,19 +381,27 @@ async function playbackInfo(req: Request, res: Response) {
       loc.ctx.profile.id || undefined
     );
   const target = loc.requestedMsid ?? offered[0].msid;
-  if (bodyOf(req).SkipSubtitles !== true)
+  const targetMediated =
+    [...mediated.values()].includes(target) ||
+    (named ? mediated.has(named) : mediated.has(offered[0]));
+  if (!targetMediated && bodyOf(req).SkipSubtitles !== true)
     await enrichSourceSubtitles(loc.ctx, memo, target);
-  await applyProbedMediaInfo(loc.ctx, memo, target, {
-    playing,
-  });
+  // The legacy probe does not carry provider headers. A mediated-only
+  // version uses its fresh, restricted transport and exact FFprobe instead.
+  if (!targetMediated)
+    await applyProbedMediaInfo(loc.ctx, memo, target, { playing });
+  const records = named ? [named] : offered;
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
     tracks: await trackPreferences(loc.ctx),
-    offered: named ? [named] : offered,
+    offered: records,
     support,
     profile,
     hasSegments: hasSegments(loc.ctx, memo),
     fields: fieldsOf(req),
+  }).map((source, i) => {
+    const id = mediated.get(records[i]);
+    return id ? projectHeaderMediatedSource(source, id) : source;
   });
   // PlaybackInfo can also serve version listings. Only mark explicit
   // play requests, and only a source actually returned to this signed-in client.

@@ -24,10 +24,11 @@ GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
 SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
-    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named"), 1)}
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad"), 1)}
 NAMES = {v: k for k, v in SOURCES.items()}
 HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
 NAMED_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['named']}/{GRANT}"
+HEADER_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['header']}/{GRANT}"
 TITLE = {
     "Id": ITEM, "Type": "Movie", "Name": "Synthetic clip", "MediaType": "Video",
     "RunTimeTicks": 40_000_000, "UserData": {}, "MediaStreams": [],
@@ -59,8 +60,17 @@ async def verify(clip, tls, pin):
     available = asyncio.Event()
     origin = ""
     named_renewals = []
+    header_prepares = []
+    header_media_requests = []
+    header_segment_requests = []
+    header_list_requests = []
+    failed_header_prepares = []
+    header_failure_list = False
+    header_growing = False
+    growing_manifest_requests = 0
 
     async def http(req):
+        nonlocal growing_manifest_requests
         path = req.path.removeprefix("/jellyfin")
         if req.path.startswith("/jellyfin-web/"):
             asset = (DIST / req.path.removeprefix("/jellyfin-web/")).resolve()
@@ -75,6 +85,9 @@ async def verify(clip, tls, pin):
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
+            if case in ("header", "headerbad"):
+                header_media_requests.append(True)
+                raise web.HTTPForbidden()
             if case == "slow":
                 await available.wait()
             elif case == "switch":
@@ -83,7 +96,24 @@ async def verify(clip, tls, pin):
                 return web.Response(body=b"invalid clip", content_type="video/mp4")
             return web.FileResponse(clip)
         if path.endswith("/PlaybackInfo"):
-            sid = body.get("MediaSourceId") or req.query.get("MediaSourceId") or SOURCES["native"]
+            requested = body.get("MediaSourceId") or req.query.get("MediaSourceId")
+            sid = requested or SOURCES["native"]
+            if NAMES[sid] in ("header", "headerbad") or (header_failure_list and not requested):
+                header_list_requests.append(body.get("VenaryoMediatedHeaders"))
+                if body.get("VenaryoMediatedHeaders") is not True:
+                    return web.json_response({"MediaSources": [], "PlaySessionId": ""})
+                def mediated(source_id):
+                    return {
+                        "Id": source_id, "Name": NAMES[source_id], "Type": "Default", "Protocol": "Http",
+                        "Container": "mp4", "SupportsDirectPlay": False, "SupportsDirectStream": False,
+                        "SupportsTranscoding": False, "Path": "", "RequiredHttpHeaders": {},
+                        "VenaryoRequiresMediation": True, "MediaStreams": [],
+                        "RunTimeTicks": 40_000_000,
+                        "aiostreams": {"id": source_id, "type": "http", "name": "Synthetic", "description": "",
+                                      "addon": "", "visualTags": [], "audioTags": [], "audioChannels": [], "languages": []},
+                    }
+                ids = [SOURCES["headerbad"], SOURCES["header"]] if not requested else [sid]
+                return web.json_response({"PlaySessionId": "native-session", "MediaSources": [mediated(i) for i in ids]})
             return web.json_response({"PlaySessionId": "native-session", "MediaSources": [{
                 "Id": sid, "Name": NAMES[sid], "Type": "Default", "Protocol": "Http",
                 "Container": "mp4", "SupportsDirectPlay": True, "SupportsTranscoding": False,
@@ -104,6 +134,31 @@ async def verify(clip, tls, pin):
             })
         if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["named"]:
             return web.json_response({"PlaySessionId": GRANT, "TranscodingUrl": NAMED_HLS + "/index.m3u8"})
+        if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["headerbad"]:
+            failed_header_prepares.append(body)
+            raise web.HTTPNotFound()
+        if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["header"]:
+            assert 'Token="fixture"' in req.headers.get("Authorization", "")
+            assert body.get("DeviceProfile", {}).get("DirectPlayProfiles") == []
+            header_prepares.append(body)
+            return web.json_response({"PlaySessionId": GRANT, "TranscodingUrl": HEADER_HLS + "/index.m3u8", "VenaryoRuntimeTicks": 40_000_000})
+        if path == HEADER_HLS + "/index.m3u8":
+            if header_growing:
+                growing_manifest_requests += 1
+                manifest = (clip.parent / "header.m3u8").read_text().replace("#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT")
+                if growing_manifest_requests == 1:
+                    manifest = manifest.split("header0.ts")[0] + "header0.ts\n"
+                elif growing_manifest_requests < 4:
+                    manifest = manifest.replace("#EXT-X-ENDLIST", "")
+                return web.Response(text=manifest, content_type="application/vnd.apple.mpegurl")
+            return web.FileResponse(clip.parent / "header.m3u8", headers={"Content-Type": "application/vnd.apple.mpegurl"})
+        if path.startswith(HEADER_HLS + "/header") and path.endswith(".ts"):
+            name = path.rsplit("/", 1)[-1]
+            assert name in {f"header{i}.ts" for i in range(4)}
+            header_segment_requests.append(name)
+            if header_growing:
+                assert growing_manifest_requests >= 2
+            return web.FileResponse(clip.parent / name, headers={"Content-Type": "video/mp2t"})
         if path == NAMED_HLS + "/index.m3u8":
             await asyncio.sleep(4)
             raise web.HTTPGatewayTimeout()
@@ -198,6 +253,35 @@ async def verify(clip, tls, pin):
             assert named_renewals and not events("named", "") and not events("named", event="fallback")
             await page.close()
 
+            page = await launch(play("header"))
+            await page.wait_for_function("document.querySelector('video')?.currentTime > 0.2", timeout=20_000)
+            assert header_list_requests and all(header_list_requests)
+            assert len(header_prepares) == 1
+            assert header_segment_requests and not header_media_requests
+            await page.close()
+
+            header_failure_list = True
+            page = await launch(play("headerbad"))
+            await page.wait_for_function("document.querySelector('video')?.currentTime > 0.2", timeout=25_000)
+            assert len(failed_header_prepares) == 1 and len(header_prepares) == 2
+            assert not header_media_requests
+            await page.close()
+            header_failure_list = False
+
+            header_growing = True
+            page = await context.new_page()
+            await page.add_init_script("""document.addEventListener('playing', (event) => {
+                if (event.target instanceof HTMLVideoElement && window.firstPlayingTime === undefined)
+                    window.firstPlayingTime = event.target.currentTime;
+            }, true);""")
+            await page.goto(origin + "/jellyfin/web/" + play("header") + "&start=2200", wait_until="domcontentloaded")
+            await page.wait_for_function("typeof window.firstPlayingTime === 'number'", timeout=20_000)
+            assert await page.evaluate("window.firstPlayingTime") >= 2.0
+            assert growing_manifest_requests >= 2
+            assert not header_media_requests
+            await page.close()
+            header_growing = False
+
             start = asyncio.get_running_loop().time()
             page = await launch(play("slow"))
             await poll(lambda: events("slow", event="delayed"), 40)
@@ -241,8 +325,13 @@ if __name__ == "__main__":
         clip = tmp / "clip.mp4"
         subprocess.run([
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=96x64:rate=12",
-            "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(clip),
+            "-t", "4", "-c:v", "libx264", "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(clip),
+        ], check=True)
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(clip),
+            "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
+            "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
         tls, pin = synthetic_tls(tmp)
         asyncio.run(verify(clip, tls, pin))
-    print("Verified: automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
+    print("Verified: header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

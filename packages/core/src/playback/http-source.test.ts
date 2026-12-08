@@ -933,6 +933,13 @@ test(
     const received: Array<{ range: string; condition?: string }> = [];
     let rejectAfter: number | undefined;
     const server = createServer((req, res) => {
+      if (
+        req.headers.authorization !== 'Bearer fixture-only' ||
+        req.headers.referer !== 'https://provider.example.test'
+      ) {
+        res.writeHead(403).end();
+        return;
+      }
       const range = req.headers.range ?? '';
       if (rejectAfter !== undefined && received.length >= rejectAfter) {
         res.writeHead(412).end();
@@ -984,7 +991,16 @@ test(
           });
         }
       );
-      const file = await reader.openProgressiveReader(resolvedSource, signal());
+      const file = await reader.openProgressiveReader(
+        {
+          ...resolvedSource,
+          headers: {
+            Authorization: 'Bearer fixture-only',
+            Referer: 'https://provider.example.test',
+          },
+        },
+        signal()
+      );
       const observed = await probe.probe(file);
       assert.equal(observed.container, 'mp4');
       assert.equal(observed.tracks[0].codec, 'h264');

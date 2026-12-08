@@ -455,6 +455,43 @@ function resolvedPublicGrant(
   };
 }
 
+function validatedHeaders(
+  source: HealthSource,
+  grant: Grant
+): Record<string, string> {
+  const headers: Record<string, string> = Object.create(null);
+  const supplied = Object.entries(source.headers ?? {});
+  if (supplied.length > HEADER_ALLOWLIST.size)
+    throw new HttpSourceError('not-authorized');
+  for (const [key, value] of supplied) {
+    const name = key.toLowerCase();
+    if (
+      !grant.headers.has(name) ||
+      headers[name] !== undefined ||
+      typeof value !== 'string' ||
+      value.length > 8192 ||
+      /[\x00-\x1f\x7f\u0100-\uffff]/.test(value)
+    )
+      throw new HttpSourceError('not-authorized');
+    headers[name] = value;
+  }
+  return headers;
+}
+
+/** Static eligibility only. No DNS lookup, grant issuance, or network request. */
+export function canUseResolvedPublicHttpSource(
+  source: HealthSource,
+  excludedOrigin: string
+): boolean {
+  try {
+    const url = mediaUrl(source.url);
+    validatedHeaders(source, resolvedPublicGrant(source, url, excludedOrigin));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type Authorized = { grant: Grant; url: URL; headers: Record<string, string> };
 type Connection = { response: WireResponse; finalUrl: string };
 type Scope = { signal: AbortSignal; release(): void };
@@ -513,22 +550,7 @@ export function createHttpSourceOperations(
               g.origin.origin === url.origin
           );
     if (!grant) throw new HttpSourceError('not-authorized');
-    const headers: Record<string, string> = Object.create(null);
-    const supplied = Object.entries(source.headers ?? {});
-    if (supplied.length > HEADER_ALLOWLIST.size)
-      throw new HttpSourceError('not-authorized');
-    for (const [key, value] of supplied) {
-      const name = key.toLowerCase();
-      if (
-        !grant.headers.has(name) ||
-        headers[name] !== undefined ||
-        typeof value !== 'string' ||
-        value.length > 8192 ||
-        /[\x00-\x1f\x7f]/.test(value)
-      )
-        throw new HttpSourceError('not-authorized');
-      headers[name] = value;
-    }
+    const headers = validatedHeaders(source, grant);
     return { grant, url, headers };
   }
   function scope(parent: AbortSignal): Scope & { deadline: AbortSignal } {

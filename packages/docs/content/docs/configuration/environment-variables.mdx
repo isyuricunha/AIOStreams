@@ -110,7 +110,7 @@ accepts an arbitrary media URL from the player. The optional origin list is
 reserved for the separate protected private media gateway.
 
 **Source and media restrictions.** Public HTTP and HTTPS progressive files on
-standard ports are eligible. Signed query strings are preserved. The transport can scope supported provider request headers to the original HTTPS origin only; header-dependent sources remain outside the current browser preparation path until selection and recovery are integrated. A
+standard ports are eligible. Signed query strings are preserved. Supported provider request headers from fresh authenticated source resolution are scoped to the original HTTPS origin only. The authenticated first-party browser offers eligible header-dependent movie and episode versions after native versions, using a viewer/item-bound alias instead of the legacy source ID, without exposing the source URL or credentials. External subtitle delivery for these aliases, known unsupported track layouts and manifest input are not yet supported. Cached records without confirmed response-header status must be freshly resolved before appearing as mediated versions. Selecting one starts exact managed HLS preparation directly. The optional leading-movie automatic preflight remains native-first and excludes header-dependent versions. Response overrides and provider headers on the protected private-media lane are not supported. A
 cross-origin redirect drops all provider headers, validates the new destination,
 and never downgrades HTTPS to HTTP. The transport checks public DNS addresses
 at socket lookup, rejects private addresses and the application's own host,

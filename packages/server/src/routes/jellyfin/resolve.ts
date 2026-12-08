@@ -1,3 +1,4 @@
+import { matchesHeaderMediatedId } from './venaryo-native-policy.js';
 import {
   addonSubtitleTracks,
   applyStoredMediaInfo,
@@ -298,7 +299,17 @@ export async function resolveVenaryoSource(
   );
   signal.throwIfAborted();
   return resolved?.sources.find(
-    (source) => source.msid === sourceId && !source.notice
+    (source) =>
+      !source.notice &&
+      (source.msid === sourceId ||
+        (source.needs === 'headers' &&
+          matchesHeaderMediatedId(
+            source,
+            appConfig.bootstrap.baseUrl,
+            ctx.userId,
+            itemId,
+            sourceId
+          )))
   );
 }
 

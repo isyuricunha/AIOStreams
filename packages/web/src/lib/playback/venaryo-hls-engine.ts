@@ -25,7 +25,8 @@ interface Attempt {
  * rejects this exact source. The engine chain and version failover stay native. */
 export function venaryoHlsFallback(
   inner: EngineFactory,
-  prepare: Prepare
+  prepare: Prepare,
+  mediatedOnlyReason?: string
 ): EngineFactory {
   return (emit, context) => {
     let current: Attempt | undefined;
@@ -54,11 +55,18 @@ export function venaryoHlsFallback(
             error: attempt.unsupported.reason,
           });
       } else if (attempt.unsupported) {
-        emit(
-          diagnostic
-            ? { ...attempt.unsupported, diagnostic }
-            : attempt.unsupported
-        );
+        if (attempt.file.source.VenaryoRequiresMediation)
+          emit({
+            type: 'failed',
+            error: attempt.unsupported.reason,
+            diagnostic,
+          });
+        else
+          emit(
+            diagnostic
+              ? { ...attempt.unsupported, diagnostic }
+              : attempt.unsupported
+          );
       }
     }
 
@@ -82,8 +90,16 @@ export function venaryoHlsFallback(
         return;
       }
       if (!playback) {
-        attempt.phase = 'original';
-        emit(unsupported);
+        if (attempt.file.source.VenaryoRequiresMediation) {
+          attempt.phase = 'failed';
+          release(attempt);
+          // No native renderer can open a redacted source. Let the normal
+          // version-failover controller handle a failed mediated attempt.
+          emit({ type: 'failed', error: unsupported.reason });
+        } else {
+          attempt.phase = 'original';
+          emit(unsupported);
+        }
         return;
       }
       attempt.phase = 'remux';
@@ -92,7 +108,16 @@ export function venaryoHlsFallback(
         ...attempt.file,
         url: playback.url,
         headers: undefined,
-        source: { ...attempt.file.source, Container: 'ts' },
+        source: {
+          ...attempt.file.source,
+          Container: 'ts',
+          ...(attempt.file.source.VenaryoRequiresMediation && {
+            RunTimeTicks: playback.runtimeTicks,
+          }),
+        },
+        ...(attempt.file.source.VenaryoRequiresMediation && {
+          progressiveVodHls: true as const,
+        }),
       });
     }
 
@@ -130,7 +155,12 @@ export function venaryoHlsFallback(
     return {
       ...engine,
       load(file) {
-        if (current) release(current);
+        const prior = current;
+        current = undefined;
+        if (prior) {
+          release(prior);
+          if (file.source.VenaryoRequiresMediation) engine.close();
+        }
         current = {
           file,
           phase: 'original',
@@ -138,7 +168,22 @@ export function venaryoHlsFallback(
           started: false,
           abort: new AbortController(),
         };
-        engine.load(file);
+        if (file.source.VenaryoRequiresMediation) {
+          const attempt = current;
+          attempt.tried = true;
+          attempt.phase = 'opening';
+          const unsupported: Unsupported = {
+            type: 'unplayable',
+            reason: mediatedOnlyReason ?? 'native-source-unusable',
+            positionMs: file.startMs,
+          };
+          attempt.unsupported = unsupported;
+          // A microtask also avoids synchronous reentrant engine events.
+          void Promise.resolve().then(() => {
+            if (current === attempt && !attempt.abort.signal.aborted)
+              void open(attempt, unsupported);
+          });
+        } else engine.load(file);
       },
       close() {
         const held = current;

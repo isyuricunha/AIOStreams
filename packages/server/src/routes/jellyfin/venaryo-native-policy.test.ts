@@ -19,8 +19,13 @@ vi.mock('@aiostreams/core', async () => {
     new URL('../../../../core/dist/playback/hls-worker.js', import.meta.url)
       .href
   );
+  const http = await import(
+    new URL('../../../../core/dist/playback/http-source.js', import.meta.url)
+      .href
+  );
   return {
     ...plans,
+    canUseResolvedPublicHttpSource: http.canUseResolvedPublicHttpSource,
     ...profiles,
     isHlsVideoEncodeSource: worker.isHlsVideoEncodeSource,
     constants: { HTTP_STREAM_TYPE: 'http' },
@@ -29,6 +34,10 @@ vi.mock('@aiostreams/core', async () => {
 
 import {
   publicVenaryoSource,
+  headerMediatedSource,
+  headerMediatedId,
+  matchesHeaderMediatedId,
+  projectHeaderMediatedSource,
   venaryoAudioOnlyPlan,
   venaryoAutomaticRemuxClient,
   venaryoAudioOnlyRequest,
@@ -113,14 +122,23 @@ describe('native Venaryo eligibility', () => {
     expect(
       publicVenaryoSource({ ...record, url: record.url + '?fixture=opaque' })
     ).toBe(record.url + '?fixture=opaque');
+    expect(
+      publicVenaryoSource({
+        ...record,
+        needs: 'headers',
+        requestHeaders: { Referer: 'https://example.test' },
+      })
+    ).toBe(record.url);
     for (const source of [
       { ...record, live: true },
       { ...record, url: 'https://user:pass@media.example.test/movie.mp4' },
       { ...record, url: record.url + '#fragment' },
       { ...record, needs: 'torrent' as const },
+      { ...record, needs: 'headers' as const },
       {
         ...record,
         needs: 'headers' as const,
+        url: 'http://media.example.test/movie.mp4',
         requestHeaders: { Referer: 'https://example.test' },
       },
       { ...record, extension: { ...record.extension, proxied: true } },
@@ -128,6 +146,143 @@ describe('native Venaryo eligibility', () => {
       { ...record, extension: { ...record.extension, type: 'debrid' } },
     ])
       expect(publicVenaryoSource(source)).toBeUndefined();
+  });
+
+  it('offers public HTTPS header-dependent versions without projecting upstream credentials', () => {
+    const headers = {
+      Authorization: 'Bearer fixture-only',
+      Referer: 'https://provider.example.test',
+    };
+    const candidate: MediaSourceRecord = {
+      ...record,
+      needs: 'headers',
+      requiresResponseHeaders: false,
+      requestHeaders: headers,
+    };
+    expect(
+      headerMediatedSource(
+        candidate,
+        'https://player.example.test',
+        'fixture-viewer'
+      )
+    ).toBe(true);
+    expect(
+      headerMediatedSource(
+        { ...candidate, requiresResponseHeaders: true },
+        'https://player.example.test',
+        'fixture-viewer'
+      )
+    ).toBe(false);
+    expect(
+      headerMediatedSource(
+        { ...candidate, url: 'https://player.example.test./secret' },
+        'https://player.example.test',
+        'fixture-viewer'
+      )
+    ).toBe(false);
+    expect(
+      headerMediatedSource(
+        { ...candidate, url: 'http://provider.example.test/media' },
+        'https://player.example.test',
+        'fixture-viewer'
+      )
+    ).toBe(false);
+    expect(
+      headerMediatedSource(
+        record,
+        'https://player.example.test',
+        'fixture-viewer'
+      )
+    ).toBe(false);
+    const original = {
+      Id: candidate.msid,
+      Name: 'Fixture',
+      Protocol: 'Http',
+      Path: candidate.url + '?token=fixture-only',
+      MediaStreams: [],
+      RequiredHttpHeaders: headers,
+    };
+    const alias = headerMediatedId(
+      'fixture-viewer',
+      'fixture-item',
+      candidate.msid
+    );
+    expect(alias).not.toBe(candidate.msid);
+    expect(
+      matchesHeaderMediatedId(
+        candidate,
+        'https://player.example.test',
+        'fixture-viewer',
+        'fixture-item',
+        alias
+      )
+    ).toBe(true);
+    expect(
+      matchesHeaderMediatedId(
+        candidate,
+        'https://player.example.test',
+        'other-viewer',
+        'fixture-item',
+        alias
+      )
+    ).toBe(false);
+    expect(
+      matchesHeaderMediatedId(
+        candidate,
+        'https://player.example.test',
+        'fixture-viewer',
+        'other-item',
+        alias
+      )
+    ).toBe(false);
+    for (const bad of [
+      { ...candidate, requiresResponseHeaders: undefined },
+      { ...candidate, url: 'https://provider.example.test/manifest%2Empd' },
+      { ...candidate, url: 'https://provider.example.test/index.%6D3u8' },
+      {
+        ...candidate,
+        url: 'https://provider.example.test/manifest.mpd?token=test',
+      },
+      { ...candidate, requestHeaders: { Authorization: 'invalid 🌐' } },
+      { ...candidate, url: 'https://provider.example.test:8443/media' },
+      { ...candidate, url: 'https://127.0.0.1/media' },
+      { ...candidate, requestHeaders: { Host: 'internal' } },
+      { ...candidate, requestHeaders: { Authorization: 'bad\nvalue' } },
+      {
+        ...candidate,
+        subtitles: [
+          {
+            url: 'https://fixture.test/sub.vtt',
+            lang: 'eng',
+            id: 'fixture',
+            source: 'addon' as const,
+          },
+        ],
+      },
+    ])
+      expect(
+        headerMediatedSource(
+          bad,
+          'https://player.example.test',
+          'fixture-viewer'
+        )
+      ).toBe(false);
+    const projected = projectHeaderMediatedSource(
+      { ...original, ETag: candidate.msid, aiostreams: { id: candidate.msid } },
+      alias
+    );
+    expect(projected).toMatchObject({
+      Id: alias,
+      Path: '',
+      RequiredHttpHeaders: {},
+      SupportsDirectPlay: false,
+      SupportsDirectStream: false,
+      SupportsTranscoding: false,
+      VenaryoRequiresMediation: true,
+    });
+    expect(JSON.stringify(projected)).not.toContain('fixture-only');
+    expect(JSON.stringify(projected)).not.toContain(candidate.msid);
+    expect(original.RequiredHttpHeaders).toEqual(headers);
   });
 
   it('plans only exact copied TS and preserves existing proven native playback', () => {

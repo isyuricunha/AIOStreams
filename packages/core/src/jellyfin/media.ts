@@ -394,6 +394,8 @@ export function sourceRecordFrom(
         : (usenetOf(stream)?.nzbUrl ??
           `magnet:?xt=urn:btih:${torrentOf(stream)?.infoHash}`),
     requestHeaders: stream.proxied ? undefined : stream.requestHeaders,
+    requiresResponseHeaders:
+      !stream.proxied && Object.keys(stream.responseHeaders ?? {}).length !== 0,
     needs: needOf(stream) ?? undefined,
     filename: stream.filename,
     container: containerOf(stream, live),

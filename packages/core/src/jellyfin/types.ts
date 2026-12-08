@@ -93,6 +93,8 @@ export interface MediaSourceRecord {
   msid: string;
   url: string;
   requestHeaders?: Record<string, string>;
+  /** Response overrides require a distinct, validated delivery policy. */
+  requiresResponseHeaders?: boolean;
   filename?: string;
   container: string;
   size?: number;

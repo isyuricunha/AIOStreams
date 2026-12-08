@@ -510,7 +510,7 @@ export function Versions({
                 ]
               : []),
             // A TV has nowhere to paste it.
-            ...(currentHost().tv
+            ...(currentHost().tv || source.VenaryoRequiresMediation
               ? []
               : [
                   {

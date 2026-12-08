@@ -321,7 +321,7 @@ function configureNativeFixture(modes: string[]) {
   harness.config.bootstrap.venaryoSoftwareTranscode.modes = modes;
   harness.createRuntime.mockReturnValue({
     close: harness.closeRuntime,
-    openSource: async () => lease,
+    openSource: vi.fn(async () => lease),
   });
   harness.createHls.mockReturnValue({
     router: harness.router,
@@ -393,6 +393,34 @@ describe('named Venaryo prepare diagnostics', () => {
     );
     expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
       target.sourceId
+    );
+  });
+
+  it('passes only freshly resolved public HTTPS request headers to the worker', async () => {
+    const { prepare } = configureNativeFixture([]);
+    const headers = {
+      Authorization: 'Bearer fixture-only',
+      Referer: 'https://provider.example.test',
+    };
+    harness.resolve.mockResolvedValueOnce({
+      msid: target.sourceId,
+      extension: { addon: 'fixture' },
+      needs: 'headers',
+      requestHeaders: headers,
+    });
+    await prepare();
+    const runtime = harness.createRuntime.mock.results[0].value;
+    expect(runtime.openSource).toHaveBeenCalledExactlyOnceWith(
+      {
+        principalScope: 'fixture-profile',
+        credentialScope: 'public-direct',
+        url: 'https://media.example.test/fixture.mkv',
+        headers,
+      },
+      expect.any(AbortSignal)
+    );
+    expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
+      'fixture-only'
     );
   });
 

@@ -7,7 +7,17 @@ import {
 } from '@tanstack/react-query';
 import type { JellyfinClient, Purpose } from './client';
 import { useSession } from './session';
-import { playerSupport, type PlaySupport } from '@/lib/playback/player-choice';
+import {
+  chosenPlayer,
+  playerSupport,
+  type PlaySupport,
+} from '@/lib/playback/player-choice';
+import { currentHost } from '@/lib/hosts';
+import { canOfferGrowingVod } from '@/lib/playback/venaryo-hls-browser';
+import {
+  allowsVenaryoBrowserFallback,
+  firstPartyBase,
+} from '@/lib/playback/venaryo-hls';
 import { deviceProfile } from '@/lib/playback/device-profile';
 import { settings, useSetting } from '@/lib/settings';
 import { mayConvert } from '@/lib/playback/quality';
@@ -49,6 +59,18 @@ const LISTED_FIELDS = [
 ];
 /* eslint-enable lingui/no-unlocalized-strings */
 
+function browserHeaderMediation(client: JellyfinClient): boolean {
+  return (
+    allowsVenaryoBrowserFallback({
+      host: currentHost().name,
+      appPlayer: chosenPlayer().kind === 'app',
+      quality: settings.player.quality.read(),
+    }) &&
+    canOfferGrowingVod() &&
+    !!firstPartyBase(client.base, window.location.href)
+  );
+}
+
 export async function requestPlaybackInfo(
   client: JellyfinClient,
   userId: string,
@@ -65,6 +87,7 @@ export async function requestPlaybackInfo(
     full?: boolean;
     maxBitrate?: number;
     addonSubtitles?: boolean;
+    mediatedHeaders?: boolean;
   } = {}
 ): Promise<PlaybackInfoResponse> {
   const support = opts.support ?? playerSupport();
@@ -88,6 +111,10 @@ export async function requestPlaybackInfo(
         ...(opts.refresh && { Refresh: true }),
         AllVersions: true,
         ...(support.headers && { EnableRequiredHttpHeaders: true }),
+        ...(!support.headers &&
+          opts.purpose !== 'download' &&
+          !opts.support &&
+          opts.mediatedHeaders === true && { VenaryoMediatedHeaders: true }),
         ...(support.youtube && { EnableYouTube: true }),
         ...(support.torrent && { EnableTorrents: true }),
         ...(support.usenet && { EnableUsenet: true }),
@@ -109,7 +136,15 @@ export async function requestPlaybackInfo(
   return { ...info, MediaSources: info.MediaSources?.map(withOwnId) };
 }
 
-function usePlaybackInfoRequest() {
+function useBrowserHeaderMediation() {
+  const { client } = useSession();
+  useSetting(settings.player.choice);
+  useSetting(settings.player.link);
+  useSetting(settings.player.quality);
+  return browserHeaderMediation(client);
+}
+
+function usePlaybackInfoRequest(headerMediation: boolean) {
   const { client, user } = useSession();
   const maxBitrate = useMaxBitrate();
   return React.useCallback(
@@ -126,15 +161,17 @@ function usePlaybackInfoRequest() {
     ) =>
       requestPlaybackInfo(client, user.Id!, itemId, {
         ...opts,
+        mediatedHeaders: headerMediation,
         // Only playing a version takes the cap, which a list never shows.
         maxBitrate: opts.sourceId ? maxBitrate : undefined,
       }),
-    [client, user.Id, maxBitrate]
+    [client, user.Id, maxBitrate, headerMediation]
   );
 }
 
 export function usePlaybackInfoOptions() {
-  const request = usePlaybackInfoRequest();
+  const headerMediation = useBrowserHeaderMediation();
+  const request = usePlaybackInfoRequest(headerMediation);
   const key = useKey();
   const maxBitrate = useMaxBitrate();
   const [p2p] = useSetting(settings.p2p.enabled);
@@ -149,6 +186,9 @@ export function usePlaybackInfoOptions() {
         queryKey: [
           ...key,
           'playback-info',
+          ...(headerMediation && opts.purpose !== 'download'
+            ? ['venaryo-mediated-headers']
+            : []),
           itemId,
           sourceId ?? null,
           ...(opts.purpose ? [opts.purpose] : []),
@@ -161,7 +201,7 @@ export function usePlaybackInfoOptions() {
         queryFn: () => request(itemId, { sourceId, ...opts }),
         staleTime: 10 * 60_000,
       }),
-    [key, request, maxBitrate, p2p, usenet]
+    [key, request, maxBitrate, p2p, usenet, headerMediation]
   );
 }
 
@@ -186,11 +226,11 @@ export function usePlaybackInfo(
   } = {}
 ) {
   const options = usePlaybackInfoOptions();
-  const request = usePlaybackInfoRequest();
+  const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
   return useQuery({
     ...options(itemId, opts.sourceId, { purpose: opts.purpose }),
     ...(opts.kept && {
-      queryFn: () => request(itemId, { kept: true }),
+      queryFn: () => request(itemId, { kept: true, purpose: opts.purpose }),
       staleTime: Infinity,
     }),
     refetchOnMount: opts.listing
@@ -239,15 +279,14 @@ export function useLaterSubtitles(
 
 export function useRefreshPlaybackInfo(itemId: string, purpose?: Purpose) {
   const queryClient = useQueryClient();
-  const request = usePlaybackInfoRequest();
+  const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
   const options = usePlaybackInfoOptions();
   return useMutation({
-    mutationFn: () => request(itemId, { refresh: true, purpose }),
-    onSuccess: (data) =>
-      queryClient.setQueryData(
-        options(itemId, undefined, { purpose }).queryKey,
-        data
-      ),
+    mutationFn: async () => {
+      const key = options(itemId, undefined, { purpose }).queryKey;
+      return { key, data: await request(itemId, { refresh: true, purpose }) };
+    },
+    onSuccess: ({ key, data }) => queryClient.setQueryData(key, data),
   });
 }
 

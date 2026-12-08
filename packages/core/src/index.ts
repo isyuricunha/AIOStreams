@@ -123,6 +123,7 @@ export {
 } from './playback/health.js';
 export {
   createHttpSourceReader,
+  canUseResolvedPublicHttpSource,
   HttpSourceError,
   type ProgressiveHttpReader,
 } from './playback/http-source.js';

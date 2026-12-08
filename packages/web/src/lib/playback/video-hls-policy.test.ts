@@ -7,7 +7,12 @@ import {
 /* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserMediaRoute, browserVideoTimeline } from './video-hls-policy.js';
+import {
+  browserMediaRoute,
+  browserVideoTimeline,
+  publishedVodPosition,
+  waitForPublishedVodPosition,
+} from './video-hls-policy.js';
 
 const hls = { playlist: true, nativeHls: true };
 const mse = { playlist: true, nativeHls: false };
@@ -152,4 +157,49 @@ test('delayed offer acknowledgement preserves exactly one delay and one truthful
       ['receipt', 'started'],
     ]
   );
+});
+
+test('resume waits for the requested segment rather than an earlier EVENT edge', async () => {
+  const early = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2,\n0.ts\n';
+  const grown = early + '#EXTINF:2,\n1.ts\n#EXTINF:2,\n2.ts\n';
+  assert.equal(publishedVodPosition(early, 4), 'pending');
+  assert.equal(publishedVodPosition(grown, 4), 'ready');
+  assert.equal(publishedVodPosition(early + '#EXT-X-ENDLIST\n', 4), 'invalid');
+  assert.equal(
+    publishedVodPosition(early.replace('SEQUENCE:0', 'SEQUENCE:1'), 1),
+    'invalid'
+  );
+  let calls = 0;
+  const result = await waitForPublishedVodPosition(
+    'https://fixture.test/manifest.m3u8',
+    4,
+    new AbortController().signal,
+    async (_url, init) => {
+      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.credentials, 'same-origin');
+      return new Response(++calls === 1 ? early : grown);
+    },
+    1000,
+    1
+  );
+  assert.equal(result, true);
+  assert.equal(calls, 2);
+});
+test('published position polling aborts without another request', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const ready = await waitForPublishedVodPosition(
+    'https://fixture.test/manifest.m3u8',
+    4,
+    controller.signal,
+    async () => {
+      calls++;
+      controller.abort();
+      return new Response('#EXTM3U\n#EXTINF:2,\n0.ts\n');
+    },
+    1000,
+    1
+  );
+  assert.equal(ready, false);
+  assert.equal(calls, 1);
 });

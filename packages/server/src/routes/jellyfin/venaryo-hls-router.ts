@@ -79,6 +79,8 @@ export interface VenaryoPreparedSource {
   readonly target: Target;
   readonly container: 'mpegts';
   readonly automaticMediaSource?: VenaryoAutomaticMediaSource;
+  /** Verified exact input duration, not title metadata. */
+  readonly runtimeTicks?: number;
   start(signal: AbortSignal, expiresAt: number): Promise<HlsJob> | HlsJob;
   /** Only needed when preparation opened scoped resources beyond the job itself. */
   release?(): Promise<void>;
@@ -492,6 +494,11 @@ export function createVenaryoHlsRouter<Snapshot>(options: Options<Snapshot>): {
       res.append('Set-Cookie', web.setCookie).json({
         TranscodingUrl: resource.manifestPath,
         PlaySessionId: resource.playSessionId,
+        ...(play.kind === 'named' &&
+          Number.isSafeInteger(prepared.runtimeTicks) &&
+          (prepared.runtimeTicks ?? 0) > 0 && {
+            VenaryoRuntimeTicks: prepared.runtimeTicks,
+          }),
         ...(play.kind === 'automatic' && {
           MediaSourceId: resource.sourceId,
           MediaSource: prepared.automaticMediaSource,

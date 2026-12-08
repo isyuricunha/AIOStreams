@@ -788,7 +788,7 @@ function Failure({
   useAction('live.channelUp', () => step?.(1) ?? false, !!step);
   useAction('live.channelDown', () => step?.(-1) ?? false, !!step);
   const link =
-    item && source && !currentHost().tv
+    item && source && !source.VenaryoRequiresMediation && !currentHost().tv
       ? directUrl(client, item.Id!, source)
       : null;
   return (
@@ -1046,6 +1046,21 @@ function Player({
           t`The stream stopped loading.`
         ),
       ];
+    if (source.VenaryoRequiresMediation)
+      return [
+        venaryoBrowserPlayback(
+          page(),
+          client,
+          () => video.current,
+          undefined,
+          t`The stream stopped loading.`,
+          allowsVenaryoBrowserFallback({
+            host: currentHost().name,
+            appPlayer: chosenPlayer().kind === 'app' && !launched,
+            quality,
+          })
+        ),
+      ];
     if (local?.local || youTube || engine)
       return hostPlayer ? [hostPlayer] : pageEngines(video);
     const server = transcodeServer(client, user.Id!, item.Id!, maxBitrate);
@@ -1151,7 +1166,7 @@ function Player({
   const laterSubtitles = useLaterSubtitles(
     item.Id!,
     source,
-    !local?.local && !venaryoPrepared
+    !local?.local && !venaryoPrepared && !source.VenaryoRequiresMediation
   );
   const diagSession = venaryoPrepared?.diagnostic?.session ?? playSessionId;
   const diagOffer = venaryoPrepared?.diagnostic?.offer ?? source.VenaryoOfferId;

@@ -40,6 +40,7 @@ export function directUrl(
   itemId: string,
   source: SourceInfo
 ): string {
+  if (source.VenaryoRequiresMediation) return '';
   return source.Path &&
     /^https?:\/\//i.test(source.Path) &&
     !streamsItself(client.base)
@@ -59,7 +60,8 @@ export function requiredHeaders(
 export const needsAppPlayer = (source: SourceInfo) =>
   !!source.aiostreams?.ytId ||
   !!source.aiostreams?.torrent ||
-  !!requiredHeaders(source);
+  !!requiredHeaders(source) ||
+  source.VenaryoRequiresMediation === true;
 
 async function youTubeStream(id: string): Promise<string | null> {
   return (await currentHost().resolveYouTube?.(id))?.url ?? null;
@@ -70,6 +72,7 @@ export async function playerUrl(
   itemId: string,
   source: SourceInfo
 ): Promise<string | null> {
+  if (source.VenaryoRequiresMediation) return null;
   const id = source.aiostreams?.ytId;
   return id ? youTubeStream(id) : directUrl(client, itemId, source);
 }

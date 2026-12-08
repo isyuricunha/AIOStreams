@@ -180,13 +180,19 @@ export function initializeVenaryoPlayback(): void {
         if (!source) return unavailable('mediated-source-unavailable');
         logSource = { sourceId: source.msid, addon: source.extension.addon };
         const url = publicVenaryoSource(source);
-        if (!url) return unavailable('mediated-source-unavailable');
+        if (
+          !url ||
+          (sourceScope(url) === 'private-sidecar' &&
+            Object.keys(source.requestHeaders ?? {}).length !== 0)
+        )
+          return unavailable('mediated-source-unavailable');
         const verifiedSource = logSource;
         const lease = await runtime.openSource(
           {
             principalScope: snapshot.userId,
             credentialScope: sourceScope(url),
             url,
+            ...(source.requestHeaders && { headers: source.requestHeaders }),
           },
           signal,
           ...(privateOrigin && privateMediaPath(url, privateOrigin)
@@ -194,6 +200,13 @@ export function initializeVenaryoPlayback(): void {
             : [])
         );
         const observed = await lease.observe(signal);
+        const measuredTicks = Math.round(
+          observed.durationSeconds * 1000 * TICKS_PER_MS
+        );
+        const runtimeTicks =
+          Number.isSafeInteger(measuredTicks) && measuredTicks > 0
+            ? measuredTicks
+            : undefined;
         const remux = venaryoInitialPlan(
           observed,
           request.deviceProfile,
@@ -203,6 +216,7 @@ export function initializeVenaryoPlayback(): void {
           return {
             target: request.target,
             container: 'mpegts',
+            runtimeTicks,
             start: (jobSignal, expiresAt) =>
               playbackLogs.worker(
                 'remux',
@@ -239,6 +253,7 @@ export function initializeVenaryoPlayback(): void {
           return {
             target: request.target,
             container: 'mpegts',
+            runtimeTicks,
             start: (jobSignal, expiresAt) =>
               playbackLogs.worker(
                 'transcode',

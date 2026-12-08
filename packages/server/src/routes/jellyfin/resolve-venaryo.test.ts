@@ -38,12 +38,14 @@ const fixture = vi.hoisted(() => {
 vi.mock('@aiostreams/core', () => ({
   config: {
     jellyfin: { maxVersions: 1, maxAppVersions: 10 },
+    bootstrap: { baseUrl: 'https://player.example.test' },
     userLimits: { timeouts: { maxTimeout: 1000 } },
   },
   constants: {
     EXTERNAL_STREAM_TYPE: 'external',
     INFO_STREAM_TYPE: 'info',
     LIVE_STREAM_TYPE: 'live',
+    HTTP_STREAM_TYPE: 'http',
     SUBTITLES_RESOURCE: 'subtitles',
   },
   createLogger: () => ({ info: vi.fn(), debug: vi.fn() }),
@@ -75,15 +77,32 @@ vi.mock('@aiostreams/core', () => ({
   parseRuntimeMs: () => undefined,
   sourceIdentities: (_item: string, streams: unknown[]) =>
     streams.map((_, index) => (index ? fixture.extra : fixture.chosen)),
+  canUseResolvedPublicHttpSource: () => true,
   sourceRecordFrom: (
     _uuid: string,
     id: string,
-    source: { url: string; type: string },
+    source: {
+      url: string;
+      type: string;
+      requestHeaders?: Record<string, string>;
+    },
     _formatted: unknown,
     _label: unknown,
     _subtitles: unknown,
     live: boolean
-  ) => ({ msid: id, url: source.url, category: source.type, live }),
+  ) => ({
+    msid: id,
+    url: source.url,
+    category: source.type,
+    live,
+    ...(source.requestHeaders && {
+      needs: 'headers',
+      requiresResponseHeaders: false,
+      requestHeaders: source.requestHeaders,
+      subtitles: [],
+      extension: { type: source.type, proxied: false },
+    }),
+  }),
   labelFrom: () => 'Fixture',
   generateBingeGroup: () => undefined,
   newPlaySessionId: () => 'fixture-session',
@@ -98,6 +117,7 @@ vi.mock('@aiostreams/core', () => ({
   writePlaybackMemo: fixture.writeLegacy,
 }));
 
+import { headerMediatedId } from './venaryo-native-policy.js';
 import {
   readPlaybackMemo,
   resolvePlayback,
@@ -105,9 +125,10 @@ import {
   resolveVenaryoSource,
 } from './resolve.js';
 
-function context(hls = false) {
+function context(hls = false, headers = false) {
   return {
     uuid: 'fixture-config',
+    userId: 'fixture-viewer',
     encryptedPassword: 'synthetic-only',
     profile: { id: 'viewer' },
     scope: () => 'revision-bound-scope',
@@ -130,6 +151,9 @@ function context(hls = false) {
             },
             {
               url: 'https://fixture.example/show-b.mp4',
+              ...(headers && {
+                requestHeaders: { Referer: 'https://fixture.example' },
+              }),
               addon: { name: 'Fixture' },
               type: 'http',
             },
@@ -175,6 +199,46 @@ describe('private Venaryo selected-source resolution', () => {
       'existing older legacy version'
     );
     expect(fixture.readLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeMore).not.toHaveBeenCalled();
+  });
+
+  it('recomputes the mediated alias only from the authenticated viewer and never publishes a legacy pointer', async () => {
+    const ctx = context(false, true);
+    const id = headerMediatedId(ctx.userId, fixture.itemId, fixture.extra);
+    expect(id).not.toBe(fixture.extra);
+    expect(fixture.legacyPointers.has(id)).toBe(false);
+    expect(
+      await resolveVenaryoSource(
+        ctx,
+        movie,
+        fixture.itemId,
+        id,
+        new AbortController().signal
+      )
+    ).toMatchObject({
+      msid: fixture.extra,
+      requestHeaders: { Referer: 'https://fixture.example' },
+    });
+    expect(
+      await resolveVenaryoSource(
+        { ...ctx, userId: 'other-viewer' },
+        movie,
+        fixture.itemId,
+        id,
+        new AbortController().signal
+      )
+    ).toBeUndefined();
+    expect(
+      await resolveVenaryoSource(
+        context(),
+        movie,
+        fixture.itemId,
+        id,
+        new AbortController().signal
+      )
+    ).toBeUndefined();
+    expect(fixture.legacyPointers.has(id)).toBe(false);
     expect(fixture.writeLegacy).not.toHaveBeenCalled();
     expect(fixture.writeMore).not.toHaveBeenCalled();
   });

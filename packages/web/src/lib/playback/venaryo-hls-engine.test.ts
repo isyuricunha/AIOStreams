@@ -255,3 +255,61 @@ test('cancelling a named remux before playback ignores the old renewal callback'
   assert.deepEqual(h.events, []);
   assert.equal(h.released, 1);
 });
+
+test('mediated-only source never opens the redacted original, preserves position and starts only the prepared URL', async () => {
+  const h = harness();
+  const selected: EngineFile = {
+    ...file,
+    url: '',
+    headers: undefined,
+    source: { ...file.source, VenaryoRequiresMediation: true },
+  };
+  h.engine.load(selected);
+  await tick();
+  assert.equal(h.preparations, 1);
+  assert.equal(h.loads.length, 0);
+  h.engine.seek(8_000);
+  h.lease.resolve({ ...h.converted, runtimeTicks: 50_000_000 });
+  await tick();
+  assert.equal(h.loads.length, 1);
+  assert.equal(h.loads[0].url, h.converted.url);
+  assert.equal(h.loads[0].headers, undefined);
+  assert.equal(h.loads[0].progressiveVodHls, true);
+  assert.equal(h.loads[0].source.RunTimeTicks, 50_000_000);
+  assert.equal(h.loads[0].startMs, 8_000);
+  h.engine.close();
+  assert.equal(h.released, 1);
+});
+
+test('mediated-only preparation failure never opens the native source', async () => {
+  const h = harness();
+  h.engine.load({
+    ...file,
+    url: '',
+    headers: undefined,
+    source: { ...file.source, VenaryoRequiresMediation: true },
+  });
+  await tick();
+  h.lease.resolve(undefined);
+  await tick();
+  assert.equal(h.preparations, 1);
+  assert.deepEqual(h.loads, []);
+  assert.equal(h.events.length, 1);
+  assert.equal(h.events[0].type, 'failed');
+});
+
+test('closing a mediated-only preparation aborts it and releases a late result', async () => {
+  const h = harness();
+  h.engine.load({
+    ...file,
+    url: '',
+    source: { ...file.source, VenaryoRequiresMediation: true },
+  });
+  await tick();
+  h.engine.close();
+  assert.equal(h.signal?.aborted, true);
+  h.lease.resolve(h.converted);
+  await tick();
+  assert.deepEqual(h.loads, []);
+  assert.equal(h.released, 1);
+});

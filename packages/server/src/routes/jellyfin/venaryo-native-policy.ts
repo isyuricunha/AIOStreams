@@ -1,11 +1,14 @@
+import { createHash } from 'node:crypto';
 import {
   constants,
+  canUseResolvedPublicHttpSource,
   isHlsVideoEncodeSource,
   normalizeJellyfinPlaybackProfile,
   planPlayback,
   type ExactSourceObservation,
   type HlsPlaybackPlan,
   type MediaSourceRecord,
+  type JellyfinMediaSource,
 } from '@aiostreams/core';
 import type {
   VenaryoSoftwareCandidate,
@@ -23,8 +26,10 @@ export function publicVenaryoSource(
   if (
     source.notice ||
     source.live ||
-    source.needs ||
-    Object.keys(source.requestHeaders ?? {}).length !== 0 ||
+    source.requiresResponseHeaders ||
+    (source.needs && source.needs !== 'headers') ||
+    (source.needs === 'headers' &&
+      !Object.keys(source.requestHeaders ?? {}).length) ||
     source.extension.type !== constants.HTTP_STREAM_TYPE ||
     source.extension.proxied !== false ||
     source.extension.service ||
@@ -35,15 +40,135 @@ export function publicVenaryoSource(
   )
     return undefined;
   const url = URL.parse(source.url);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url?.pathname ?? '');
+  } catch {
+    return undefined;
+  }
   if (
     !url ||
     !['http:', 'https:'].includes(url.protocol) ||
+    (Object.keys(source.requestHeaders ?? {}).length !== 0 &&
+      url.protocol !== 'https:') ||
     url.username ||
     url.password ||
-    url.hash
+    url.hash ||
+    /\.(?:mpd|m3u8?)$/i.test(pathname)
   )
     return undefined;
   return url.href;
+}
+
+/**
+ * The browser-only alias is never published as a legacy memo pointer.
+ * It is not a credential; exact preparation still reauthenticates the viewer
+ * and recomputes this ID from the freshly resolved source.
+ */
+export function headerMediatedId(
+  viewerScope: string,
+  itemId: string,
+  sourceId: string
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        'venaryo-header-mediated-v1',
+        viewerScope,
+        itemId,
+        sourceId,
+      ])
+    )
+    .digest('hex')
+    .slice(0, 32);
+}
+
+/** Public header-dependent candidates are a separate browser-only delivery lane. */
+export function headerMediatedSource(
+  source: MediaSourceRecord,
+  playerOrigin: string,
+  viewerScope: string
+): boolean {
+  if (
+    source.needs !== 'headers' ||
+    source.subtitles.length !== 0 ||
+    source.requiresResponseHeaders !== false
+  )
+    return false;
+  const parsed = source.parsedFile;
+  const labels = (values: string[] | undefined) =>
+    (values ?? []).filter(
+      (value) =>
+        value &&
+        !['Unknown', 'Dual Audio', 'Dubbed', 'Multi', 'Original'].includes(
+          value
+        )
+    );
+  const surround = (value: string | undefined) =>
+    !!value && /^[3-9]\.\d$/.test(value);
+  if (
+    (parsed?.audioTracks?.length ?? 0) > 1 ||
+    (parsed?.subtitleTracks?.length ?? 0) > 0 ||
+    parsed?.audioTracks?.some((track) => surround(track.channels)) ||
+    (parsed?.mediaInfoQuality &&
+      parsed.audioChannels?.length &&
+      parsed.audioChannels.every(surround)) ||
+    (parsed?.mediaInfoQuality &&
+      ((!parsed.audioTracks?.length && labels(parsed.languages).length > 1) ||
+        labels(parsed.subtitles).length > 0))
+  )
+    return false;
+  const url = publicVenaryoSource(source);
+  return (
+    !!url &&
+    canUseResolvedPublicHttpSource(
+      {
+        principalScope: viewerScope,
+        credentialScope: VENARYO_PUBLIC_CREDENTIAL_SCOPE,
+        url,
+        headers: source.requestHeaders,
+      },
+      playerOrigin
+    )
+  );
+}
+
+/** Resolve an alias only in the fresh, authenticated source set, never through a legacy pointer. */
+export function matchesHeaderMediatedId(
+  source: MediaSourceRecord,
+  playerOrigin: string,
+  viewerScope: string,
+  itemId: string,
+  id: string
+): boolean {
+  return (
+    source.needs === 'headers' &&
+    headerMediatedId(viewerScope, itemId, source.msid) === id &&
+    headerMediatedSource(source, playerOrigin, viewerScope)
+  );
+}
+
+/** Do not project the original legacy ID, URL, provider credentials or subtitle URL. */
+export function projectHeaderMediatedSource(
+  source: JellyfinMediaSource,
+  id: string
+): JellyfinMediaSource {
+  const extension = source.aiostreams as Record<string, unknown> | undefined;
+  return {
+    ...source,
+    Id: id,
+    ETag: id,
+    Path: '',
+    RequiredHttpHeaders: {},
+    ...(extension && { aiostreams: { ...extension, id } }),
+    ...(source.MediaStreams && {
+      MediaStreams: source.MediaStreams.filter((track) => !track.IsExternal),
+    }),
+    SupportsDirectPlay: false,
+    SupportsDirectStream: false,
+    SupportsTranscoding: false,
+    VenaryoRequiresMediation: true,
+  };
 }
 
 function copiedH264(video: ExactSourceTrack): boolean {

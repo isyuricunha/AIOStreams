@@ -25,6 +25,7 @@ export type {
 /** A media source with the parsed stream details this server adds. */
 export type SourceInfo = MediaSourceInfo & {
   VenaryoOfferId?: string;
+  VenaryoRequiresMediation?: true;
   aiostreams?: AiostreamsSourceExtension;
 };
 

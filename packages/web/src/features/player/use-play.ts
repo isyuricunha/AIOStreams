@@ -103,6 +103,8 @@ export function usePlay() {
     }
     const player = chosenPlayer();
     if (player.kind === 'link') {
+      if (source.VenaryoRequiresMediation)
+        throw new Error(t`No playable version was found`);
       // The link carries the subtitles.
       const info = await queryClient
         .fetchQuery(infoOptions(item.Id!, source.Id, { addonSubtitles: true }))
