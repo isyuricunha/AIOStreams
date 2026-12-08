@@ -16,6 +16,7 @@ import {
   HlsWorkerError,
   HLS_SDR_VIDEO,
   isHlsVideoEncodeSource,
+  isHlsSurroundEncodeSource,
   type HlsArtifact,
   type HlsInput,
   type HlsPlaybackPlan,
@@ -122,6 +123,34 @@ async function text(artifact: HlsArtifact) {
 
 const expects = (code: HlsWorkerError['code']) => (error: unknown) =>
   error instanceof HlsWorkerError && error.code === code;
+
+test('surround encoder evidence is limited to exact six-channel Dolby side layouts', () => {
+  const selected = {
+    type: 'audio',
+    index: 1,
+    codec: 'ac3',
+    channels: 6,
+    channelLayout: '5.1(side)',
+    sampleRate: 48000,
+  };
+  assert(isHlsSurroundEncodeSource(selected, 'matroska', 1));
+  assert(
+    isHlsSurroundEncodeSource({ ...selected, codec: 'eac3' }, 'mpegts', 1)
+  );
+  assert(!isHlsSurroundEncodeSource(selected, 'mov', 1));
+  assert(!isHlsSurroundEncodeSource(selected, 'matroska', 2));
+  for (const change of [
+    { codec: 'aac' },
+    { channels: 8 },
+    { channelLayout: undefined },
+    { channelLayout: '5.1' },
+    { sampleRate: 44100 },
+    { type: 'video' },
+  ])
+    assert(
+      !isHlsSurroundEncodeSource({ ...selected, ...change }, 'matroska', 1)
+    );
+});
 
 test('strict request, plan and whole-job limits reject unsupported input before spawning', async () => {
   assert.throws(

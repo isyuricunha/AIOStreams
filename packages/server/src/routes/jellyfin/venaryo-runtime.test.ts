@@ -28,6 +28,7 @@ const calls = vi.hoisted(() => ({
   read: vi.fn(),
   start: vi.fn(),
   videoSourceAdmitted: vi.fn(),
+  surroundSourceAdmitted: vi.fn(),
   closeReader: vi.fn(),
   closeWorker: vi.fn(),
   softwareCandidate: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('@aiostreams/core', () => ({
   createHttpSourceReader: calls.createReader,
   HttpSourceError: calls.HttpSourceError,
   isHlsVideoEncodeSource: calls.videoSourceAdmitted,
+  isHlsSurroundEncodeSource: calls.surroundSourceAdmitted,
   HlsWorker: class {
     constructor(options: unknown) {
       calls.createWorker(options);
@@ -440,6 +442,48 @@ describe('Venaryo server runtime composition', () => {
     expect(calls.start.mock.calls[0][0]).not.toHaveProperty(
       'videoEncodeSource'
     );
+    await runtime.close();
+  });
+
+  it('passes only the observed selected surround track and rejects an unsupported layout before spawning', async () => {
+    const runtime = create()!;
+    const selected = Object.freeze({
+      type: 'audio' as const,
+      index: 3,
+      codec: 'eac3',
+      channels: 6,
+      channelLayout: '5.1(side)',
+      sampleRate: 48000,
+    });
+    const other = { ...selected, index: 1, channelLayout: '7.1' };
+    calls.observe.mockResolvedValueOnce({
+      ...observation,
+      format: 'matroska',
+      container: 'mkv',
+      tracks: [observation.tracks[0], other, selected],
+    });
+    calls.surroundSourceAdmitted.mockImplementation(
+      (track) => track === selected
+    );
+    const open = await runtime.openSource(source);
+    await open.observe();
+    const encode: HlsPlaybackPlan = {
+      mode: 'audio-only',
+      container: 'mpegts',
+      video: { index: 0, codec: 'h264', action: 'copy' },
+      audio: { index: 3, codec: 'aac', action: 'encode' },
+    };
+    expect(() =>
+      open.start({ ...encode, audio: { ...encode.audio, index: 1 } })
+    ).toThrow('unsupported-source');
+    expect(calls.start).not.toHaveBeenCalled();
+    open.start(encode);
+    expect(calls.surroundSourceAdmitted).toHaveBeenLastCalledWith(
+      selected,
+      'matroska',
+      3
+    );
+    expect(calls.start.mock.calls[0][0].surroundEncodeSource).toBe(selected);
     await runtime.close();
   });
 

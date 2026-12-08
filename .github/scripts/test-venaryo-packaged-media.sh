@@ -163,3 +163,26 @@ for container in mkv mp4; do
   fi
   printf 'Decoded all 72 H.264 frames and stereo AAC from HEVC Main %s fixture\n' "$container"
 done
+
+# Verify the actual shipped AAC encoder accepts an explicit Dolby surround mapping.
+for codec in ac3 eac3; do
+  output="$scratch/surround-$codec"
+  mkdir "$output"
+  "$ffmpeg" -nostdin -v error -xerror \
+    -f lavfi -i testsrc2=size=160x96:rate=12 \
+    -f lavfi -i 'aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|0.05*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1(side)' \
+    -t 3 -map 0:v:0 -map 1:a:0 -c:v libx264 -threads:v 1 -pix_fmt yuv420p -g 12 \
+    -c:a "$codec" -b:a 448k "$output/source.mkv"
+  "$ffmpeg" -nostdin -v error -xerror -i "$output/source.mkv" \
+    -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac \
+    -af 'pan=5.1|FL=FL|FR=FR|FC=FC|LFE=LFE|BL=SL|BR=SR' -profile:a aac_low -b:a 384k \
+    -f hls -hls_time 1 -hls_list_size 0 -hls_segment_filename "$output/segment-%03d.ts" "$output/media.m3u8"
+  "$ffprobe" -v error -select_streams a:0 -show_entries stream=codec_name,profile,channels,channel_layout,sample_rate -of json "$output/media.m3u8" > "$output/audio.json"
+  node -e 'const a=require("node:assert/strict"), s=require(process.argv[1]).streams[0]; a.equal(s.codec_name,"aac"); a.equal(s.profile,"LC"); a.equal(s.channels,6); a.equal(s.channel_layout,"5.1"); a.equal(s.sample_rate,"48000")' "$output/audio.json"
+  "$ffmpeg" -nostdin -v error -xerror -i "$output/media.m3u8" -ss 1 -t 0.5 -map 0:a:0 -c:a pcm_s16le -f s16le "$output/audio.pcm"
+  node -e '
+    const a=require("node:assert/strict"), p=require("node:fs").readFileSync(process.argv[1]), f=[440,480,520,60,600,640], n=p.length/12;
+    a.equal(n,24000); for(let c=0;c<6;c++){const amplitudes=f.map(hz=>{let re=0,im=0;for(let i=0;i<n;i++){const x=p.readInt16LE(12*i+2*c)/32768, t=2*Math.PI*hz*i/48000;re+=x*Math.cos(t);im+=x*Math.sin(t)}return 2*Math.hypot(re,im)/n});a(amplitudes[c]>0.025);a(amplitudes.every((v,j)=>j===c||v<0.1*amplitudes[c]))}
+  ' "$output/audio.pcm"
+  printf 'Verified six separately decoded AAC-LC channels from %s fixture\n' "$codec"
+done

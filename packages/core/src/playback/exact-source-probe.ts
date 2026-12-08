@@ -641,7 +641,10 @@ function track(raw: unknown): ExactSourceTrack {
     bitRate: count(item.bit_rate),
     channels: count(item.channels),
     ...(type === 'audio' && {
-      channelLayout: observed(item.channel_layout),
+      channelLayout:
+        item.channel_layout === '5.1(side)'
+          ? '5.1(side)'
+          : observed(item.channel_layout),
       sampleRate: count(item.sample_rate),
     }),
     default: flag(disposition.default),

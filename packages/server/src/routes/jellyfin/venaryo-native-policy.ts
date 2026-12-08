@@ -3,6 +3,7 @@ import {
   constants,
   canUseResolvedPublicHttpSource,
   isHlsVideoEncodeSource,
+  isHlsSurroundEncodeSource,
   normalizeJellyfinPlaybackProfile,
   planPlayback,
   type ExactSourceObservation,
@@ -288,6 +289,15 @@ function copiedAac(audio: ExactSourceTrack): boolean {
   );
 }
 
+function claimsAacSurround(deviceProfile: unknown): boolean {
+  return (
+    !!deviceProfile &&
+    typeof deviceProfile === 'object' &&
+    Object.hasOwn(deviceProfile, 'VenaryoAacSurround') &&
+    (deviceProfile as Record<string, unknown>).VenaryoAacSurround === true
+  );
+}
+
 /** Copy only positively identified 48 kHz 5.1 AAC with a measured client claim.
  * MP4 edit-list priming is not representable in this TS copy lane. */
 function copiedAacForRemux(
@@ -305,10 +315,7 @@ function copiedAacForRemux(
     ((observation.container === 'mkv' && observation.format === 'matroska') ||
       (observation.container === 'mpegts' &&
         observation.format === 'mpegts')) &&
-    !!deviceProfile &&
-    typeof deviceProfile === 'object' &&
-    Object.hasOwn(deviceProfile, 'VenaryoAacSurround') &&
-    (deviceProfile as Record<string, unknown>).VenaryoAacSurround === true
+    claimsAacSurround(deviceProfile)
   );
 }
 
@@ -414,7 +421,19 @@ export function venaryoAudioOnlyRequest(
   const { video, audio } = tracks;
   // Only the independently verified initial codec families. Do not downmix
   // surround sound, infer channel counts, or choose a different audio track.
-  if (!copiedH264(video) || !audio || !transcodableAudioOnly(audio))
+  if (
+    !copiedH264(video) ||
+    !audio ||
+    !(
+      transcodableAudioOnly(audio) ||
+      (claimsAacSurround(deviceProfile) &&
+        ((observation.container === 'mkv' &&
+          observation.format === 'matroska') ||
+          (observation.container === 'mpegts' &&
+            observation.format === 'mpegts')) &&
+        isHlsSurroundEncodeSource(audio, observation.format, audio.index))
+    )
+  )
     return undefined;
   const client = tsPlaybackCapabilities(deviceProfile, audio.channels);
   if (!client) return undefined;

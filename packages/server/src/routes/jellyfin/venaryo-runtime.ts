@@ -13,6 +13,7 @@ import {
   type ExactSourceObservation,
   HlsWorker,
   isHlsVideoEncodeSource,
+  isHlsSurroundEncodeSource,
   StreamHealthEngine,
   type bootstrap,
   type HealthSource,
@@ -340,6 +341,28 @@ export function createVenaryoRuntime(
           )
             throw new VenaryoRuntimeError('unsupported-source');
         }
+        const selectedAudio =
+          plan.audio?.action === 'encode'
+            ? tracks.find(
+                (track) =>
+                  track.index === plan.audio?.index && track.type === 'audio'
+              )
+            : undefined;
+        const surroundEncodeSource =
+          selectedAudio && selectedAudio.channels === 6
+            ? selectedAudio
+            : undefined;
+        if (
+          surroundEncodeSource &&
+          (plan.mode !== 'audio-only' ||
+            plan.container !== 'mpegts' ||
+            !isHlsSurroundEncodeSource(
+              surroundEncodeSource,
+              format,
+              plan.audio.index
+            ))
+        )
+          throw new VenaryoRuntimeError('unsupported-source');
         sequential?.enablePlayback();
         const job = worker.start(
           {
@@ -347,6 +370,7 @@ export function createVenaryoRuntime(
             format,
             durationSeconds,
             ...(videoEncodeSource && { videoEncodeSource }),
+            ...(surroundEncodeSource && { surroundEncodeSource }),
           },
           plan,
           leaseSignal(jobSignal),

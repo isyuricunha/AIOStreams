@@ -53,6 +53,36 @@ export interface HlsVideoEncodeSource {
   }>;
 }
 
+/** Exact selected Dolby 5.1 track from the pinned reader. */
+export interface HlsSurroundEncodeSource {
+  readonly type: string;
+  readonly index: number;
+  readonly codec?: string;
+  readonly channels?: number;
+  readonly channelLayout?: string;
+  readonly sampleRate?: number;
+}
+
+export function isHlsSurroundEncodeSource(
+  source: HlsSurroundEncodeSource | undefined,
+  format: HlsInputFormat,
+  selectedIndex: number
+): boolean {
+  return (
+    !!source &&
+    source.type === 'audio' &&
+    Number.isSafeInteger(selectedIndex) &&
+    selectedIndex >= 0 &&
+    selectedIndex < 256 &&
+    source.index === selectedIndex &&
+    (format === 'matroska' || format === 'mpegts') &&
+    (source.codec === 'ac3' || source.codec === 'eac3') &&
+    source.channels === 6 &&
+    source.channelLayout === '5.1(side)' &&
+    source.sampleRate === 48000
+  );
+}
+
 export const HLS_SDR_VIDEO = Object.freeze({
   profile: 'main',
   level: 40,
@@ -72,6 +102,7 @@ export interface HlsInput {
   durationSeconds: number;
   /** Required only for explicit video encoding; no guessed parameters or implicit conversion. */
   videoEncodeSource?: HlsVideoEncodeSource;
+  surroundEncodeSource?: HlsSurroundEncodeSource;
 }
 
 export interface HlsWorkerOptions {
@@ -315,6 +346,19 @@ function validate(
       input.format,
       plan.video.index
     )
+  )
+    throw new HlsWorkerError('unsupported-plan');
+  if (
+    input.surroundEncodeSource &&
+    (plan.mode !== 'audio-only' ||
+      plan.video.action !== 'copy' ||
+      plan.audio.action !== 'encode' ||
+      plan.container !== 'mpegts' ||
+      !isHlsSurroundEncodeSource(
+        input.surroundEncodeSource,
+        input.format,
+        plan.audio.index
+      ))
   )
     throw new HlsWorkerError('unsupported-plan');
 }
@@ -762,6 +806,18 @@ function ffmpegArgs(
           `0:${plan.audio.index}`,
           '-c:a',
           plan.audio.action === 'copy' ? 'copy' : 'aac',
+          ...(input.surroundEncodeSource
+            ? [
+                // AAC channel configuration 6 uses back labels for the surround
+                // pair. One-to-one mapping avoids implicit layout mixing or PCE.
+                '-af',
+                'pan=5.1|FL=FL|FR=FR|FC=FC|LFE=LFE|BL=SL|BR=SR',
+                '-profile:a',
+                'aac_low',
+                '-b:a',
+                '384k',
+              ]
+            : []),
         ]
       : ['-an']),
     '-sn',

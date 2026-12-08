@@ -132,6 +132,7 @@ export {
   HlsWorker,
   HlsWorkerError,
   isHlsVideoEncodeSource,
+  isHlsSurroundEncodeSource,
   type HlsInputFormat,
   type HlsPlaybackPlan,
   type HlsArtifact,
