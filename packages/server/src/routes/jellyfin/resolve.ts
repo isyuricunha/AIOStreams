@@ -554,9 +554,39 @@ async function resolveUncached(
   // The strict opt-in caller needs only the exact source in local memory. It
   // must not read shared playback state or publish item, session or msid keys.
   if (scope === undefined) return memo;
-  if (moreSources.length) await writeMoreSources(memo.psid, moreSources);
+  // While this refresh was waiting for sources, another request could have
+  // confirmed the mode for the previous session. Use that evidence before
+  // making the new session visible, including the versions beyond its limit.
+  const latestForMode =
+    evidence === undefined
+      ? await resolveByItem(ctx.uuid, scope, itemId)
+      : undefined;
+  const confirmedMode = latestForMode
+    ? await rememberedPlaybackMode(latestForMode, scope)
+    : undefined;
+  if (confirmedMode !== undefined && confirmedMode !== memo.liveContent) {
+    memo.liveContent = confirmedMode;
+    memo.sources = memo.sources.map((source) =>
+      withLivePlaybackMode(source, confirmedMode)
+    );
+  }
+  if (moreSources.length) {
+    await writeMoreSources(
+      memo.psid,
+      confirmedMode === undefined
+        ? moreSources
+        : moreSources.map((source) =>
+            withLivePlaybackMode(source, confirmedMode)
+          )
+    );
+  }
   // A client may have enriched tracks while this refresh was awaiting streams.
-  keepEnrichedSubtitles(memo, await resolveByItem(ctx.uuid, scope, itemId));
+  keepEnrichedSubtitles(
+    memo,
+    evidence === undefined && !moreSources.length
+      ? latestForMode
+      : await resolveByItem(ctx.uuid, scope, itemId)
+  );
   await writePlaybackMemo(memo, scope, ctx.profile.id || undefined);
   if (!playableSources(sources).length) {
     const reason = (streamsRes?.errors ?? [])

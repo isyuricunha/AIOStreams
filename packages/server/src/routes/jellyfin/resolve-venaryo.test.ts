@@ -674,6 +674,65 @@ describe('private Venaryo selected-source resolution', () => {
     );
   });
 
+  it('applies evidence confirmed while a refresh is waiting for streams, including extra versions', async () => {
+    const oldMemo = {
+      itemId: fixture.itemId,
+      psid: 'previous-session',
+      descriptor: movie,
+      sources: [{ msid: fixture.chosen, live: true }],
+    };
+    for (let read = 0; read < 4; read++)
+      fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
+
+    const duringOutage = context(true);
+    const engine = await duringOutage.engine();
+    const originalStreams = engine.getStreams.bind(engine);
+    const fetching = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(engine, 'getStreams').mockImplementationOnce(async (...args) => {
+      fetching.resolve();
+      await release.promise;
+      const streams = await originalStreams(...args);
+      const extra = streams.data?.streams?.[1];
+      if (!extra) throw new Error('missing overflow fixture');
+      extra.type = 'live';
+      return streams;
+    });
+    duringOutage.engine = async () => engine;
+    const refreshing = resolvePlayback(duringOutage, movie, {
+      force: true,
+      all: true,
+    });
+
+    await fetching.promise;
+    try {
+      const recovered = context();
+      recovered.metas.set(
+        `${movie.t}|${movie.i}`,
+        Promise.resolve({ id: movie.i, type: movie.t })
+      );
+      await expect(
+        readPlaybackMemo(recovered, fixture.itemId)
+      ).resolves.toMatchObject({
+        psid: oldMemo.psid,
+        liveContent: false,
+        sources: [{ live: false }],
+      });
+      expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+
+    await expect(refreshing).resolves.toMatchObject({
+      liveContent: false,
+      sources: [{ msid: fixture.chosen, live: false }],
+    });
+    expect(fixture.writeMore).toHaveBeenCalledExactlyOnceWith(
+      'fixture-session',
+      [expect.objectContaining({ msid: fixture.extra, live: false })]
+    );
+  });
+
   it('still publishes through the unchanged ordinary legacy resolver', async () => {
     const ctx = context();
     ctx.metas.set(
