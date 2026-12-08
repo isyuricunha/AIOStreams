@@ -34,7 +34,13 @@ import { ConfigSessionRepository } from './config-sessions.js';
 import { JellyfinAddressRepository } from './jellyfin-addresses.js';
 import { LinkedAccountRepository } from './linked-accounts.js';
 import { isConfigUuid } from '../../utils/config-alias.js';
-import { migrateProfiles, profileById } from '../../utils/profiles.js';
+import {
+  migrateProfiles,
+  preserveProfilePins,
+  profileById,
+  profilesOf,
+  type ProfilePinState,
+} from '../../utils/profiles.js';
 
 const APIError = constants.APIError;
 const logger = createLogger('users');
@@ -635,8 +641,9 @@ export class UserRepository {
   static async updateUser(
     uuid: string,
     password: string,
-    config: UserData
-  ): Promise<void> {
+    config: UserData,
+    mode: 'save' | 'restore' = 'save'
+  ): Promise<ProfilePinState[] | undefined> {
     // Do async pre-work (validation, parent fetch, encryption) outside the
     // transaction. The transaction itself is fast and synchronous-ish.
 
@@ -659,18 +666,30 @@ export class UserRepository {
       this.decryptConfigWithKey(current.config, key),
       uuid
     );
-    // Normalize old drafts before comparing saved locks. An unchanged bcrypt
-    // hash is not an explicit PIN edit and must not restore a previous PIN.
     migrateProfiles(config);
-    if (Array.isArray(config.profiles)) {
+    let preservedPins: ProfilePinState[] | undefined;
+    if (mode === 'restore') {
+      const savedProfiles = profilesOf(stored);
+      const draft = config.profiles;
+      if (draft === undefined || Array.isArray(draft)) {
+        config.profiles = preserveProfilePins(draft, savedProfiles);
+        const restoredIds = new Set(
+          config.profiles?.map((profile) => profile?.id)
+        );
+        preservedPins = savedProfiles
+          .filter(({ id }) => restoredIds.has(id))
+          .map(({ id, lock }) => ({ id, lock }));
+      }
+    } else if (Array.isArray(config.profiles)) {
+      // A saved hash is not an explicit PIN edit, even in a legacy draft.
       for (const profile of config.profiles) {
         if (
           typeof profile?.lock !== 'string' ||
           !isProfileLockHash(profile.lock)
         )
           continue;
-        const previous = stored.profiles?.find(({ id }) => id === profile.id);
-        if (previous && previous.lock !== profile.lock)
+        const saved = stored.profiles?.find(({ id }) => id === profile.id);
+        if (saved && saved.lock !== profile.lock)
           throw new APIError(constants.ErrorCode.USER_CONFIG_CONFLICT);
       }
     }
@@ -729,6 +748,7 @@ export class UserRepository {
         );
       });
       logger.info(`Updated user ${uuid} with an updated configuration`);
+      return preservedPins;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(`Failed to update user ${uuid}: ${msg}`);

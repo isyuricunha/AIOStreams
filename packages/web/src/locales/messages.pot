@@ -6536,3 +6536,7 @@ msgstr ""
 #: src/app/settings/account.tsx
 msgid "Save PIN"
 msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "This session ended. Sign in again to change your PIN."
+msgstr ""

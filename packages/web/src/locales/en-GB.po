@@ -6537,3 +6537,7 @@ msgstr "Confirm new PIN"
 #: src/app/settings/account.tsx
 msgid "Save PIN"
 msgstr "Save PIN"
+
+#: src/app/settings/account.tsx
+msgid "This session ended. Sign in again to change your PIN."
+msgstr "This session ended. Sign in again to change your PIN."

@@ -212,6 +212,12 @@ function ChangePinDialog({
     } catch (failure) {
       const status =
         failure instanceof JellyfinError ? failure.status : undefined;
+      if (status === 401) {
+        onClose();
+        toast.error(t`This session ended. Sign in again to change your PIN.`);
+        signOut();
+        return;
+      }
       setError(
         status === 403 || status === 429
           ? t`Check your current PIN. If you tried several times, wait a bit and try again.`
