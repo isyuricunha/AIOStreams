@@ -1,3 +1,4 @@
+import type { BrowserStartupReport } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import { storage } from '@/lib/storage';
 import type { JellyfinClient } from '@/lib/jellyfin/client';
@@ -50,6 +51,7 @@ export interface PlayerState {
   subtitleDelayMs: number;
   error: string | null;
   reconnecting?: boolean;
+  startupSlow?: boolean;
   /** The sound goes out undecoded, which a change of speed can't stretch. */
   passthrough?: boolean;
   /** The server's conversion that plays in place of the file, which reports name. */
@@ -188,6 +190,7 @@ export interface PlayerOptions {
   headers?: Record<string, string>;
   startMs: number;
   onEnded(): void;
+  startDiagnostics?: () => BrowserStartupReport;
   prefs: PlaybackPrefs;
   subtitleStyle?: SubtitleStyle;
   /** Where an external subtitle is, when not the server's address, as for a download. */

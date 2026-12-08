@@ -1,3 +1,9 @@
+import {
+  hlsDiagnostic,
+  nativeDiagnostic,
+  startupDeadline,
+  type StartupDiagnostic,
+} from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import type React from 'react';
 import { currentHost } from '@/lib/hosts';
@@ -54,7 +60,7 @@ async function openHls(
   file: EngineFile,
   config: HlsRenderConfig,
   current: () => boolean,
-  failed: (error: string) => void,
+  failed: (error: string, diagnostic: StartupDiagnostic) => void,
   observePlaylist: (live: boolean, durationSeconds: number) => void
 ): Promise<{ destroy(): void } | null> {
   const Hls = await import('hls.js/light').then(
@@ -63,12 +69,13 @@ async function openHls(
   );
   if (!current()) return null;
   if (!Hls?.isSupported()) {
-    failed(browserCannot());
+    failed(browserCannot(), hlsDiagnostic('otherError'));
     return null;
   }
   const hls = new Hls(config);
   hls.on(Hls.Events.ERROR, (_, data) => {
-    if (current() && data.fatal) failed(streamStopped());
+    if (current() && data.fatal)
+      failed(streamStopped(), hlsDiagnostic(data.type, data.response?.code));
   });
   if (config.liveDurationInfinity) {
     hls.on(Hls.Events.LEVEL_LOADED, (_, { details }) => {
@@ -81,7 +88,7 @@ async function openHls(
     return hls;
   } catch {
     hls.destroy();
-    if (current()) failed(browserCannot());
+    if (current()) failed(browserCannot(), hlsDiagnostic('otherError'));
     return null;
   }
 }
@@ -189,6 +196,7 @@ export function videoEngine(
     let ownText: { el: HTMLVideoElement; track: TextTrack } | null = null;
     let stopOwnText = () => {};
     let detach = () => {};
+    let setIntent: ((paused: boolean) => void) | undefined;
     let hls: { destroy(): void } | null = null;
     const dropHls = () => {
       hls?.destroy();
@@ -393,6 +401,38 @@ export function videoEngine(
           }));
         };
         const timeline = browserVideoTimeline(next);
+        const monitored =
+          !next.source.IsInfiniteStream &&
+          !!(next.source.VenaryoOfferId || next.progressiveVodHls);
+        const deadline = startupDeadline(() => {
+          if (file === next) emit({ type: 'startup-delay' });
+        });
+        let playGeneration = 0;
+        const play = () => {
+          const at = ++playGeneration;
+          void el.play().catch((error: unknown) => {
+            if (
+              file === next &&
+              at === playGeneration &&
+              error instanceof DOMException &&
+              error.name === 'NotAllowedError'
+            ) {
+              deadline.pause();
+              set({ paused: true, waiting: false });
+            }
+          });
+        };
+        setIntent = (paused) => {
+          ++playGeneration;
+          if (paused) {
+            deadline.pause();
+            el.pause();
+          } else {
+            if (monitored) deadline.arm();
+            play();
+          }
+        };
+        if (monitored && !next.paused) deadline.arm();
         const reportDuration = () =>
           set({ durationMs: timeline.durationMs(el.duration) });
         const handlers: Record<string, () => void> = {
@@ -406,6 +446,7 @@ export function videoEngine(
           },
           durationchange: reportDuration,
           playing: () => {
+            deadline.close();
             embedded?.setPlaying(true);
             set({ started: true, paused: false, waiting: false });
           },
@@ -431,6 +472,9 @@ export function videoEngine(
                 : { type: 'failed', error: streamStopped() }
             ),
           error: () => {
+            deadline.close();
+            const diagnostic = nativeDiagnostic(el.error?.code);
+            if (!diagnostic) return;
             // A file the browser can't read may still play as the server converts it.
             if (
               !next.source.IsInfiniteStream &&
@@ -439,12 +483,14 @@ export function videoEngine(
               return emit({
                 type: 'unplayable',
                 reason: browserCannot(),
+                diagnostic,
                 positionMs: el.currentTime ? el.currentTime * 1000 : undefined,
               });
             emit({
               type: 'failed',
               error: browserCannot(),
               unsupported: declinesLink(el, next.url),
+              diagnostic,
             });
           },
         };
@@ -458,6 +504,8 @@ export function videoEngine(
         const onFullscreen = () => set({ fullscreen: isFullscreen() });
         const stopFullscreen = onFullscreenChange(onFullscreen);
         detach = () => {
+          deadline.close();
+          setIntent = undefined;
           for (const [event, handler] of Object.entries(handlers))
             el.removeEventListener(event, handler);
           for (const event of audioEvents)
@@ -474,24 +522,43 @@ export function videoEngine(
           nativeHls: playlist && !!el.canPlayType(HLS),
         });
         if (route.kind === 'unavailable') {
-          emit({ type: 'failed', error: browserCannot(), unsupported: true });
+          deadline.close();
+          emit({
+            type: 'failed',
+            error: browserCannot(),
+            unsupported: true,
+            diagnostic: { reason: 'native-source-unusable' },
+          });
         } else if (route.kind === 'hls.js') {
           void openHls(
             el,
             next,
             route.config,
             () => file === next,
-            (error) =>
-              emit({ type: 'failed', error, unsupported: !el.readyState }),
+            (error, diagnostic) => {
+              deadline.close();
+              emit({
+                type: 'failed',
+                error,
+                diagnostic,
+                unsupported: !el.readyState,
+              });
+            },
             (live, durationSeconds) => {
               timeline.observePlaylist(live, durationSeconds);
               reportDuration();
             }
           ).then((opened) => {
-            if (file === next) hls = opened;
-            else opened?.destroy();
+            if (file === next) {
+              hls = opened;
+              if (opened && monitored && !next.paused && playGeneration === 0)
+                play();
+            } else opened?.destroy();
           });
-        } else el.src = next.url;
+        } else {
+          el.src = next.url;
+          if (monitored && !next.paused) play();
+        }
       },
       // Browsers keep a closed player in their media controls until its video drops the stream.
       close() {
@@ -507,6 +574,7 @@ export function videoEngine(
         el.load();
       },
       setPaused(paused) {
+        if (setIntent) return setIntent(paused);
         const el = video.current;
         if (!el) return;
         if (paused) el.pause();

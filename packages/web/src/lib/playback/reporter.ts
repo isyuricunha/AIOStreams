@@ -36,6 +36,7 @@ export class PlaybackReporter {
       mediaSourceId: string;
       playSessionId?: string | null;
       userId?: string;
+      browserObservation?: boolean;
       live?: boolean;
       /** Set while the server's conversion plays; the server closes it with the session. */
       transcode?: { liveStreamId?: string };
@@ -56,6 +57,7 @@ export class PlaybackReporter {
       !this.info.live && Number.isFinite(durationMs) && durationMs > 0;
     return {
       ItemId: this.info.itemId,
+      ...(this.info.browserObservation && { VenaryoBrowserObservation: true }),
       MediaSourceId: this.info.mediaSourceId,
       PlaySessionId: this.info.playSessionId ?? undefined,
       PositionTicks: Math.round(ms) * TICKS_PER_MS,

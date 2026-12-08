@@ -1,3 +1,4 @@
+import type { StartupDiagnostic } from './startup-diagnostic.js';
 import type { EngineEvent, EngineFactory } from './engine.js';
 import type { AutomaticVenaryoHlsPlayback } from './venaryo-hls.js';
 
@@ -20,27 +21,33 @@ export function playPreparedVenaryo(
       lease.lost.removeEventListener('abort', lost);
       void lease.close();
     };
-    function reportStartFailure(event?: EngineEvent) {
+    function reportStartFailure(
+      diagnostic?: StartupDiagnostic,
+      event?: Extract<EngineEvent, { type: 'failed' | 'unplayable' }>
+    ) {
       if (!held) return;
       abandon();
       dropping = true;
       engine.close();
       dropping = false;
-      if (!started) onStartupFailure();
-      else
+      if (!started) {
+        if (diagnostic) emit({ type: 'startup-fallback', diagnostic });
+        onStartupFailure();
+      } else
         emit(
           event?.type === 'failed'
             ? event
             : { type: 'failed', error: stoppedError }
         );
     }
-    const lost = () => reportStartFailure();
+    const lost = () =>
+      reportStartFailure({ reason: 'hls-lease-renewal-failed' });
     const engine = inner((event) => {
       if (dropping) return;
       if (held) {
         if (event.type === 'state' && event.state.started) started = true;
         if (event.type === 'failed' || event.type === 'unplayable')
-          return reportStartFailure(event);
+          return reportStartFailure(event.diagnostic, event);
       }
       emit(event);
     }, options);

@@ -180,7 +180,20 @@ async function harness({
     presentedBearer: (req: express.Request) => identify(req)?.token,
     authenticate,
     prepareExactSource,
-    ...(automatic && { prepareAutomatic }),
+    ...(automatic && {
+      prepareAutomatic,
+      observeAutomatic: (
+        viewer: typeof owner,
+        target: { itemId: string; sourceId: string }
+      ) => {
+        expect(viewer).toBe(owner);
+        expect(target).toEqual({ itemId, sourceId });
+        return {
+          SessionId: 'observation-session',
+          OfferId: 'observation-offer',
+        };
+      },
+    }),
     isCurrent: async () => current,
   };
   const hls = createVenaryoHlsRouter(options);
@@ -616,6 +629,10 @@ describe('private automatic mediated remux in the existing Prepare action', () =
       TranscodingUrl: expect.stringMatching(/\/index\.m3u8$/),
       MediaSourceId: sourceId,
       MediaSource: projectedMedia,
+      VenaryoObservation: {
+        SessionId: 'observation-session',
+        OfferId: 'observation-offer',
+      },
     });
     expect(state.prepareExactSource).not.toHaveBeenCalled();
     expect(state.prepareAutomatic).toHaveBeenCalledExactlyOnceWith(

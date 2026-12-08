@@ -68,6 +68,7 @@ import {
   type VenaryoAutomaticIntent,
 } from '@/lib/playback/venaryo-automatic';
 import { useAutomaticVenaryoPlayback } from '@/lib/playback/venaryo-automatic-browser';
+import { beginStartupReport } from '@/lib/playback/startup-diagnostic';
 import { playPreparedVenaryo } from '@/lib/playback/venaryo-automatic-engine';
 import { playsWithWebGpu } from '@/lib/playback/player-choice';
 import { webGpuEngine } from '@/lib/playback/webgpu';
@@ -662,7 +663,8 @@ function useReporting(
     item,
     source,
     playSessionId,
-  }: Pick<PlayerProps, 'item' | 'source' | 'playSessionId'>
+  }: Pick<PlayerProps, 'item' | 'source' | 'playSessionId'>,
+  browserObservation: boolean
 ) {
   const { client, user } = useSession();
   const state = React.useRef(player.state);
@@ -713,6 +715,7 @@ function useReporting(
         mediaSourceId: source.Id!,
         playSessionId: session,
         userId: user.Id,
+        browserObservation,
         live,
         transcode: transcoded ? { liveStreamId } : undefined,
       },
@@ -745,6 +748,7 @@ function useReporting(
     live,
     transcoded,
     liveStreamId,
+    browserObservation,
   ]);
 
   React.useEffect(() => {
@@ -1150,7 +1154,36 @@ function Player({
     source,
     !local?.local && !venaryoPrepared
   );
+  const diagSession = venaryoPrepared?.diagnostic?.session ?? playSessionId;
+  const diagOffer = venaryoPrepared?.diagnostic?.offer ?? source.VenaryoOfferId;
+  const diagnosticsEnabled = !!(
+    !local?.local &&
+    !youTube &&
+    !hostPlayer &&
+    !source.IsInfiniteStream &&
+    item.Id &&
+    source.Id &&
+    diagSession &&
+    diagOffer
+  );
   const own = usePlayer(engines, {
+    startDiagnostics: diagnosticsEnabled
+      ? () =>
+          beginStartupReport(
+            (path, body, signal) =>
+              client.request('POST', path, {
+                body,
+                signal,
+                connectivity: false,
+              }),
+            {
+              ItemId: item.Id!,
+              MediaSourceId: source.Id!,
+              PlaySessionId: diagSession!,
+            },
+            diagOffer!
+          )
+      : undefined,
     client,
     item,
     url: local?.local
@@ -1259,7 +1292,7 @@ function Player({
     player: controls,
     offeringNext: !!next.element,
   });
-  useReporting(player, { item, source, playSessionId });
+  useReporting(player, { item, source, playSessionId }, diagnosticsEnabled);
   const act = useNowPlaying(item, player, {
     onStop: stop,
     onNext: next.next ? next.playNext : undefined,
@@ -1294,6 +1327,25 @@ function Player({
               <Trans>Playing in {launchedName}</Trans>
             </p>
           )}
+          {player.state.startupSlow &&
+            !player.state.started &&
+            !player.state.error && (
+              <div className="fixed inset-x-0 top-1/3 z-20 flex flex-col items-center gap-3 px-4 text-center text-white">
+                <p role="status" className="rounded bg-black/80 px-3 py-2">
+                  <Trans>
+                    This source is taking longer to start. You can keep waiting
+                    or choose another version.
+                  </Trans>
+                </p>
+                <Button
+                  intent="white"
+                  className="rounded-full"
+                  onClick={switchVersion}
+                >
+                  <Trans>Other versions</Trans>
+                </Button>
+              </div>
+            )}
           {player.state.error ? (
             <Failure
               itemId={item.Id!}

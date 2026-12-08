@@ -182,6 +182,8 @@ export class JellyfinClient {
       query?: Query;
       body?: unknown;
       keepalive?: boolean;
+      /** Best-effort reporting must not cause app-wide offline state. */
+      connectivity?: false;
       purpose?: Purpose;
       signal?: AbortSignal;
     } = {}
@@ -204,14 +206,14 @@ export class JellyfinClient {
     } catch (error) {
       // Dropped by the app, which says nothing about the server.
       if (init.signal?.aborted) throw error;
-      unreachable();
+      if (init.connectivity !== false) unreachable();
       throw new ConnectionError();
     }
     if (GATEWAY_DOWN.has(res.status)) {
-      unreachable();
+      if (init.connectivity !== false) unreachable();
       throw new ConnectionError();
     }
-    reached();
+    if (init.connectivity !== false) reached();
     if (!res.ok) {
       const message = await res
         .json()

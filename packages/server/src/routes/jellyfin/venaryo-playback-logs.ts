@@ -306,15 +306,11 @@ export function createPlaybackLogs(
       previous.labels.source === labels.source
     ) {
       if (previous.state === 'active') keep(k, previous);
+      return offer(k, previous.attempt, previous.labels, false);
     }
-    const entry =
-      previous &&
-      previous.state !== 'stopped' &&
-      previous.labels.source === labels.source
-        ? previous
-        : add(k, labels, 'direct-plan');
-    if (entry !== previous) entry.attempt.log('selected');
-    return offer(k, entry.attempt, labels, false);
+    const entry = add(k, labels, 'direct-plan');
+    entry.attempt.log('selected');
+    return offer(k, entry.attempt, entry.labels, false);
   }
   // Independent of the short legacy selection window: the SPA can cache
   // PlaybackInfo for ten minutes. No issued receipt overrides any other.

@@ -141,7 +141,12 @@ test('invalid or revoked grant before the first frame preserves existing initial
   expired.lost.abort();
   assert.equal(expired.early, 1);
   assert.equal(expired.closes, 1);
-  assert.deepEqual(expired.events, []);
+  assert.deepEqual(expired.events, [
+    {
+      type: 'startup-fallback',
+      diagnostic: { reason: 'hls-lease-renewal-failed' },
+    },
+  ]);
 });
 
 test('an active lease failure reports natively and retry neither reopens the old grant nor changes source itself', async () => {
@@ -276,4 +281,27 @@ test('only an unnamed native entry consults the ranked list', () => {
     explicit: 'local-override',
     useRankedList: false,
   });
+});
+
+test('a prepared renderer fallback preserves its real error and does not classify a user close', async () => {
+  const a = harness();
+  a.player.load(file);
+  await tick();
+  const diagnosed = { reason: 'hls-network', httpStatus: 503 } as const;
+  a.send({
+    type: 'failed',
+    error: 'private fixture error',
+    diagnostic: diagnosed,
+  });
+  assert.deepEqual(a.events, [
+    { type: 'startup-fallback', diagnostic: diagnosed },
+  ]);
+  assert.equal(a.early, 1);
+  const b = harness();
+  b.player.load(file);
+  await tick();
+  b.player.close();
+  b.lost.abort();
+  assert.deepEqual(b.events, []);
+  assert.equal(b.early, 0);
 });

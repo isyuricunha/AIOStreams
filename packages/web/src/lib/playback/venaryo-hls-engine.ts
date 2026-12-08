@@ -48,7 +48,15 @@ export function venaryoHlsFallback(
             error: attempt.unsupported.reason,
           });
       } else if (attempt.unsupported) {
-        emit(attempt.unsupported);
+        const diagnostic =
+          event &&
+          (event.type === 'failed' || event.type === 'unplayable') &&
+          event.diagnostic;
+        emit(
+          diagnostic
+            ? { ...attempt.unsupported, diagnostic }
+            : attempt.unsupported
+        );
       }
     }
 

@@ -1,3 +1,4 @@
+import { startupDeadline } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import type React from 'react';
 import { currentHost } from '@/lib/hosts';
@@ -182,6 +183,11 @@ export function webGpuEngine(
     let subtitles: ServerSubtitle[] = [];
     // So a slow open that a newer load replaced does nothing.
     let opening = 0;
+    let deadline: ReturnType<typeof startupDeadline> | undefined;
+    const armStartup = () => {
+      if (!paused && navigator.userActivation?.hasBeenActive !== false)
+        deadline?.arm();
+    };
     let position = 0;
     let paused = false;
     let size: { width: number; height: number } | null = null;
@@ -402,6 +408,8 @@ export function webGpuEngine(
     /** Keeps the files the user added. */
     const stop = () => {
       opening++;
+      deadline?.close();
+      deadline = undefined;
       for (const undo of detach) undo();
       detach = [];
       followText(false);
@@ -475,6 +483,7 @@ export function webGpuEngine(
         onState(state) {
           if (!current()) return;
           if (state === 'playing') {
+            deadline?.close();
             paused = false;
             void pip?.video.play().catch(() => {});
             embedded?.setPlaying(true);
@@ -587,6 +596,12 @@ export function webGpuEngine(
           (next.headers && Object.keys(next.headers).length)
         )
           return unplayable('source-unsupported');
+        if (next.source.VenaryoOfferId) {
+          deadline = startupDeadline(() => {
+            if (load === opening) emit({ type: 'startup-delay' });
+          });
+          armStartup();
+        }
         const onFullscreen = () => set({ fullscreen: isFullscreen() });
         detach.push(onFullscreenChange(onFullscreen));
         onFullscreen();
@@ -622,6 +637,8 @@ export function webGpuEngine(
       close: stop,
       setPaused(next) {
         paused = next;
+        if (next) deadline?.pause();
+        else armStartup();
         if (next) player?.pause();
         else player?.play();
       },

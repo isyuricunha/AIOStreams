@@ -18,6 +18,8 @@ const fixture = vi.hoisted(() => ({
   resolve: vi.fn(),
   renew: vi.fn(),
   checkIn: vi.fn(),
+  begin: vi.fn(),
+  observed: vi.fn(),
 }));
 
 vi.mock('@aiostreams/core', () => ({
@@ -48,7 +50,11 @@ vi.mock('./playback.js', () => ({
       : memo.sources.find((source) => !source.needs),
 }));
 vi.mock('./venaryo-playback-log-runtime.js', () => ({
-  playbackLogs: { progress: fixture.renew },
+  playbackLogs: {
+    progress: fixture.renew,
+    begin: fixture.begin,
+    observed: fixture.observed,
+  },
 }));
 
 import type { JellyfinRequestContext } from './context.js';
@@ -150,4 +156,60 @@ describe('Jellyfin Progress diagnostics renewal', () => {
     expect((await tick('user')).status).toBe(204);
     expect(fixture.renew).not.toHaveBeenCalled();
   });
+});
+
+it('requires an authenticated viewer to report playback diagnostics without writing watch state', async () => {
+  fixture.begin.mockReturnValue('issued-receipt');
+  const post = (name: string, auth: string, detail: object) =>
+    fetch(origin + '/jellyfin/Sessions/Playing/' + name, {
+      method: 'POST',
+      headers: { 'X-Fixture-Auth': auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ItemId: fixture.item,
+        MediaSourceId: fixture.source,
+        PlaySessionId: fixture.memo,
+        ...detail,
+      }),
+    });
+  expect(
+    (await post('Attempt', 'unverified', { OfferId: 'offer' })).status
+  ).toBe(401);
+  expect(
+    await (await post('Attempt', 'api-key', { OfferId: 'offer' })).json()
+  ).toEqual({});
+  expect(
+    await (await post('Attempt', 'user', { OfferId: 'offer' })).json()
+  ).toEqual({ AttemptId: 'issued-receipt' });
+  expect(fixture.begin).toHaveBeenCalledExactlyOnceWith(
+    {
+      owner: 'fixture-owner',
+      profile: 'fixture-profile',
+      viewer: 'fixture-viewer-context',
+      itemId: fixture.item,
+      sourceId: fixture.source,
+      session: fixture.memo,
+    },
+    'offer'
+  );
+  expect(
+    (
+      await post('Observation', 'user', {
+        AttemptId: 'issued-receipt',
+        Event: 'failed',
+        Reason: 'native-network',
+      })
+    ).status
+  ).toBe(204);
+  expect(
+    (
+      await post('Observation', 'api-key', {
+        AttemptId: 'issued-receipt',
+        Event: 'failed',
+        Reason: 'native-network',
+      })
+    ).status
+  ).toBe(204);
+  expect(fixture.observed).toHaveBeenCalledOnce();
+  expect(fixture.resolve).not.toHaveBeenCalled();
+  expect(fixture.checkIn).not.toHaveBeenCalled();
 });

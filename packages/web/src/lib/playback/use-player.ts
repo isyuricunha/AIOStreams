@@ -1,3 +1,4 @@
+import type { BrowserStartupReport } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import React from 'react';
 import type { JellyfinClient } from '@/lib/jellyfin/client';
@@ -209,6 +210,13 @@ export function usePlayer(
         },
   });
   const latestFile = useLatest(fileFor);
+  const startupReport = React.useRef<BrowserStartupReport>(undefined);
+  const openSource = (renderer: PlayerEngine, file: EngineFile) => {
+    startupReport.current?.closed();
+    startupReport.current = latest.current.startDiagnostics?.();
+    patch({ startupSlow: false });
+    renderer.load(file);
+  };
 
   const setAudio = (id: string) => {
     engine.setAudio(id);
@@ -288,7 +296,7 @@ export function usePlayer(
     positionMs: () => playhead.positionMs,
     load: (at) => {
       restart();
-      engine.load(latestFile.current(at));
+      openSource(engine, latestFile.current(at));
     },
     failed: (error, retry) => {
       patch({ error });
@@ -309,9 +317,18 @@ export function usePlayer(
 
   handle.current = (event) => {
     switch (event.type) {
+      case 'startup-delay':
+        startupReport.current?.delayed();
+        return patch({ startupSlow: true });
+      case 'startup-fallback':
+        startupReport.current?.fallback(event.diagnostic);
+        return;
       case 'state':
         if (event.state.started) {
           hasStarted.current = true;
+          startupReport.current?.started();
+          startupReport.current = undefined;
+          patch({ startupSlow: false });
           automaticTerminal.cancel();
         }
         return patch(event.state);
@@ -350,6 +367,7 @@ export function usePlayer(
         );
       }
       case 'failed': {
+        if (event.diagnostic) startupReport.current?.failed(event.diagnostic);
         if (recovery && event.unsupported && !recovery.played)
           return recovery.unsupported(event.error);
         // Another engine's offer comes first for a source that never played here.
@@ -359,6 +377,7 @@ export function usePlayer(
       }
       case 'unplayable': {
         if (!chain[engineAt.current + 1]) {
+          if (event.diagnostic) startupReport.current?.failed(event.diagnostic);
           const onDecline = () => patch({ error: event.reason });
           if (
             !automaticTerminal.offer({
@@ -487,8 +506,12 @@ export function usePlayer(
     const file = latestFile.current(startMs);
     if (file.volume) patch(file.volume);
     carried.current = null;
-    (engineAt.current ? use(0) : active.current).load(file);
-    return () => active.current.close();
+    openSource(engineAt.current ? use(0) : active.current, file);
+    return () => {
+      startupReport.current?.closed();
+      startupReport.current = undefined;
+      active.current.close();
+    };
     // Reloading restarts playback, so only a new url or start does it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, startMs]);

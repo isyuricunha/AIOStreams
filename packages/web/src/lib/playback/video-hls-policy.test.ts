@@ -1,3 +1,9 @@
+import {
+  beginStartupReport,
+  hlsDiagnostic,
+  nativeDiagnostic,
+  startupDeadline,
+} from './startup-diagnostic.js';
 /* eslint-disable lingui/no-unlocalized-strings -- synthetic tests, not UI copy */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -82,4 +88,68 @@ test('only a completed package supplies an unknown VOD duration; other media sta
   assert.equal(standard.durationMs(NaN), 0);
   assert.equal(standard.acceptsEnd(), true);
   assert.equal(browserVideoTimeline(live).durationMs(Infinity), Infinity);
+});
+
+test('classifies observable errors without inferring status or treating abort as a failure', () => {
+  assert.equal(nativeDiagnostic(1), undefined);
+  assert.deepEqual(nativeDiagnostic(2), { reason: 'native-network' });
+  assert.deepEqual(nativeDiagnostic(3), { reason: 'native-decode' });
+  assert.deepEqual(nativeDiagnostic(4), { reason: 'native-source-unusable' });
+  assert.deepEqual(hlsDiagnostic('networkError', 503), {
+    reason: 'hls-network',
+    httpStatus: 503,
+  });
+  assert.deepEqual(hlsDiagnostic('networkError', 206), {
+    reason: 'hls-network',
+  });
+  assert.deepEqual(hlsDiagnostic('mediaError', 503), { reason: 'hls-media' });
+});
+test('slow startup only observes once; pausing and closing disarm an outstanding deadline', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let delayed = 0;
+  const clock = startupDeadline(() => delayed++);
+  clock.arm();
+  t.mock.timers.tick(29000);
+  clock.pause();
+  t.mock.timers.tick(60000);
+  assert.equal(delayed, 0);
+  clock.arm();
+  t.mock.timers.tick(30_000);
+  assert.equal(delayed, 1);
+  clock.arm();
+  t.mock.timers.tick(30_000);
+  assert.equal(delayed, 1);
+  const next = startupDeadline(() => delayed++);
+  next.arm();
+  next.close();
+  t.mock.timers.tick(30_000);
+  assert.equal(delayed, 1);
+});
+test('delayed offer acknowledgement preserves exactly one delay and one truthful outcome', async () => {
+  const reports: object[] = [];
+  const deferred = Promise.withResolvers<{ AttemptId: string }>();
+  const r = beginStartupReport(
+    async (path, body) => {
+      if (path === '/Sessions/Playing/Attempt') return deferred.promise;
+      reports.push(body);
+    },
+    { ItemId: 'item', MediaSourceId: 'source', PlaySessionId: 'session' },
+    'offer'
+  );
+  r.delayed();
+  r.delayed();
+  r.started();
+  r.closed();
+  deferred.resolve({ AttemptId: 'receipt' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    reports.map((report) => [
+      Object.getOwnPropertyDescriptor(report, 'AttemptId')?.value,
+      Object.getOwnPropertyDescriptor(report, 'Event')?.value,
+    ]),
+    [
+      ['receipt', 'delayed'],
+      ['receipt', 'started'],
+    ]
+  );
 });

@@ -526,3 +526,41 @@ test('wrong item or source DTO is discarded with exact grant cleanup and no alte
     ['GET', 'POST', 'DELETE']
   );
 });
+
+test('a rejected automatic renewal emits lost only if the caller is still playing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const canceled of [false, true]) {
+    const lifetime = new AbortController();
+    const pending = Promise.withResolvers<Response>();
+    const io = harness((request) => {
+      if (request.method === 'GET')
+        return Response.json({ VenaryoAutomaticMediated: true });
+      if (request.method === 'DELETE')
+        return new Response(null, { status: 204 });
+      if (request.url === prepare) return automaticResponse();
+      assert.equal(request.url, base + path + '/Lease');
+      assert.equal(request.headers.get('Authorization'), authorization);
+      return pending.promise;
+    });
+    const opened = await openAutomaticVenaryoHls(
+      { ...initial, signal: lifetime.signal },
+      io
+    );
+    assert.ok(opened);
+    assert.equal(opened.claim(), true);
+    let lost = 0;
+    opened.lost.addEventListener('abort', () => lost++);
+    t.mock.timers.tick(60_000);
+    assert.equal(io.calls.at(-1)?.url, base + path + '/Lease');
+    if (canceled) lifetime.abort();
+    pending.resolve(new Response(null, { status: 503 }));
+    await tick();
+    assert.equal(lost, canceled ? 0 : 1);
+    await opened.close();
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(
+      io.calls.map((request) => request.method),
+      ['GET', 'POST', 'POST', 'DELETE']
+    );
+  }
+});

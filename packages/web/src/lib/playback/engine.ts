@@ -1,3 +1,4 @@
+import type { StartupDiagnostic } from './startup-diagnostic.js';
 import { HEADER_PRESETS } from '@aiostreams/core/src/utils/http/header-presets';
 import type { SubtitleStyle, VideoFit } from '@/lib/settings';
 import type { Span } from '@/lib/subtitles/align';
@@ -94,6 +95,8 @@ export type EngineState = Partial<
 >;
 
 export type EngineEvent =
+  | { type: 'startup-delay' }
+  | { type: 'startup-fallback'; diagnostic: StartupDiagnostic }
   | { type: 'state'; state: EngineState }
   | { type: 'position'; positionMs?: number; buffered?: readonly TimeRange[] }
   | { type: 'tracks'; tracks: EngineTrack[] }
@@ -103,13 +106,19 @@ export type EngineEvent =
   | { type: 'ended' }
   | {
       type: 'failed';
+      diagnostic?: StartupDiagnostic;
       error: string;
       retry?: { label: string; run(): void };
       /** The engine can't read this version, however often it's opened. */
       unsupported?: boolean;
     }
   /** The next engine plays the version, from `positionMs` where this one stopped. */
-  | { type: 'unplayable'; reason: string; positionMs?: number }
+  | {
+      type: 'unplayable';
+      reason: string;
+      positionMs?: number;
+      diagnostic?: StartupDiagnostic;
+    }
   | { type: 'advanced'; next: QueuedItem }
   /** The user closed the player's own window. */
   | { type: 'closed' }

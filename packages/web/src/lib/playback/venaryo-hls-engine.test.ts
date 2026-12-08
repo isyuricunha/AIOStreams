@@ -211,3 +211,19 @@ test('a legacy native-only prepared lease does not force the MSE-only VOD lane',
   assert.equal(h.loads[1]?.progressiveVodHls, undefined);
   assert.equal(h.loads[1]?.startMs, file.startMs);
 });
+
+test('the slow warning does not preempt a later genuine fallback or log its first failed attempt', async () => {
+  const h = harness();
+  const delay = { type: 'startup-delay' } as const;
+  h.engine.load(file);
+  h.send(delay);
+  assert.equal(h.preparations, 0);
+  assert.equal(h.closed, 0);
+  h.send({ ...unsupported, diagnostic: { reason: 'native-source-unusable' } });
+  h.lease.resolve(h.converted);
+  await tick();
+  h.send(start);
+  assert.equal(h.loads[1]?.url, h.converted.url);
+  assert.deepEqual(h.events, [delay, start]);
+  h.engine.close();
+});

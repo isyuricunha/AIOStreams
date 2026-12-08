@@ -6279,3 +6279,7 @@ msgstr "Your watch history and totals."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr ""
+
+#: src/app/player/page.tsx
+msgid "This source is taking longer to start. You can keep waiting or choose another version."
+msgstr "This source is taking longer to start. You can keep waiting or choose another version."

@@ -1,0 +1,217 @@
+"""Exercise the built SPA over HTTPS using only local synthetic media.
+
+Run from the repo root after building packages/web. Requires ffmpeg with
+libx264, OpenSSL, aiohttp and Playwright. CHROME can name a Chromium executable.
+"""
+
+import asyncio
+import base64
+import hashlib
+import os
+from pathlib import Path
+import ssl
+import subprocess
+from tempfile import TemporaryDirectory
+
+from aiohttp import web
+from playwright.async_api import async_playwright
+
+
+DIST = Path("packages/web/dist").resolve()
+ITEM = "ab" * 16
+VIEWER = "aa" * 16
+GRANT = "cc" * 16
+SESSION = "00000000-0000-4000-8000-000000000111"
+OFFER = "00000000-0000-4000-8000-000000000222"
+SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared"), 1)}
+NAMES = {v: k for k, v in SOURCES.items()}
+HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
+TITLE = {
+    "Id": ITEM, "Type": "Movie", "Name": "Synthetic clip", "MediaType": "Video",
+    "RunTimeTicks": 40_000_000, "UserData": {}, "MediaStreams": [],
+}
+
+
+async def poll(predicate, seconds=10):
+    async with asyncio.timeout(seconds):
+        while not predicate():
+            await asyncio.sleep(.1)
+
+
+def synthetic_tls(tmp):
+    key, cert = tmp / "key.pem", tmp / "cert.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=IP:127.0.0.1",
+    ], check=True, stderr=subprocess.DEVNULL)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    pubkey = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
+    return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
+
+
+async def verify(clip, tls, pin):
+    reports = []
+    unblock = asyncio.Event()
+    available = asyncio.Event()
+    origin = ""
+
+    async def http(req):
+        path = req.path.removeprefix("/jellyfin")
+        if req.path.startswith("/jellyfin-web/"):
+            asset = (DIST / req.path.removeprefix("/jellyfin-web/")).resolve()
+            if asset.is_relative_to(DIST) and asset.is_file():
+                return web.FileResponse(asset)
+            raise web.HTTPNotFound()
+        if path == "/web/":
+            return web.FileResponse(DIST / "index.html")
+        body = await req.json() if req.method == "POST" and req.content_length else {}
+        if path.endswith("/stream"):
+            sid = next((v for k, v in req.query.items() if k.lower() == "mediasourceid"), None)
+            raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
+        if path.startswith("/media/"):
+            case = path.rsplit("/", 1)[-1]
+            if case == "slow":
+                await available.wait()
+            elif case == "switch":
+                await unblock.wait()
+            elif case == "invalid":
+                return web.Response(body=b"invalid clip", content_type="video/mp4")
+            return web.FileResponse(clip)
+        if path.endswith("/PlaybackInfo"):
+            sid = body.get("MediaSourceId") or req.query.get("MediaSourceId") or SOURCES["native"]
+            return web.json_response({"PlaySessionId": "native-session", "MediaSources": [{
+                "Id": sid, "Name": NAMES[sid], "Type": "Default", "Protocol": "Http",
+                "Container": "mp4", "SupportsDirectPlay": True, "SupportsTranscoding": False,
+                "Path": origin + "/media/" + NAMES[sid], "MediaStreams": [], "VenaryoOfferId": "offer-" + sid,
+            }]})
+        if path.endswith("/Venaryo/Prepare") and body.get("VenaryoAutomaticMediated"):
+            sid = SOURCES["prepared"]
+            return web.json_response({
+                "MediaSourceId": sid, "PlaySessionId": GRANT, "TranscodingUrl": HLS + "/index.m3u8",
+                "VenaryoObservation": {"SessionId": SESSION, "OfferId": OFFER},
+                "MediaSource": {"Id": sid, "Type": "Default", "Container": "ts", "RunTimeTicks": 40_000_000,
+                                "DefaultSubtitleStreamIndex": -1, "aiostreams": {"id": sid},
+                                "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264", "Width": 96, "Height": 64}]},
+            })
+        if path == HLS + "/index.m3u8":
+            raise web.HTTPServiceUnavailable()
+        if path == "/System/Info":
+            return web.json_response({"VenaryoAutomaticMediated": True})
+        if path == "/Users/Me":
+            return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": {}, "Policy": {}})
+        if path.endswith("/Items") and req.query.get("Ids"):
+            return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
+        if path == "/System/Info/Public":
+            return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0"})
+        if path.startswith("/Sessions/Playing"):
+            kind = path.removeprefix("/Sessions/Playing")
+            reports.append((kind, body))
+            if kind in ("/Attempt", "/Observation"):
+                assert "Token=\"fixture\"" in req.headers.get("Authorization", "")
+            if kind == "/Attempt":
+                if body.get("MediaSourceId") == SOURCES["offline"]:
+                    raise web.HTTPBadGateway()
+                return web.json_response({"AttemptId": f"receipt-{len(reports)}"})
+            return web.Response(status=204)
+        return web.json_response({"Items": [], "TotalRecordCount": 0})
+
+    def events(case, kind="/Observation", event=None):
+        return [body for k, body in reports if k == kind and body.get("MediaSourceId") == SOURCES[case]
+                and (event is None or body.get("Event") == event)]
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", http)
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=.1)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls)
+        await site.start()
+        origin = "https://127.0.0.1:" + str(runner.addresses[0][1])
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.environ.get("CHROME"),
+                args=["--autoplay-policy=no-user-gesture-required", "--ignore-certificate-errors-spki-list=" + pin])
+            context = await browser.new_context()
+            await context.add_init_script("""(() => {
+              window.testOfflineProbes = 0;
+              const fetchReal = window.fetch;
+              window.fetch = function(resource, options) {
+                if (options?.cache === 'no-store' && String(resource).endsWith('/System/Info/Public')) window.testOfflineProbes++;
+                return fetchReal.call(this, resource, options);
+              };
+              localStorage.setItem('aiostreams-web-venaryo-automatic', 'true');
+              localStorage.setItem('aiostreams-web-skip-versions', 'true');
+              localStorage.setItem('aiostreams-web-player-engine', JSON.stringify('browser'));
+              localStorage.setItem('jellyfin_credentials', JSON.stringify({Servers:[{
+                Id:'server', ManualAddress:location.origin+'/jellyfin', AccessToken:'fixture',
+                UserId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', DateLastAccessed:Date.now(), LastConnectionMode:2
+              }]}));
+            })()""")
+
+            async def launch(target):
+                page = await context.new_page()
+                await page.goto(origin + "/jellyfin/web/" + target, wait_until="domcontentloaded")
+                return page
+
+            def play(case):
+                return f"#/play/{ITEM}?source={SOURCES[case]}"
+
+            page = await launch(f"#/item/{ITEM}")
+            await page.get_by_role("button", name="Play", exact=True).first.click(timeout=10_000)
+            await poll(lambda: events("prepared", event="fallback"), 35)
+            observed, = events("prepared", event="fallback")
+            assert observed["PlaySessionId"] == SESSION != GRANT
+            assert observed["Reason"] == "hls-network" and observed["HttpStatus"] == 503
+            await poll(lambda: events("native", event="started"))
+            await page.close()
+
+            start = asyncio.get_running_loop().time()
+            page = await launch(play("slow"))
+            await poll(lambda: events("slow", event="delayed"), 40)
+            await page.get_by_role("status").filter(has_text="taking longer").wait_for(timeout=2_000)
+            await asyncio.sleep(max(0, start + 35 - asyncio.get_running_loop().time()))
+            available.set()
+            await poll(lambda: events("slow", event="started"))
+            await page.wait_for_function("document.querySelector('video')?.currentTime > 0", timeout=5_000)
+            seen = events("slow")
+            assert [r["Event"] for r in seen] == ["delayed", "started"]
+            assert len({r["AttemptId"] for r in seen}) == 1
+            await page.close()
+
+            page = await launch(play("invalid"))
+            await poll(lambda: events("invalid", event="failed"))
+            invalid, = events("invalid", event="failed")
+            assert invalid["Reason"] == "native-source-unusable" and "HttpStatus" not in invalid
+            assert not events("invalid", "") and not events("invalid", "/Stopped")
+            await page.close()
+
+            page = await launch(play("switch"))
+            await poll(lambda: events("switch", "/Attempt"))
+            await page.evaluate("(target) => location.hash = target", play("next"))
+            await poll(lambda: events("next", event="started") and events("switch", event="closed"))
+            await asyncio.sleep(31)
+            assert not events("switch", event="delayed")
+            await page.close()
+
+            page = await launch(play("offline"))
+            await poll(lambda: events("offline", "/Attempt") and events("offline", ""))
+            await asyncio.sleep(2.5)
+            assert await page.evaluate("window.testOfflineProbes") == 0
+            await browser.close()
+    finally:
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        clip = tmp / "clip.mp4"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=96x64:rate=12",
+            "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(clip),
+        ], check=True)
+        tls, pin = synthetic_tls(tmp)
+        asyncio.run(verify(clip, tls, pin))
+    print("Verified: prepared HLS 503 fell back to native; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

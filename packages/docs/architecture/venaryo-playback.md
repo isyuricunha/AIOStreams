@@ -45,3 +45,27 @@ Use an owned test clip with known duration, tracks, and codec details. Keep the 
 4. Report observed startup and seek times with sample counts. Use percentiles only when the sample supports them. Separate failed attempts and unsupported cases from slow successful attempts; redact source URLs and credentials.
 
 Native license, codec, and architecture checks tell you whether a runtime *can* perform a conversion. Only actual playback tests show what a user sees.
+
+### Reading first-party browser startup logs
+
+Filter for event=playback_attempt. Use the browser's attemptId to group its
+observations, and selectionId to find the earlier selection. Two tabs and a
+replay of the same version receive independent receipts. Observations are
+best-effort and cannot create a watch session or mark the app offline.
+
+- client-startup-delayed means no first playback notification after 30 seconds.
+  The player keeps waiting and offers another version. A later start or real
+  failure can be recorded on the same attempt.
+- client-reported-start requires playback, not preparation or metadata.
+- client-reported-failure indicates a terminal native or HLS engine error.
+  Native network, decode and unusable source are distinct findings: an unusable
+  source alone does not prove a codec mismatch or an HTTP status.
+- client-renderer-fallback means a prepared HLS renderer handed control back to
+  native selection. It does not establish that the source itself failed.
+  Failed renewal before playback uses hls-lease-renewal-failed; cancelling or
+  leaving a player never emits that reason.
+
+Only a numeric HTTP error status supplied by an actual HLS network failure is
+reported. No source URLs, headers, provider messages, or raw viewer/session/item
+identifiers enter the log. If no receipt arrives or the client goes offline,
+you may only see the selection.

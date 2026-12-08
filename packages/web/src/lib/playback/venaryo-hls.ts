@@ -39,6 +39,8 @@ export interface VenaryoHlsRequest extends PreparationOptions {
 export interface AutomaticVenaryoHlsPlayback extends VenaryoHlsPlayback {
   readonly sourceId: string;
   readonly source: SourceInfo;
+  readonly diagnostic?: { session: string; offer: string };
+  /** Only a real renewal failure aborts this signal, never caller cancellation. */
   readonly lost: AbortSignal;
   /** A short-lived grant is used by exactly one engine load. */
   claim(): boolean;
@@ -328,11 +330,21 @@ export async function openAutomaticVenaryoHls(
     void opened.close();
     return undefined;
   }
+  const observation = object(opened.observation);
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  const diagnostic =
+    typeof observation?.SessionId === 'string' &&
+    uuid.test(observation.SessionId) &&
+    typeof observation.OfferId === 'string' &&
+    uuid.test(observation.OfferId)
+      ? { session: observation.SessionId, offer: observation.OfferId }
+      : undefined;
   let claimed = false;
   return {
     url: opened.url,
     sourceId: opened.sourceId,
     source,
+    diagnostic,
     lost: lost.signal,
     claim() {
       if (claimed || lost.signal.aborted || options.signal?.aborted)
@@ -355,7 +367,12 @@ async function prepareVenaryoHls(
   transport: BrowserTransport,
   onLeaseFailure: () => void
 ): Promise<
-  (VenaryoHlsPlayback & { sourceId: string; descriptor?: unknown }) | undefined
+  | (VenaryoHlsPlayback & {
+      sourceId: string;
+      descriptor?: unknown;
+      observation?: unknown;
+    })
+  | undefined
 > {
   const { client, itemId, deviceProfile, signal } = options;
   if (
@@ -486,6 +503,9 @@ async function prepareVenaryoHls(
     url: sessionUrl + '/index.m3u8',
     sourceId,
     close,
-    ...(!named && { descriptor: object(body)?.MediaSource }),
+    ...(!named && {
+      descriptor: object(body)?.MediaSource,
+      observation: object(body)?.VenaryoObservation,
+    }),
   };
 }
