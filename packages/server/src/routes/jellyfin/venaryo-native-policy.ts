@@ -422,7 +422,7 @@ export type VenaryoVideoEncodePlan = Extract<
   { mode: VenaryoVideoEncodeMode }
 >;
 
-/** This is intentionally not a generic HEVC/HDR conversion policy. */
+/** Explicit SDR-only encode lanes; no generic HEVC/HDR conversion. */
 export function venaryoVideoEncodeRequest(
   mode: VenaryoVideoEncodeMode,
   observation: ExactSourceObservation,
@@ -430,8 +430,16 @@ export function venaryoVideoEncodeRequest(
   audioStreamIndex?: number
 ): VenaryoSoftwareCandidateRequest | undefined {
   const tracks = selectTracks(observation, audioStreamIndex);
-  if (!tracks || observation.container !== 'mpegts') return undefined;
+  if (!tracks) return undefined;
   const { video, audio } = tracks;
+  const allowedInput =
+    (video.codec === 'mpeg2video' &&
+      observation.container === 'mpegts' &&
+      observation.format === 'mpegts') ||
+    (video.codec === 'hevc' &&
+      ((observation.container === 'mkv' && observation.format === 'matroska') ||
+        (observation.container === 'mp4' && observation.format === 'mov')));
+  if (!allowedInput) return undefined;
   const encodeAudio = mode === 'full';
   if (
     !isHlsVideoEncodeSource(video, observation.format, video.index) ||

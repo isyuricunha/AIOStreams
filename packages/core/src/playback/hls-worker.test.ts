@@ -416,6 +416,29 @@ test('video encoding requires exact known bounded SDR track metadata before spaw
   assert(isHlsVideoEncodeSource(observedVideo, 'mpegts', 0));
   assert(!isHlsVideoEncodeSource(observedVideo, 'mov', 0));
   assert(!isHlsVideoEncodeSource(observedVideo, 'mpegts', 1));
+  const hevc = {
+    ...observedVideo,
+    codec: 'hevc',
+    reportedVideoSideData: {
+      ...observedVideo.reportedVideoSideData!,
+      types: [],
+    },
+  };
+  assert(isHlsVideoEncodeSource(hevc, 'matroska', 0));
+  assert(isHlsVideoEncodeSource(hevc, 'mov', 0));
+  assert(!isHlsVideoEncodeSource(hevc, 'mpegts', 0));
+  for (const change of [
+    { profile: 'Main 10' },
+    { bitDepth: 10 },
+    { pixelFormat: 'yuv420p10le' },
+    { colorTransfer: 'smpte2084' },
+    { colorTransfer: 'arib-std-b67' },
+    { fieldOrder: undefined },
+    { width: 3840, height: 2160 },
+    { reportedVideoSideData: undefined },
+  ])
+    assert(!isHlsVideoEncodeSource({ ...hevc, ...change }, 'matroska', 0));
+
   for (const source of [
     undefined,
     ...[

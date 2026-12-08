@@ -733,6 +733,87 @@ describe('exact MPEG-2 native software video eligibility', () => {
     ).toBeUndefined();
   });
 
+  it('admits HEVC Main SDR in MP4/MKV only with exact bounded progressive evidence and preserves direct playback', () => {
+    const hevc = {
+      ...mpeg2,
+      codec: 'hevc',
+      reportedVideoSideData: { ...mpeg2.reportedVideoSideData, types: [] },
+    };
+    for (const [format, container] of [
+      ['mov', 'mp4'],
+      ['matroska', 'mkv'],
+    ] as const) {
+      const clip = { ...example, format, container, tracks: [hevc, aac] };
+      expect(
+        venaryoVideoEncodeRequest('video-only', clip, device)
+      ).toMatchObject({
+        videoStreamIndex: 0,
+        audioStreamIndex: 1,
+        allowVideoEncode: true,
+        allowAudioCopy: true,
+        output: 'mpegts',
+      });
+      expect(
+        venaryoVideoEncodeRequest(
+          'full',
+          { ...clip, tracks: [hevc, { ...aac, codec: 'ac3' }] },
+          device
+        )
+      ).toMatchObject({ allowVideoEncode: true, allowAudioEncode: true });
+      expect(venaryoVideoEncodeRequest('full', clip, device)).toBeUndefined();
+      const direct = {
+        ...device,
+        DirectPlayProfiles: [
+          {
+            Type: 'Video',
+            Container: container,
+            VideoCodec: 'hevc',
+            AudioCodec: 'aac',
+          },
+        ],
+      };
+      expect(
+        venaryoVideoEncodeRequest('video-only', clip, direct)
+      ).toBeUndefined();
+      for (const change of [
+        { profile: 'Main 10' },
+        { bitDepth: 10 },
+        { pixelFormat: 'yuv420p10le' },
+        { colorTransfer: 'smpte2084' },
+        { colorTransfer: 'arib-std-b67' },
+        { width: 1920 },
+        { fieldOrder: undefined },
+        { reportedVideoSideData: undefined },
+      ])
+        expect(
+          venaryoVideoEncodeRequest(
+            'video-only',
+            { ...clip, tracks: [{ ...hevc, ...change }, aac] },
+            device
+          )
+        ).toBeUndefined();
+    }
+    expect(
+      venaryoVideoEncodeRequest(
+        'video-only',
+        { ...example, tracks: [hevc, aac] },
+        device
+      )
+    ).toBeUndefined();
+    expect(
+      venaryoVideoEncodeRequest(
+        'video-only',
+        {
+          ...example,
+          format: 'matroska',
+          container: 'webm',
+          tracks: [hevc, aac],
+        },
+        device
+      )
+    ).toBeUndefined();
+  });
+
   it('requires exact configured decoder/encoder evidence and resulting mode, container and selected indices', () => {
     const request = venaryoVideoEncodeRequest('video-only', example, device)!;
     expect(venaryoVideoEncodePlan('video-only', request, converted)).toBe(

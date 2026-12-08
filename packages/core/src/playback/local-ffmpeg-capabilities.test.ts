@@ -423,8 +423,15 @@ test(
         ['mkv', 'libx264', 'flac', 'audio-only'],
         ['ts', 'mpeg2video', 'aac', 'video-only'],
         ['ts', 'mpeg2video', 'ac3', 'full'],
+        ['mkv', 'libx265', 'aac', 'video-only'],
+        ['mp4', 'libx265', 'ac3', 'full'],
+        ['mp4', 'libx265', 'aac', 'video-only'],
+        ['mkv', 'libx265', 'ac3', 'full'],
+        ['mkv', 'libx265', 'eac3', 'full'],
+        ['mp4', 'libx265', 'eac3', 'full'],
       ] as const) {
-        const input = join(root, `${mode}.${suffix}`);
+        const fixture = `${videoEncoder}-${audioEncoder}-${mode}-${suffix}`;
+        const input = join(root, `${fixture}.${suffix}`);
         native(ffmpeg, [
           '-nostdin',
           '-v',
@@ -445,6 +452,18 @@ test(
           '12',
           '-threads:v',
           '1',
+          ...(videoEncoder === 'libx265'
+            ? [
+                '-preset',
+                'ultrafast',
+                '-x265-params',
+                'pools=none:frame-threads=1:log-level=error:keyint=12:min-keyint=12:scenecut=0',
+                '-pix_fmt',
+                'yuv420p',
+                '-vf',
+                'setsar=1,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+              ]
+            : []),
           ...(suffix === 'ts'
             ? [
                 '-bsf:v',
@@ -480,8 +499,14 @@ test(
         assert.equal(plan.mode, mode);
         assert.equal(plan.container, 'mpegts');
         if (plan.video.action === 'encode') {
-          assert.equal(media.format, 'mpegts');
-          assert.equal(video.codec, 'mpeg2video');
+          assert.equal(
+            media.format,
+            suffix === 'ts' ? 'mpegts' : suffix === 'mkv' ? 'matroska' : 'mov'
+          );
+          assert.equal(
+            video.codec,
+            videoEncoder === 'libx265' ? 'hevc' : 'mpeg2video'
+          );
           assert.equal(video.profile, 'Main');
           assert(isHlsVideoEncodeSource(video, media.format, plan.video.index));
         }
@@ -496,7 +521,7 @@ test(
           },
           plan
         );
-        const out = join(root, mode);
+        const out = join(root, fixture);
         await mkdir(out);
         const manifest = await hls.open('index.m3u8');
         assert(manifest);
@@ -516,8 +541,9 @@ test(
           native(ffprobe, [
             '-v',
             'error',
+            '-count_frames',
             '-show_entries',
-            'stream=codec_type,codec_name,profile,level,sample_rate,channels',
+            'stream=codec_type,codec_name,profile,level,sample_rate,channels,width,height,pix_fmt,color_primaries,color_transfer,color_space,color_range,nb_read_frames',
             '-of',
             'json',
             join(out, 'index.m3u8'),
@@ -533,6 +559,63 @@ test(
         if (plan.video.action === 'encode') {
           assert.equal(streams[0].profile, 'Main');
           assert.equal(streams[0].level, 40);
+          assert.equal(streams[0].width, video.width);
+          assert.equal(streams[0].height, video.height);
+          assert.equal(streams[0].pix_fmt, 'yuv420p');
+          assert.equal(streams[0].color_primaries, 'bt709');
+          assert.equal(streams[0].color_transfer, 'bt709');
+          assert.equal(streams[0].color_space, 'bt709');
+          assert.equal(streams[0].color_range, 'tv');
+          assert.equal(streams[0].nb_read_frames, '48');
+          if (videoEncoder === 'libx265') {
+            const timestamps = (path: string, track: string): number[] => {
+              const { frames } = JSON.parse(
+                native(ffprobe, [
+                  '-v',
+                  'error',
+                  '-select_streams',
+                  track,
+                  '-show_frames',
+                  '-show_entries',
+                  'frame=best_effort_timestamp_time',
+                  '-of',
+                  'json',
+                  path,
+                ])
+              );
+              return frames.map(
+                (frame: { best_effort_timestamp_time: string }) =>
+                  Number(frame.best_effort_timestamp_time)
+              );
+            };
+            const playlist = join(out, 'index.m3u8');
+            const before = timestamps(input, 'v:0');
+            const after = timestamps(playlist, 'v:0');
+            const beforeAudio = timestamps(input, 'a:0');
+            const afterAudio = timestamps(playlist, 'a:0');
+            assert.equal(before.length, 48);
+            assert.equal(after.length, 48);
+            assert(beforeAudio.length > 0 && afterAudio.length > 0);
+            for (let i = 0; i < before.length; i++)
+              assert(
+                Math.abs(before[i] - before[0] - (after[i] - after[0])) < 0.003,
+                `${fixture}: frame ${i}`
+              );
+            assert(
+              Math.abs(
+                before[0] - beforeAudio[0] - (after[0] - afterAudio[0])
+              ) < 0.08,
+              `${fixture}: A/V start`
+            );
+            assert(
+              Math.abs(
+                before.at(-1)! -
+                  beforeAudio.at(-1)! -
+                  (after.at(-1)! - afterAudio.at(-1)!)
+              ) < 0.08,
+              `${fixture}: A/V end`
+            );
+          }
         }
         native(ffmpeg, [
           '-nostdin',

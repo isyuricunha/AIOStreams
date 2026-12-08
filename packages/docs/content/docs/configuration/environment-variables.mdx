@@ -131,23 +131,23 @@ All three conversion modes are enabled by default. Operators may restrict
 `VENARYO_SOFTWARE_TRANSCODE_MODES` to exact modes and restart. Clear the list and restart to disable all
 encoding; remux remains available for eligible authorized sources. Allowing `audio-only,video-only` does **not** allow `full`.
 
-| Mode         | What the fallback does                                                                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3, E-AC-3, FLAC, MP3 or Opus track to AAC-LC.                       |
-| `video-only` | Encodes eligible MPEG-2 video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                        |
-| `full`       | Encodes eligible MPEG-2 video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. The `full` mode must be allowed. |
+| Mode         | What the fallback does                                                                                                                                         |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audio-only` | Copies compatible H.264 video and converts the selected mono or stereo AC-3, E-AC-3, FLAC, MP3 or Opus track to AAC-LC.                                        |
+| `video-only` | Encodes eligible MPEG-2 or HEVC Main SDR video as H.264 and copies the selected compatible AAC-LC mono or stereo track.                                        |
+| `full`       | Encodes eligible MPEG-2 or HEVC Main SDR video as H.264 and converts the selected mono or stereo AC-3/E-AC-3 track to AAC-LC. The `full` mode must be allowed. |
 
-Video encoding is limited to tagged MPEG-2 Main video in an MPEG-TS source:
+Video encoding is limited to tagged MPEG-2 Main in MPEG-TS or HEVC Main in MP4/MKV:
 progressive 8-bit 4:2:0 SDR, limited-range BT.709, square pixels, a matching
 reported display aspect ratio, dimensions up to 1280×720, and agreeing nominal
 and average rates no higher than 30 fps. The encoder uses H.264 Main at level
 4.0, with a 4 Mb/s target, 6 Mb/s peak constraint and 12 Mbit rate-control buffer.
-It does not scale the picture, change the frame rate, or rotate the image.
+It does not scale the picture, change the frame rate, or rotate the image. HEVC conversion retains the demuxer timestamp precision rather than rounding to the nominal frame period.
 
 The server must verify the exact source, authenticated viewer, client
 limits, selected tracks, and local software capabilities. It does not guess
 channel counts, downmix surround sound, substitute tracks, tone-map HDR, or
-burn subtitles. HEVC, HDR, interlaced video, and unrecognized video metadata
+burn subtitles. HEVC outside the verified Main SDR MP4/MKV lane, HDR, interlaced video, and unrecognized video metadata
 are outside the video encoding path. There is no hardware acceleration. Each
 process permits at most one active software conversion under its existing
 worker and byte/time limits, even if more remux jobs are allowed. This is a

@@ -215,13 +215,17 @@ export function isHlsVideoEncodeSource(
 ): boolean {
   if (
     !source ||
-    format !== 'mpegts' ||
+    // Only the independently tested input lanes; do not infer HEVC field
+    // order when transport-stream metadata is absent.
+    !(
+      (source.codec === 'mpeg2video' && format === 'mpegts') ||
+      (source.codec === 'hevc' && (format === 'matroska' || format === 'mov'))
+    ) ||
     source.type !== 'video' ||
     !Number.isSafeInteger(selectedIndex) ||
     selectedIndex < 0 ||
     selectedIndex > 255 ||
     source.index !== selectedIndex ||
-    source.codec !== 'mpeg2video' ||
     source.profile?.toLowerCase() !== 'main' ||
     source.attachedPic !== false ||
     source.fieldOrder !== 'progressive' ||
@@ -781,6 +785,11 @@ function ffmpegArgs(
           '-noautoscale',
           '-fps_mode:v',
           'passthrough',
+          // Retain input timestamp precision: FFmpeg 7.1 can collapse adjacent
+          // HEVC/Matroska DTS values when it rounds to the default frame period.
+          ...(input.videoEncodeSource?.codec === 'hevc'
+            ? ['-enc_time_base:v', 'demux']
+            : []),
           '-profile:v',
           HLS_SDR_VIDEO.profile,
           '-level:v',
