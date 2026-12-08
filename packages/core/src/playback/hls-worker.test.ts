@@ -124,7 +124,7 @@ async function text(artifact: HlsArtifact) {
 const expects = (code: HlsWorkerError['code']) => (error: unknown) =>
   error instanceof HlsWorkerError && error.code === code;
 
-test('surround encoder evidence is limited to exact six-channel Dolby side layouts', () => {
+test('surround encoder evidence is limited to exact six-channel side layouts', () => {
   const selected = {
     type: 'audio',
     index: 1,
@@ -136,6 +136,26 @@ test('surround encoder evidence is limited to exact six-channel Dolby side layou
   assert(isHlsSurroundEncodeSource(selected, 'matroska', 1));
   assert(
     isHlsSurroundEncodeSource({ ...selected, codec: 'eac3' }, 'mpegts', 1)
+  );
+  assert(
+    isHlsSurroundEncodeSource(
+      { ...selected, codec: 'dts', profile: 'DTS' },
+      'matroska',
+      1
+    )
+  );
+  assert(
+    isHlsSurroundEncodeSource({ ...selected, codec: 'truehd' }, 'matroska', 1)
+  );
+  assert(
+    !isHlsSurroundEncodeSource(
+      { ...selected, codec: 'dts', profile: 'DTS-HD MA' },
+      'matroska',
+      1
+    )
+  );
+  assert(
+    !isHlsSurroundEncodeSource({ ...selected, codec: 'truehd' }, 'mpegts', 1)
   );
   assert(!isHlsSurroundEncodeSource(selected, 'mov', 1));
   assert(!isHlsSurroundEncodeSource(selected, 'matroska', 2));

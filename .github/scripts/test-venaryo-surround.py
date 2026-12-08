@@ -21,14 +21,16 @@ HLS = Path("packages/web/node_modules/hls.js/dist/hls.light.min.js").resolve()
 def generate(root, codec):
     source = root / "source.mkv"
     audio = "aevalsrc=" + "|".join(
-        f"0.05*sin(2*PI*{freq}*t)" for freq in FREQUENCIES
+        f"{0.1 if codec == 'dts' and freq == 60 else 0.05}*sin(2*PI*{freq}*t)" for freq in FREQUENCIES
     ) + (":s=48000:c=5.1" if codec == "aac" else ":s=48000:c=5.1(side)")
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror",
         "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
         "-f", "lavfi", "-i", audio, "-t", "6", "-c:v", "libx264",
         "-threads:v", "1", "-pix_fmt", "yuv420p", "-g", "25",
-        "-c:a", codec, *(["-profile:a", "aac_low"] if codec == "aac" else ["-b:a", "448k"]), str(source),
+        "-c:a", "dca" if codec == "dts" else codec,
+        *(["-strict", "-2"] if codec in ("dts", "truehd") else []),
+        *(["-profile:a", "aac_low"] if codec == "aac" else ["-b:a", "448k"] if codec in ("ac3", "eac3") else []), str(source),
     ], check=True, timeout=30)
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(source),
@@ -130,7 +132,7 @@ async def verify(root):
 
 
 if __name__ == "__main__":
-    for codec in ("aac", "ac3", "eac3"):
+    for codec in ("aac", "ac3", "eac3", "dts", "truehd"):
         with TemporaryDirectory(prefix="venaryo-surround-") as directory:
             root = Path(directory)
             print(f"Testing {codec} -> AAC-LC 5.1", flush=True)

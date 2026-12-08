@@ -72,6 +72,7 @@ const SOFTWARE_AUDIO = [
   ['ac3', ['ac3', 'ac3_fixed']],
   ['eac3', ['eac3']],
   ['dts', ['dca']],
+  ['truehd', ['truehd']],
   ['flac', ['flac']],
   ['mp3', ['mp3', 'mp3float']],
   ['opus', ['opus', 'libopus']],

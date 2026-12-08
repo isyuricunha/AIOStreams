@@ -604,6 +604,59 @@ describe('native Venaryo eligibility', () => {
       }
   });
 
+  it('admits only verified DTS core and TrueHD 5.1(side) from Matroska for surround conversion', () => {
+    const [video, audio] = measured.tracks;
+    const client = {
+      ...device,
+      VenaryoAacSurround: true,
+      TranscodingProfiles: [
+        { ...device.TranscodingProfiles[0], MaxAudioChannels: '6' },
+      ],
+    };
+    for (const codec of ['dts', 'truehd']) {
+      const selected = {
+        ...audio,
+        codec,
+        profile: codec === 'dts' ? 'DTS' : undefined,
+        channels: 6,
+        channelLayout: '5.1(side)',
+        sampleRate: 48000,
+      };
+      const source = {
+        ...measured,
+        format: 'matroska' as const,
+        container: 'mkv' as const,
+        tracks: [video, selected],
+      };
+      expect(venaryoAudioOnlyRequest(source, client)).toMatchObject({
+        allowVideoCopy: true,
+        allowAudioEncode: true,
+        allowVideoEncode: false,
+      });
+      expect(venaryoAudioOnlyRequest(source, device)).toBeUndefined();
+      expect(
+        venaryoAudioOnlyRequest(
+          { ...source, format: 'mpegts', container: 'mpegts' },
+          client
+        )
+      ).toBeUndefined();
+      expect(
+        venaryoAudioOnlyRequest(
+          { ...source, tracks: [video, { ...selected, channels: 8 }] },
+          client
+        )
+      ).toBeUndefined();
+      if (codec === 'dts')
+        for (const profile of ['DTS-HD MA', 'DTS-HD HRA', undefined])
+          expect(
+            venaryoAudioOnlyRequest(
+              { ...source, tracks: [video, { ...selected, profile }] },
+              client
+            )
+          ).toBeUndefined();
+    }
+  });
+
   it('refuses unproven colors, unsupported/unknown audio, subtitles and missing selected tracks', () => {
     const [video, audio] = measured.tracks;
     for (const tracks of [
@@ -1121,7 +1174,13 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           tagged: false,
         }))
       );
-      const surround = (['mkv', 'ts'] as const).flatMap((suffix) =>
+      const surround: {
+        codec: string;
+        encoder: string;
+        channels: number;
+        suffix: string;
+        tagged: boolean;
+      }[] = (['mkv', 'ts'] as const).flatMap((suffix) =>
         (['aac', 'ac3', 'eac3'] as const).map((codec) => ({
           codec,
           encoder: codec,
@@ -1129,6 +1188,22 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           suffix,
           tagged: false,
         }))
+      );
+      surround.push(
+        {
+          codec: 'dts',
+          encoder: 'dca',
+          channels: 6,
+          suffix: 'mkv',
+          tagged: false,
+        },
+        {
+          codec: 'truehd',
+          encoder: 'truehd',
+          channels: 6,
+          suffix: 'mkv',
+          tagged: false,
+        }
       );
       const surroundClient = {
         ...device,
@@ -1157,7 +1232,7 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           'lavfi',
           '-i',
           channels === 6
-            ? 'aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|0.05*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1'
+            ? `aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|${codec === 'dts' ? '0.1' : '0.05'}*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1`
             : 'sine=frequency=440:sample_rate=48000',
           '-t',
           '4',
@@ -1181,6 +1256,7 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
             : []),
           '-c:a',
           encoder,
+          ...(['dca', 'truehd'].includes(encoder) ? ['-strict', '-2'] : []),
           '-ac',
           String(channels),
           path,

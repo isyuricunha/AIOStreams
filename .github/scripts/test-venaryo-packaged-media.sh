@@ -164,15 +164,19 @@ for container in mkv mp4; do
   printf 'Decoded all 72 H.264 frames and stereo AAC from HEVC Main %s fixture\n' "$container"
 done
 
-# Verify the actual shipped AAC encoder accepts an explicit Dolby surround mapping.
-for codec in ac3 eac3; do
+# Verify the shipped AAC encoder and each admitted surround decoder.
+for codec in ac3 eac3 dca truehd; do
   output="$scratch/surround-$codec"
   mkdir "$output"
+  case "$codec" in ac3|eac3) set -- -b:a 448k ;; dca|truehd) set -- -strict -2 ;; esac
+  lfe=0.05
+  # Older DCA fixture encoders attenuate the source LFE. Keep it measurable.
+  if [ "$codec" = dca ]; then lfe=0.1; fi
   "$ffmpeg" -nostdin -v error -xerror \
     -f lavfi -i testsrc2=size=160x96:rate=12 \
-    -f lavfi -i 'aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|0.05*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1(side)' \
+    -f lavfi -i "aevalsrc=0.05*sin(2*PI*440*t)|0.05*sin(2*PI*480*t)|0.05*sin(2*PI*520*t)|${lfe}*sin(2*PI*60*t)|0.05*sin(2*PI*600*t)|0.05*sin(2*PI*640*t):s=48000:c=5.1(side)" \
     -t 3 -map 0:v:0 -map 1:a:0 -c:v libx264 -threads:v 1 -pix_fmt yuv420p -g 12 \
-    -c:a "$codec" -b:a 448k "$output/source.mkv"
+    -c:a "$codec" "$@" "$output/source.mkv"
   "$ffmpeg" -nostdin -v error -xerror -i "$output/source.mkv" \
     -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac \
     -af 'pan=5.1|FL=FL|FR=FR|FC=FC|LFE=LFE|BL=SL|BR=SR' -profile:a aac_low -b:a 384k \

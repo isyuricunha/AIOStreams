@@ -53,11 +53,12 @@ export interface HlsVideoEncodeSource {
   }>;
 }
 
-/** Exact selected Dolby 5.1 track from the pinned reader. */
+/** Exact selected surround 5.1 track from the pinned reader. */
 export interface HlsSurroundEncodeSource {
   readonly type: string;
   readonly index: number;
   readonly codec?: string;
+  readonly profile?: string;
   readonly channels?: number;
   readonly channelLayout?: string;
   readonly sampleRate?: number;
@@ -76,7 +77,11 @@ export function isHlsSurroundEncodeSource(
     selectedIndex < 256 &&
     source.index === selectedIndex &&
     (format === 'matroska' || format === 'mpegts') &&
-    (source.codec === 'ac3' || source.codec === 'eac3') &&
+    (source.codec === 'ac3' ||
+      source.codec === 'eac3' ||
+      (format === 'matroska' &&
+        ((source.codec === 'dts' && source.profile === 'DTS') ||
+          source.codec === 'truehd'))) &&
     source.channels === 6 &&
     source.channelLayout === '5.1(side)' &&
     source.sampleRate === 48000
