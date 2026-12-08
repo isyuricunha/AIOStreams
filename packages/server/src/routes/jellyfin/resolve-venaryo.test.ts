@@ -43,6 +43,7 @@ vi.mock('@aiostreams/core', () => ({
   },
   requestLockType: () => 'fixture',
   encodeItemId: () => fixture.itemId,
+  mediaSourceId: (_uuid: string, id: string) => id,
   isChannel: (
     type: string,
     meta: {
@@ -286,13 +287,19 @@ describe('private Venaryo selected-source resolution', () => {
       false,
     ],
     ['collection child', { ...movie, p: 'parent-id' }, false],
-    ['unknown movie', movie, false],
+    ['movie with metadata', movie, false],
+    ['movie without metadata (provisional playback)', movie, true],
     ['TV channel', { ...movie, t: 'tv' }, true],
     ['explicit channel type', { ...movie, t: 'channel' }, true],
   ] as const)(
     'keeps live state distinct from the HLS category for %s',
-    async (_label, item, live) => {
+    async (label, item, live) => {
       const ctx = context(true);
+      if (label === 'movie with metadata')
+        ctx.metas.set(
+          `${movie.t}|${movie.i}`,
+          Promise.resolve({ id: movie.i, type: movie.t })
+        );
       if ('p' in item)
         ctx.metas.set(
           `${item.t}|${item.p}`,
@@ -309,6 +316,8 @@ describe('private Venaryo selected-source resolution', () => {
           new AbortController().signal
         )
       ).resolves.toMatchObject({ category: 'live', live });
+      expect(fixture.readLegacy).not.toHaveBeenCalled();
+      expect(fixture.writeLegacy).not.toHaveBeenCalled();
     }
   );
 
@@ -348,10 +357,14 @@ describe('private Venaryo selected-source resolution', () => {
       const getStreams = vi.spyOn(engine, 'getStreams');
       if (descriptor.t === 'movie')
         getMeta.mockResolvedValue({
+          success: true,
+          errors: [],
           data: {
+            id: movie.i,
+            type: movie.t,
             behaviorHints: { isLive: label === 'movie with a channel hint' },
           },
-        } as Awaited<ReturnType<typeof engine.getMeta>>);
+        });
       ctx.engine = async () => engine;
       fixture.readLegacy.mockResolvedValueOnce(oldMemo as never);
 
@@ -379,7 +392,9 @@ describe('private Venaryo selected-source resolution', () => {
     ['channel hint', { behaviorHints: { isLive: true } }, true],
     [
       'program guide',
-      { videos: [{ startTime: '2026-01-01T00:00:00Z' }] },
+      {
+        videos: [{ id: 'fixture-program', startTime: '2026-01-01T00:00:00Z' }],
+      },
       true,
     ],
     ['on-demand title', { behaviorHints: { isLive: false } }, false],
@@ -412,8 +427,14 @@ describe('private Venaryo selected-source resolution', () => {
       const recovered = context();
       const engine = await recovered.engine();
       vi.spyOn(engine, 'getMeta').mockResolvedValue({
-        data: meta,
-      } as unknown as Awaited<ReturnType<typeof engine.getMeta>>);
+        success: true,
+        errors: [],
+        data: {
+          id: movie.i,
+          type: movie.t,
+          ...('videos' in meta ? { videos: [...meta.videos] } : meta),
+        },
+      });
       const getStreams = vi.spyOn(engine, 'getStreams');
       recovered.engine = async () => engine;
       await expect(
@@ -427,6 +448,80 @@ describe('private Venaryo selected-source resolution', () => {
       expect(getStreams).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    ['confirmed channel', true, true],
+    ['legacy channel', undefined, true],
+    ['legacy on-demand item', undefined, false],
+  ] as const)(
+    'keeps the %s playback mode on a forced refresh until metadata returns',
+    async (_label, previousMode, live) => {
+      const previous = {
+        itemId: fixture.itemId,
+        psid: 'legacy-session',
+        descriptor: movie,
+        liveContent: previousMode,
+        sources: [{ msid: fixture.chosen, live }],
+      };
+      fixture.readLegacy.mockResolvedValueOnce(previous as never);
+      const duringOutage = context(true);
+      const engine = await duringOutage.engine();
+      const getMeta = vi
+        .spyOn(engine, 'getMeta')
+        .mockRejectedValue(new Error('offline'));
+      const getStreams = vi.spyOn(engine, 'getStreams');
+      duringOutage.engine = async () => engine;
+      const refreshed = await resolvePlayback(duringOutage, movie, {
+        force: true,
+      });
+      expect(refreshed?.liveContent).toBe(previousMode);
+      expect(refreshed?.sources[0]).toMatchObject({
+        msid: fixture.chosen,
+        live,
+      });
+      expect(fixture.writeLegacy).toHaveBeenCalledOnce();
+      expect(fixture.writeLegacy.mock.calls[0][0]).toBe(refreshed);
+      expect(getMeta).toHaveBeenCalledOnce();
+      expect(getStreams).toHaveBeenCalledOnce();
+
+      vi.clearAllMocks();
+      const recovered = context(true);
+      const online = await recovered.engine();
+      vi.spyOn(online, 'getMeta').mockResolvedValue({
+        success: true,
+        errors: [],
+        data: { id: movie.i, type: movie.t, behaviorHints: { isLive: live } },
+      });
+      recovered.engine = async () => online;
+      fixture.readLegacy.mockResolvedValueOnce(refreshed as never);
+      const verified = await resolvePlayback(recovered, movie, { force: true });
+      expect(verified?.liveContent).toBe(live);
+      expect(verified?.sources[0]).toMatchObject({
+        msid: fixture.chosen,
+        live,
+      });
+    }
+  );
+
+  it('can reclassify a first forced refresh that ran without any channel metadata', async () => {
+    const refreshed = await resolvePlayback(context(true), movie, {
+      force: true,
+    });
+    expect(refreshed?.liveContent).toBeUndefined();
+    expect(refreshed?.sources[0]).toMatchObject({ live: true });
+    fixture.readLegacy.mockResolvedValueOnce(refreshed as never);
+    const recovered = context(true);
+    recovered.metas.set(
+      `${movie.t}|${movie.i}`,
+      Promise.resolve({ id: movie.i, type: movie.t })
+    );
+    await expect(
+      readPlaybackMemo(recovered, fixture.itemId)
+    ).resolves.toMatchObject({
+      liveContent: false,
+      sources: [{ live: false }],
+    });
+  });
 
   it('still publishes through the unchanged ordinary legacy resolver', async () => {
     await resolvePlayback(context(), movie, { force: true, all: true });

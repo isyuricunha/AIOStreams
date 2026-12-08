@@ -10,6 +10,7 @@ import {
   hasProgrammeVideos,
   isChannel,
   encodeItemId,
+  mediaSourceId,
   FULL_SUPPORT,
   requestLockType,
   isPlayable,
@@ -99,11 +100,7 @@ export async function readPlaybackMemo(
 ): Promise<PlaybackMemo | undefined> {
   const memo = await resolveByItem(ctx.uuid, scope, itemId);
   if (!memo || memo.liveContent !== undefined) return memo;
-  // Only old records already marked live can require channel metadata. All
-  // declared channels were marked live at listing time under the old policy.
-  const liveContent =
-    memo.sources.some((source) => source.live) &&
-    (await liveContentEvidence(ctx, memo.descriptor));
+  const liveContent = await liveContentEvidence(ctx, memo.descriptor);
   // It may be a real channel identified by a hint or guide. Without metadata
   // keep the old playback behavior and let the next request try again.
   if (liveContent === undefined) return memo;
@@ -380,8 +377,17 @@ async function resolveUncached(
   if (!target) return null;
 
   const engine = await ctx.engine();
-  // The legacy transport-based category is not the item's playback mode.
-  const liveContent = (await liveContentEvidence(ctx, d)) ?? false;
+  // During a metadata outage, reuse the last known mode if this is the
+  // shared resolver. The private resolver never reads those playback memos.
+  const evidence = await liveContentEvidence(ctx, d);
+  const previous =
+    evidence === undefined && scope !== undefined
+      ? await resolveByItem(ctx.uuid, scope, itemId)
+      : undefined;
+  const liveContent = evidence ?? previous?.liveContent;
+  const previousModes = new Map(
+    previous?.sources.map((source) => [source.msid, source.live])
+  );
   // Keep the legacy formatter classification without changing the cached stream.
   const asLive = (stream: ParsedStream): ParsedStream =>
     liveContent && stream.type !== 'live'
@@ -442,6 +448,12 @@ async function resolveUncached(
   for (const [index, raw] of listed.entries()) {
     const stream = asLive(raw);
     const formatted = await format(stream);
+    // Preserve an exact version's previous behavior where possible. The
+    // legacy source category is only provisional without channel evidence.
+    const live =
+      liveContent ??
+      previousModes.get(mediaSourceId(ctx.uuid, identities[index])) ??
+      raw.type === 'live';
     (index < top.length ? sources : moreSources).push(
       sourceRecordFrom(
         ctx.uuid,
@@ -450,7 +462,7 @@ async function resolveUncached(
         formatted,
         labelFrom(formatted, stream),
         addonSubtitles,
-        liveContent,
+        live,
         {
           bingeGroup: generateBingeGroup(stream, index, ctx.userData),
           index: placeOf.get(raw),
@@ -526,7 +538,12 @@ async function resolveUncached(
   // The strict opt-in caller needs only the exact source in local memory. It
   // must not read shared playback state or publish item, session or msid keys.
   if (scope === undefined) return memo;
-  keepEnrichedSubtitles(memo, await resolveByItem(ctx.uuid, scope, itemId));
+  keepEnrichedSubtitles(
+    memo,
+    evidence === undefined
+      ? previous
+      : await resolveByItem(ctx.uuid, scope, itemId)
+  );
   if (moreSources.length) await writeMoreSources(memo.psid, moreSources);
   await writePlaybackMemo(memo, scope, ctx.profile.id || undefined);
   if (!playableSources(sources).length) {
