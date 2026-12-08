@@ -2,6 +2,7 @@ import type { BrowserStartupReport } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import React from 'react';
 import type { JellyfinClient } from '@/lib/jellyfin/client';
+import { authorizeDirectMedia } from '@/lib/jellyfin/direct-media-access';
 import { clock } from '@/lib/format';
 import { settings, useSetting } from '@/lib/settings';
 import { storage } from '@/lib/storage';
@@ -211,11 +212,22 @@ export function usePlayer(
   });
   const latestFile = useLatest(fileFor);
   const startupReport = React.useRef<BrowserStartupReport>(undefined);
+  const openGeneration = React.useRef(0);
   const openSource = (renderer: PlayerEngine, file: EngineFile) => {
+    const generation = ++openGeneration.current;
     startupReport.current?.closed();
     startupReport.current = latest.current.startDiagnostics?.();
     patch({ startupSlow: false });
-    renderer.load(file);
+    const grant = authorizeDirectMedia(client, file.url);
+    if (grant) {
+      void grant.then(() => {
+        if (
+          openGeneration.current === generation &&
+          active.current === renderer
+        )
+          renderer.load(file);
+      });
+    } else renderer.load(file);
   };
 
   const setAudio = (id: string) => {
@@ -508,6 +520,7 @@ export function usePlayer(
     carried.current = null;
     openSource(engineAt.current ? use(0) : active.current, file);
     return () => {
+      ++openGeneration.current;
       startupReport.current?.closed();
       startupReport.current = undefined;
       active.current.close();

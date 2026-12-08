@@ -1,6 +1,10 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { configSessionToken, hasConfigSessionCookie } from './config-session';
+import {
+  clearDirectMediaAccess,
+  startDirectMediaAccess,
+} from './direct-media-access';
 import { JellyfinClient, JellyfinError } from './client';
 import { currentHost } from '@/lib/hosts';
 import {
@@ -118,6 +122,7 @@ export async function enterOn(
 
 /** Ends the token on the server and forgets the sign-in here. */
 export function endSession(base: string, token: string | null): void {
+  clearDirectMediaAccess(base);
   if (token) {
     void new JellyfinClient(base, token)
       .post('/Sessions/Logout')
@@ -480,6 +485,7 @@ export function SessionProvider({
 }) {
   const others = React.useRef(new Map<string, Promise<JellyfinClient>>());
   React.useEffect(() => others.current.clear(), [client]);
+  React.useEffect(() => startDirectMediaAccess(client), [client]);
   const everyoneId = (user as AiostreamsUser).aiostreams?.everyone;
   React.useEffect(
     () => syncPreferences(client, user.Id!, everyoneId),

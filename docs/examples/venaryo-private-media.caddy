@@ -1,0 +1,5 @@
+# Import only inside the gateway's existing media handler. This gate requires
+# the matched server and web builds and a same-origin HTTPS deployment.
+forward_auth venaryo:3000 {
+    uri /jellyfin/Venaryo/DirectMediaAccess
+}

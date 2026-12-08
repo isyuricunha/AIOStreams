@@ -1,0 +1,28 @@
+# Session gate for the Vynaro media gateway
+
+This example protects the standalone Vynaro sidecar media exposed through
+the Venaryo HTTPS origin. The gateway asks Venaryo to verify the browser's
+short-lived HttpOnly cookie before proxying a playlist, initialization file,
+segment, or direct MP4. The cookie is set using a valid Jellyfin web session;
+its authorization revision is checked on media access. Never forward the
+cookie or the user's Authorization header to the sidecar.
+
+Deploy the matching server and web builds before importing the supplied Caddy
+fragment. Import it inside the existing method-and-path media handler, before
+its media reverse proxy. Keep the default rejection for unrecognized media
+paths, the non-public sidecar listener, and the response's private, no-store
+cache policy. Do not add a public route that can bypass the gateway. Confirm
+the public proxy does not cache these paths. Validate the candidate Caddyfile
+and keep the prior deployment configuration available for rollback.
+
+Before production use, verify in isolation:
+
+1. An anonymous browser gets 401 for every affected asset type, including HEAD
+   and a ranged GET.
+2. A signed-in browser can start the real provider stream, fetch child
+   playlists and segments, and seek when supported.
+3. The same browser gets 401 again after signing out; a separate anonymous
+   browser never gains access.
+4. Check any native clients or internal workers that fetch a sidecar URL.
+   They do not carry the browser cookie and must have a private, authenticated
+   route before enabling this gateway for them. Do not exempt the public URL.
