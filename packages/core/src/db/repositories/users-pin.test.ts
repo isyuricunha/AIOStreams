@@ -211,3 +211,63 @@ it(
   },
   { timeout: 10_000 }
 );
+
+it(
+  'restores settings while keeping existing PINs, even when a backup omits the owner',
+  async () => {
+    const { uuid, saved, rotate, read } = await setup();
+    const backup = structuredClone(saved);
+    const archived = backup.profiles!.find(
+      (profile) => profile.id === 'viewer'
+    )!;
+    archived.name = 'Restored display name';
+    backup.profiles = [
+      archived,
+      { id: 'new-profile', name: 'New profile', lock: oldPin },
+    ];
+    backup.addonName = 'Restored settings';
+    const hold = withStagedTransaction();
+    const writer = UserRepository.updateUser(
+      uuid,
+      password,
+      structuredClone(backup),
+      'restore'
+    );
+    const rejected = assert.rejects(writer, conflict);
+    try {
+      await Promise.race([writer, hold.ready]);
+      assert(await rotate());
+    } finally {
+      hold.release();
+    }
+    await rejected;
+    await assertPin(await read(), newPin);
+
+    const preserved = await UserRepository.updateUser(
+      uuid,
+      password,
+      backup,
+      'restore'
+    );
+    const restored = (await read())!;
+    await assertPin(restored, newPin);
+    assert.deepEqual(
+      preserved,
+      restored
+        .profiles!.filter((p) => p.id !== 'new-profile')
+        .map(({ id, lock }) => ({ id, lock }))
+    );
+    assert.equal(
+      restored.profiles!.find((p) => p.id === 'viewer')?.name,
+      archived.name
+    );
+    assert.equal(restored.addonName, 'Restored settings');
+    assert(
+      await verifyHash(
+        oldPin,
+        restored.profiles!.find((p) => p.id === 'new-profile')!.lock!
+      )
+    );
+  },
+  { timeout: 10_000 }
+);

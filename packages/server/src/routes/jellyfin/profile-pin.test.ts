@@ -293,3 +293,62 @@ it('changes only the signed-in profile and invalidates HTTP, Quick Connect and W
     await running.stop();
   }
 }, 60_000);
+
+it('restores the official configuration backup without applying an old profile PIN', async () => {
+  const running = startFixture();
+  try {
+    const f = await running.ready;
+    const main = requests(f.origin, f);
+    const configRequest = (path: string, body?: object) =>
+      fetch(f.origin + '/api/v1/user' + path, {
+        method: body === undefined ? 'GET' : 'PUT',
+        headers: {
+          Authorization:
+            'Basic ' +
+            Buffer.from(f.uuid + ':' + f.password).toString('base64'),
+          'Content-Type': 'application/json',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const archive = await configRequest('?raw=true');
+    expect(archive.status).toBe(200);
+    type Backup = {
+      addonName: string;
+      profiles: { id: string; lock?: string }[];
+    };
+    const {
+      data: { userData: backup },
+    } = (await archive.json()) as { data: { userData: Backup } };
+    backup.addonName = 'Restored fixture preferences';
+    const viewer = await main.authenticate('viewer', f.current);
+    expect(
+      (
+        await main.send('/Users/Me/Pin', viewer.AccessToken, {
+          currentPin: f.current,
+          newPin: f.next,
+          confirmPin: f.next,
+        })
+      ).status
+    ).toBe(204);
+
+    expect((await configRequest('', { config: backup })).status).toBe(409);
+    const restored = await configRequest('', {
+      config: backup,
+      restoreBackup: true,
+    });
+    expect(restored.status).toBe(200);
+    const after = await configRequest('?raw=true');
+    expect(after.status).toBe(200);
+    const body = (await after.json()) as { data: { userData: Backup } };
+    expect(body.data.userData.addonName).toBe(backup.addonName);
+    expect(
+      body.data.userData.profiles.find((p) => p.id === 'viewer')?.lock ===
+        backup.profiles.find((p) => p.id === 'viewer')?.lock
+    ).toBe(false);
+    expect((await main.signIn('viewer', f.current)).status).toBe(401);
+    await main.authenticate('viewer', f.next);
+    await main.authenticate('sibling', f.sibling);
+  } finally {
+    await running.stop();
+  }
+}, 60_000);

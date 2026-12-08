@@ -220,7 +220,7 @@ interface CreateUserResponse {
 
 interface UpdateUserResponse {
   uuid: string;
-  userData: UserData;
+  preservedProfilePins?: import('@aiostreams/core').ProfilePinState[];
 }
 
 interface ResolvePatternsResponse {
@@ -363,10 +363,11 @@ export async function createUserConfig(config: UserData, password: string) {
 export async function updateUserConfig(
   uuid: string,
   config: UserData,
-  password: string | null
+  password: string | null,
+  restoreBackup = false
 ) {
   return api<UpdateUserResponse>('PUT /user', {
-    body: { config },
+    body: { config, ...(restoreBackup ? { restoreBackup: true } : {}) },
     ...configAuth(uuid, password),
   });
 }
