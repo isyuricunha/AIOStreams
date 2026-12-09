@@ -127,15 +127,37 @@ These are inconclusive health observations, not a provider-wide availability
 verdict, and are not negatively cached by the health engine. Named preparation
 logs the corresponding `mediated-http-tls-*` reason without peer addresses,
 certificate details, URLs or credentials. Unrecognized network errors remain
-generic transport errors. The reader still requires successful TLS validation;
-classification is not permission to send credentials to an unauthenticated
-peer or retry over plaintext.
+generic transport errors. By default the reader requires successful TLS validation; classification alone
+is not permission to send credentials to an unauthenticated peer or retry over
+plaintext.
 
 The transport test suite includes a real self-signed HTTPS fixture, verifies
 that no HTTP request reaches it, and exercises the existing no-grant public
 HTTP-to-HTTPS redirect lane with an isolated wire adapter. An actual remote
 provider may still require a corrected certificate or a trusted alternate
 source. These tests do not establish remote provider availability.
+
+### Global public-media compatibility
+
+Set `VENARYO_MEDIA_TLS_COMPATIBILITY=true` as an operator environment
+setting (restart required). No per-domain list is needed. Each HTTPS request
+tries normal verification first; only recognized untrusted-chain, validity
+interval or hostname errors permit one compatibility retry in an isolated
+public-media pool. Revocation and other invalid-certificate errors do not
+trigger this fallback. Explicit CA grants retain their strict policy.
+Reusable Authorization, Cookie and X-API-Key headers require verified TLS.
+HTTP remains supported under the existing public-source policy. No HTTPS
+to HTTP downgrade is introduced.
+
+The fallback does **not** authenticate the remote peer. An active network
+attacker can read signed URLs and other request metadata or alter media.
+The operator must accept this risk; the setting is disabled by default.
+The public address checks, redirect restrictions, source authorization,
+timeouts, byte budgets and authenticated browser delivery remain unchanged.
+No global Node TLS environment variable is changed. A rate-limited warning
+reports the finite certificate error category without a URL or credential.
+Synthetic HTTPS fixtures verify all three retry categories, but cannot
+guarantee arbitrary providers or unsupported media formats.
 
 ### Origin-specific certificate trust
 
@@ -146,8 +168,9 @@ port, scoped to the matching principal and origin. The normal system CA
 store remains available. Certificate-chain, validity and hostname checks
 remain enabled; private addresses, other profiles, other origins and
 plaintext fallback are not authorized by this option. Redirects independently
-resolve their destination trust policy. An expired or wrong-host certificate
-still requires correction, not a global verification override.
+resolve their destination trust policy. An expired or wrong-host certificate is not repaired by adding a CA. The
+separate compatibility option above intentionally trades peer authentication
+for playback availability on eligible public media.
 
 ## Running video without decoded audio
 

@@ -7,6 +7,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
   createHttpSourceReader,
+  createLogger,
   HttpSourceError,
   type SequentialHttpReader,
   ExactSourceProber,
@@ -157,6 +158,16 @@ export function createVenaryoRuntime(
     maxInputBytes: maxSourceBytes,
     maxOutputBytes: config.maxOutputBytes,
   });
+  const lastTlsWarning = new Map<string, number>();
+  const onTlsCompatibility = (reason: string) => {
+    const now = Date.now();
+    if (now - (lastTlsWarning.get(reason) ?? 0) < 60_000) return;
+    lastTlsWarning.set(reason, now);
+    createLogger('playback').warn(
+      { event: 'media_tls_compatibility_retry', reason },
+      'Retrying public media without verified origin identity'
+    );
+  };
   const transport = createHttpSourceReader(
     config.origins
       .filter((g) => g.credentialScope !== 'private-sidecar')
@@ -167,7 +178,13 @@ export function createVenaryoRuntime(
         ...(tlsCa && { tlsCa }),
       })),
     resolvedPublicOrigin
-      ? { resolvedPublic: { excludedOrigin: resolvedPublicOrigin } }
+      ? {
+          resolvedPublic: {
+            excludedOrigin: resolvedPublicOrigin,
+            tlsCompatibility: config.tlsCompatibility,
+            ...(config.tlsCompatibility && { onTlsCompatibility }),
+          },
+        }
       : undefined
   );
   // Only the authenticated resolver supplies source headers to the public lane.

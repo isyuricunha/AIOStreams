@@ -38,6 +38,7 @@ export const bootstrap = {
   venaryoPlayback: Object.freeze({
     enabled: Env.VENARYO_HTTP_PLAYBACK_ENABLED,
     origins: Env.VENARYO_HTTP_PLAYBACK_ORIGINS,
+    tlsCompatibility: Env.VENARYO_MEDIA_TLS_COMPATIBILITY,
     ffmpegPath: Env.VENARYO_FFMPEG_PATH,
     maxConcurrent: Env.VENARYO_FFMPEG_MAX_CONCURRENT,
     maxArtifacts: 2 * Env.VENARYO_FFMPEG_MAX_CONCURRENT,

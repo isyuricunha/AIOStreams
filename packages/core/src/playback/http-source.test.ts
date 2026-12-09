@@ -18,6 +18,7 @@ import {
   createHttpSourceReader,
   HttpSourceError,
   mediaTlsOptions,
+  requestWithMediaTlsCompatibility,
   type HttpSourceGrant,
 } from './http-source.js';
 
@@ -1838,3 +1839,193 @@ test('large attachment with valid Range admits only a bounded prefix without mat
   assert.equal(calls, 1);
   assert.equal(transferred, 4096);
 });
+
+test('global media TLS retry is bounded and leaves ordinary errors and credentials alone', async () => {
+  for (const [code, enabled, headers, retry] of [
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', true, {}, true],
+    ['CERT_HAS_EXPIRED', true, {}, true],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', true, {}, true],
+    [
+      'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      true,
+      { referer: 'https://fixture.example' },
+      true,
+    ],
+    ['CERT_REVOKED', true, {}, false],
+    ['ECONNRESET', true, {}, false],
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', false, {}, false],
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', true, { Authorization: 'fixture' }, false],
+    ['CERT_HAS_EXPIRED', true, { Cookie: 'fixture' }, false],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', true, { 'X-API-Key': 'fixture' }, false],
+  ] as const) {
+    const calls: boolean[] = [];
+    const error = Object.assign(new Error('synthetic TLS failure'), { code });
+    const pending = requestWithMediaTlsCompatibility(
+      async (compatibility) => {
+        calls.push(compatibility);
+        if (!compatibility) throw error;
+        return 206;
+      },
+      { enabled, headers, signal: signal() }
+    );
+    if (retry) assert.equal(await pending, 206);
+    else await assert.rejects(pending, (caught) => caught === error);
+    assert.deepEqual(calls, retry ? [false, true] : [false]);
+  }
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    requestWithMediaTlsCompatibility(
+      async () => {
+        calls++;
+        controller.abort();
+        throw Object.assign(new Error('fixture'), { code: 'CERT_HAS_EXPIRED' });
+      },
+      { enabled: true, headers: {}, signal: controller.signal }
+    )
+  );
+  assert.equal(calls, 1);
+});
+
+test(
+  'real certificate compatibility reads media through strict-first isolated pools',
+  {
+    timeout: 15000,
+    skip:
+      spawnSync('openssl', ['version'], { stdio: 'ignore', timeout: 2000 })
+        .status !== 0,
+  },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'venaryo-compat-test-'));
+    const pools: Pool[] = [];
+    let server: ReturnType<typeof createTlsServer> | undefined;
+    try {
+      for (const kind of ['untrusted', 'identity', 'expired'] as const) {
+        const key = join(dir, kind + '.key');
+        const cert = join(dir, kind + '.pem');
+        // A negative validity interval creates an already-expired test certificate.
+        const generated = spawnSync(
+          'openssl',
+          [
+            'req',
+            '-x509',
+            '-nodes',
+            '-newkey',
+            'rsa:2048',
+            '-days',
+            '1',
+            '-subj',
+            '/CN=fixture.invalid',
+            '-addext',
+            'subjectAltName=IP:127.0.0.1',
+            '-keyout',
+            key,
+            '-out',
+            cert,
+          ],
+          { stdio: 'ignore', timeout: 5000 }
+        );
+        assert.equal(generated.status, 0);
+        if (kind === 'expired') {
+          const expired = join(dir, 'expired-signed.pem');
+          const result = spawnSync(
+            'openssl',
+            [
+              'x509',
+              '-in',
+              cert,
+              '-signkey',
+              key,
+              '-days',
+              '-1',
+              '-out',
+              expired,
+            ],
+            { stdio: 'ignore', timeout: 5000 }
+          );
+          assert.equal(result.status, 0);
+          await writeFile(cert, await readFile(expired));
+        }
+        const pem = await readFile(cert, 'utf8');
+        let requests = 0;
+        server = createTlsServer(
+          { key: await readFile(key), cert: pem },
+          (req, res) => {
+            requests++;
+            assert.equal(req.headers.authorization, undefined);
+            assert.equal(req.headers.range, 'bytes=0-4095');
+            res.writeHead(206, {
+              'content-range': 'bytes 0-4095/5120',
+              'content-length': '4096',
+              etag: '"compat-fixture"',
+            });
+            res.end(media.subarray(0, 4096));
+          }
+        );
+        const listening = once(server, 'listening');
+        server.listen(0, '127.0.0.1');
+        await listening;
+        const address = server.address();
+        assert(address && typeof address === 'object');
+        const localOrigin = 'https://127.0.0.1:' + address.port;
+        const strict = new Pool(localOrigin, {
+          connect: {
+            ...mediaTlsOptions(kind === 'untrusted' ? undefined : pem),
+            ...(kind === 'identity' && { servername: 'wrong.example' }),
+          },
+        });
+        const relaxed = new Pool(localOrigin, {
+          connect: { rejectUnauthorized: false },
+        });
+        pools.push(strict, relaxed);
+        const expected =
+          kind === 'identity'
+            ? 'tls-identity'
+            : kind === 'expired'
+              ? 'tls-expired'
+              : 'tls-untrusted';
+        const fallbacks: string[] = [];
+        const reader = createHttpSourceOperations(
+          [],
+          resolvedOptions,
+          async (_, url, headers, abort) => {
+            assert.equal(url.href, resolvedSource.url);
+            return requestWithMediaTlsCompatibility(
+              (compatibility) =>
+                (compatibility ? relaxed : strict).request({
+                  path: '/fixture',
+                  method: 'GET',
+                  headers,
+                  signal: abort,
+                }),
+              {
+                enabled: true,
+                headers,
+                signal: abort,
+                onFallback: (reason) => fallbacks.push(reason),
+              }
+            );
+          }
+        );
+        const result = await reader.inspectProgressiveOpening(resolvedSource, {
+          signal: signal(),
+        });
+        assert.equal(result.kind, 'opened');
+        assert.deepEqual(fallbacks, [expected]);
+        assert.equal(requests, 1);
+        await strict.destroy();
+        await relaxed.destroy();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+        server = undefined;
+      }
+    } finally {
+      await Promise.allSettled(pools.map((pool) => pool.destroy()));
+      if (server) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+);

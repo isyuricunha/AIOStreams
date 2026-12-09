@@ -163,6 +163,7 @@ test('bootstrap forwards disabled, empty and bounded settings without changing u
   const env = {
     ...process.env,
     VENARYO_HTTP_PLAYBACK_ENABLED: 'false',
+    VENARYO_MEDIA_TLS_COMPATIBILITY: 'true',
     VENARYO_HTTP_PLAYBACK_ORIGINS: '',
     VENARYO_SOFTWARE_TRANSCODE_MODES: 'audio-only,video-only',
     VENARYO_FFMPEG_PATH: '/usr/local/bin/ffmpeg',
@@ -188,6 +189,7 @@ test('bootstrap forwards disabled, empty and bounded settings without changing u
     {
       enabled: false,
       origins: [],
+      tlsCompatibility: true,
       ffmpegPath: '/usr/local/bin/ffmpeg',
       maxConcurrent: 1,
       maxArtifacts: 2,
@@ -241,6 +243,7 @@ test('automatic mediated selection honors explicit operator overrides independen
 test('native processing defaults enable all modes without static source grants', () => {
   const env = { ...process.env };
   delete env.VENARYO_HTTP_PLAYBACK_ENABLED;
+  delete env.VENARYO_MEDIA_TLS_COMPATIBILITY;
   delete env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED;
   delete env.VENARYO_HTTP_PLAYBACK_ORIGINS;
   delete env.VENARYO_SOFTWARE_TRANSCODE_MODES;
@@ -255,7 +258,7 @@ test('native processing defaults enable all modes without static source grants',
       './test/setup.ts',
       '--input-type=module',
       '-e',
-      'import dotenv from "dotenv"; dotenv.config = () => ({}); const { bootstrap } = await import("./src/config/bootstrap.ts"); console.log(JSON.stringify([bootstrap.venaryoPlayback.enabled, bootstrap.venaryoPlayback.origins, bootstrap.venaryoAutoMediatedSelectionEnabled, bootstrap.venaryoSoftwareTranscode.modes, bootstrap.venaryoPlayback.maxInputBytes, bootstrap.venaryoPlayback.maxOutputBytes]));',
+      'import dotenv from "dotenv"; dotenv.config = () => ({}); const { bootstrap } = await import("./src/config/bootstrap.ts"); console.log(JSON.stringify([bootstrap.venaryoPlayback.enabled, bootstrap.venaryoPlayback.origins, bootstrap.venaryoAutoMediatedSelectionEnabled, bootstrap.venaryoSoftwareTranscode.modes, bootstrap.venaryoPlayback.maxInputBytes, bootstrap.venaryoPlayback.maxOutputBytes, bootstrap.venaryoPlayback.tlsCompatibility]));',
     ],
     { env, encoding: 'utf8', timeout: 10000 }
   );
@@ -267,6 +270,7 @@ test('native processing defaults enable all modes without static source grants',
     ['audio-only', 'video-only', 'full'],
     8 * 1024 ** 3,
     6 * 1024 ** 3,
+    false,
   ]);
 });
 

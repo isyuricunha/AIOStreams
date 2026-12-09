@@ -38,6 +38,7 @@ const calls = vi.hoisted(() => ({
 vi.mock('@aiostreams/core', () => ({
   encodeSignedPayload: () => 'synthetic-media-only',
   createHttpSourceReader: calls.createReader,
+  createLogger: () => ({ warn: vi.fn() }),
   HttpSourceError: calls.HttpSourceError,
   isHlsVideoEncodeSource: calls.videoSourceAdmitted,
   isHlsSurroundEncodeSource: calls.surroundSourceAdmitted,
@@ -77,6 +78,7 @@ const grant = {
 const config = {
   enabled: true,
   origins: [grant],
+  tlsCompatibility: false,
   ffmpegPath: process.execPath,
   maxConcurrent: 1,
   maxArtifacts: 2,
@@ -151,7 +153,10 @@ describe('Venaryo server runtime composition', () => {
     )!;
     expect(runtime).toBeDefined();
     expect(calls.createReader).toHaveBeenCalledExactlyOnceWith([], {
-      resolvedPublic: { excludedOrigin: 'https://player.example.com' },
+      resolvedPublic: {
+        tlsCompatibility: false,
+        excludedOrigin: 'https://player.example.com',
+      },
     });
     const publicSource = {
       ...source,
@@ -163,6 +168,23 @@ describe('Venaryo server runtime composition', () => {
       publicSource,
       expect.any(AbortSignal)
     );
+    await runtime.close();
+  });
+
+  it('opts only the resolved public transport into global TLS compatibility', async () => {
+    const runtime = createVenaryoRuntime(
+      { ...config, origins: [], tlsCompatibility: true },
+      process.execPath,
+      undefined,
+      'https://player.example.com'
+    )!;
+    expect(calls.createReader).toHaveBeenCalledExactlyOnceWith([], {
+      resolvedPublic: {
+        excludedOrigin: 'https://player.example.com',
+        tlsCompatibility: true,
+        onTlsCompatibility: expect.any(Function),
+      },
+    });
     await runtime.close();
   });
 

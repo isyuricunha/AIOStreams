@@ -299,6 +299,10 @@ export const Env = cleanEnv(process.env, {
     default: Object.freeze([]),
     desc: 'Optional exact HTTPS grants, including independently trusted public-direct CA certificates; ordinary public sources need no origin entries.',
   }),
+  VENARYO_MEDIA_TLS_COMPATIBILITY: bool({
+    default: false,
+    desc: 'Opt in to certificate-error retry for server-resolved public HTTPS media without reusable authorization headers; does not change other TLS connections.',
+  }),
   VENARYO_AUTO_MEDIATED_SELECTION_ENABLED: bool({
     default: true,
     desc: 'Operator override for authorized automatic mediated source selection.',

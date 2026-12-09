@@ -39,7 +39,12 @@ export interface HttpSourceOptions {
   /** Credentialed, exact-representation readers must never follow a redirect. */
   rejectRedirects?: boolean;
   /** Internal resolved-source lane; never enable for client-submitted URLs. */
-  resolvedPublic?: { readonly excludedOrigin: string };
+  resolvedPublic?: {
+    readonly excludedOrigin: string;
+    /** Operator opt-in, only for the server-resolved public media lane. */
+    readonly tlsCompatibility?: boolean;
+    readonly onTlsCompatibility?: (reason: TlsFailure) => void;
+  };
 }
 
 export interface ProgressiveHttpReader {
@@ -1310,6 +1315,37 @@ export function mediaTlsOptions(tlsCa?: string) {
   };
 }
 
+/** Retry only a certificate failure, never an HTTP status, transport error
+ * or cancellation. Keep authentication-bearing headers on verified TLS. */
+export async function requestWithMediaTlsCompatibility<T>(
+  request: (compatibility: boolean) => Promise<T>,
+  options: {
+    enabled: boolean;
+    signal: AbortSignal;
+    headers: Readonly<Record<string, string>>;
+    onFallback?: (reason: TlsFailure) => void;
+  }
+): Promise<T> {
+  try {
+    return await request(false);
+  } catch (error) {
+    const reason = tlsFailure(error);
+    if (
+      !options.enabled ||
+      options.signal.aborted ||
+      (reason !== 'tls-untrusted' &&
+        reason !== 'tls-expired' &&
+        reason !== 'tls-identity') ||
+      Object.keys(options.headers).some((key) =>
+        ['authorization', 'cookie', 'x-api-key'].includes(key.toLowerCase())
+      )
+    )
+      throw error;
+    options.onFallback?.(reason);
+    return request(true);
+  }
+}
+
 /** An empty grant list denies requests unless the internal resolved-public lane is enabled. */
 export function createHttpSourceReader(
   grants: readonly HttpSourceGrant[],
@@ -1320,7 +1356,7 @@ export function createHttpSourceReader(
   const retiring = new Set<Promise<void>>();
   const maxPublicPools = 16;
   let closed = false;
-  function makePool(grant: Grant) {
+  function makePool(grant: Grant, compatibility = false) {
     return new Pool(grant.origin, {
       connections: 2,
       pipelining: 1,
@@ -1330,13 +1366,18 @@ export function createHttpSourceReader(
       connect: {
         lookup: restrictedLookup(grant.origin, grant.pinned),
         ...mediaTlsOptions(grant.tlsCa),
+        ...(compatibility && { rejectUnauthorized: false }),
         timeout: 5000,
         allowH2: false,
       },
     });
   }
-  function acquirePublic(grant: Grant) {
-    const key = JSON.stringify([grant.principalScope, grant.origin.origin]);
+  function acquirePublic(grant: Grant, compatibility: boolean) {
+    const key = JSON.stringify([
+      grant.principalScope,
+      grant.origin.origin,
+      compatibility,
+    ]);
     let entry = publicPools.get(key);
     if (!entry) {
       if (publicPools.size >= maxPublicPools) {
@@ -1348,7 +1389,7 @@ export function createHttpSourceReader(
         retiring.add(cleanup);
         void cleanup.finally(() => retiring.delete(cleanup));
       }
-      entry = { pool: makePool(grant), active: 0 };
+      entry = { pool: makePool(grant, compatibility), active: 0 };
     }
     // Insertion order is the bounded LRU; never evict an in-flight response.
     publicPools.delete(key);
@@ -1362,35 +1403,52 @@ export function createHttpSourceReader(
     async (grant, url, headers, signal) => {
       if (closed) throw new HttpSourceError('cancelled');
       // Do not use global dispatchers, proxy routing, internal auth injection or URL rewrites.
-      const publicEntry = grant.resolvedPublic
-        ? acquirePublic(grant)
-        : undefined;
-      let activePool = publicEntry?.pool ?? pools.get(grant);
-      if (!activePool) {
-        activePool = makePool(grant);
-        pools.set(grant, activePool);
-      }
-      let released = false;
-      const release = () => {
-        if (!publicEntry || released) return;
-        released = true;
-        publicEntry.active--;
-      };
-      try {
-        const response = await activePool.request({
-          path: url.href.slice(url.origin.length),
-          method: 'GET',
-          headers,
-          signal,
-        });
-        if (grant.resolvedPublic) {
-          response.body.once('end', release);
-          response.body.once('close', release);
-          response.body.once('error', release);
+      async function send(compatibility: boolean) {
+        if (closed || signal.aborted) throw new HttpSourceError('cancelled');
+        const publicEntry = grant.resolvedPublic
+          ? acquirePublic(grant, compatibility)
+          : undefined;
+        let activePool = publicEntry?.pool ?? pools.get(grant);
+        if (!activePool) {
+          activePool = makePool(grant);
+          pools.set(grant, activePool);
         }
-        return response;
+        let released = false;
+        const release = () => {
+          if (!publicEntry || released) return;
+          released = true;
+          publicEntry.active--;
+        };
+        try {
+          const response = await activePool.request({
+            path: url.href.slice(url.origin.length),
+            method: 'GET',
+            headers,
+            signal,
+          });
+          if (publicEntry) {
+            response.body.once('end', release);
+            response.body.once('close', release);
+            response.body.once('error', release);
+          }
+          return response;
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
+      try {
+        return await requestWithMediaTlsCompatibility(send, {
+          enabled:
+            options.resolvedPublic?.tlsCompatibility === true &&
+            grant.resolvedPublic === true &&
+            grant.origin.protocol === 'https:' &&
+            !grant.tlsCa,
+          signal,
+          headers,
+          onFallback: options.resolvedPublic?.onTlsCompatibility,
+        });
       } catch (error) {
-        release();
         const certificateFailure = tlsFailure(error);
         throw certificateFailure
           ? new HttpSourceError(certificateFailure)
