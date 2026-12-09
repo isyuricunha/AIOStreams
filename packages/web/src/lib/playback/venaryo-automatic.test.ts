@@ -58,7 +58,7 @@ function harness() {
   let send: (event: EngineEvent) => void = () => assert.fail('no engine');
   const loads: EngineFile[] = [];
   const events: EngineEvent[] = [];
-  const retries: number[] = [];
+  const retries: [number, boolean][] = [];
   const lease = {
     sourceId: file.source.Id!,
     source: file.source,
@@ -90,7 +90,7 @@ function harness() {
     inner,
     lease,
     () => early++,
-    (value) => retries.push(value),
+    (value, paused) => retries.push([value, paused]),
     'fixture failure'
   )((event) => events.push(event), {});
   return {
@@ -158,9 +158,9 @@ test('an active lease failure reports natively and retry neither reopens the old
   assert.equal(h.early, 0);
   assert.equal(h.closes, 1);
   assert.equal(h.events.at(-1)?.type, 'failed');
-  h.player.load({ ...file, startMs: 30_000 });
+  h.player.load({ ...file, startMs: 30_000, paused: true });
   await tick();
-  assert.deepEqual(h.retries, [30_000]);
+  assert.deepEqual(h.retries, [[30_000, true]]);
   assert.equal(h.loads.length, 1);
 });
 
@@ -235,18 +235,18 @@ test('a valid late same-player retry uses the exact source and position once', (
   // The original entry handoff expired long ago. The accepted action owns
   // this retry for as long as this exact player still has that action.
   const prior = { itemId: selection.itemId, viewer, expiresAt: -10_000 };
-  const resumes: [string, number][] = [];
+  const resumes: [string, number, boolean][] = [];
   const retry = makeVenaryoNativeRetry(
     prior,
     'prepared',
     () => prior,
-    (id, at) => {
-      resumes.push([id, at]);
+    (id, at, paused) => {
+      resumes.push([id, at, paused]);
     }
   );
-  assert.equal(retry(12_345.6), true);
+  assert.equal(retry(12_345.6, true), true);
   assert.equal(retry(30_000), false);
-  assert.deepEqual(resumes, [['prepared', 12_345.6]]);
+  assert.deepEqual(resumes, [['prepared', 12_345.6, true]]);
 });
 
 test('coincident manual or later automatic playback cannot consume an old same-player retry', () => {

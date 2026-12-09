@@ -34,6 +34,8 @@ export interface Track {
 export interface PlayerState {
   /** The first frame has played. */
   started: boolean;
+  /** A frame at the requested position is available before a paused start plays. */
+  pausedFrameReady?: boolean;
   /** The file is open and its tracks known, whether or not it plays yet. */
   loaded: boolean;
   paused: boolean;

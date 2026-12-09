@@ -183,7 +183,7 @@ interface PlayerProps {
   /** A scoped ready worker, never a native watch-reporting session ID. */
   venaryoPrepared?: AutomaticVenaryoHlsPlayback;
   onVenaryoDeclined?: () => void;
-  onVenaryoNativeRetry?: (startMs: number) => void;
+  onVenaryoNativeRetry?: (startMs: number, paused: boolean) => void;
   attemptedMediatedSourceId?: string;
   onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
   onNamedStartupRetry?: PlayerOptions['onNamedStartupRetry'];
@@ -540,12 +540,12 @@ export function PlayerPage({
               venaryoAutomatic,
               prepared.sourceId,
               () => playbackNow()?.venaryoAutomatic,
-              (id, at) => {
+              (id, at, paused) => {
                 // Stay in this player. Replacing the route could hand a stale
                 // retry to an unrelated manual play with identical parameters.
                 discard();
                 setInstead(id);
-                setRestart((r) => ({ at, n: (r?.n ?? 0) + 1 }));
+                setRestart((r) => ({ at, n: (r?.n ?? 0) + 1, paused }));
                 setPlaying(null);
               }
             )
@@ -1171,7 +1171,7 @@ function Player({
           page(),
           venaryoPrepared,
           () => onVenaryoDeclined?.(),
-          (at) => onVenaryoNativeRetry?.(at),
+          (at, paused) => onVenaryoNativeRetry?.(at, paused),
           t`The stream stopped loading.`
         ),
       ];
@@ -1487,7 +1487,9 @@ function Player({
   const launchedName = launched?.name ?? '';
   const failure = player.state.error ?? '';
   const pip = useAppPip();
-  const covered = !pip && (!player.state.started || !!launched);
+  const covered =
+    !pip &&
+    ((!player.state.started && !player.state.pausedFrameReady) || !!launched);
   React.useLayoutEffect(() => onCovered(covered), [covered, onCovered]);
   return (
     <PlayerSurface
@@ -1709,7 +1711,9 @@ export function PlayerSurface({
                   className={cn(
                     'h-full w-full bg-black transition-opacity duration-700 ease-out',
                     mini || inWindow ? 'object-contain' : OBJECT_FIT[fit],
-                    !player.state.started && 'opacity-0'
+                    !player.state.started &&
+                      !player.state.pausedFrameReady &&
+                      'opacity-0'
                   )}
                   autoPlay
                   playsInline

@@ -57,7 +57,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -87,6 +87,11 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     stall_release = asyncio.Event()
     stall_requests = []
     alternate_requests = []
+    prepared_lease_fails = False
+    prepared_releases = []
+    prepared_native_requests = []
+    prepared_renewals = []
+    prepared_prepares = []
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -124,6 +129,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
+            if prepared_recovery and case == "prepared":
+                prepared_native_requests.append(True)
             if case in ("retry", "retry-fresh"):
                 retry_media_requests.append(case)
                 if case == "retry" or retry_permanent:
@@ -238,6 +245,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             raise web.HTTPNotFound()
         if path.endswith("/Venaryo/Prepare") and body.get("VenaryoAutomaticMediated"):
             sid = SOURCES["prepared"]
+            prepared_prepares.append(True)
             return web.json_response({
                 "MediaSourceId": sid, "PlaySessionId": GRANT, "TranscodingUrl": HLS + "/index.m3u8",
                 "VenaryoObservation": {"SessionId": SESSION, "OfferId": OFFER},
@@ -279,8 +287,21 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             assert 'Token="fixture"' in req.headers.get("Authorization", "")
             named_renewals.append(True)
             raise web.HTTPServiceUnavailable()
+        if prepared_recovery and path == HLS and req.method == "DELETE":
+            prepared_releases.append(True)
+            return web.Response(status=204)
+        if prepared_recovery and path == HLS + "/Lease":
+            assert 'Token="fixture"' in req.headers.get("Authorization", "")
+            prepared_renewals.append(prepared_lease_fails)
+            return web.Response(status=503 if prepared_lease_fails else 204)
         if path == HLS + "/index.m3u8":
+            if prepared_recovery:
+                return web.FileResponse(clip.parent / "header.m3u8", headers={"Content-Type": "application/vnd.apple.mpegurl"})
             raise web.HTTPServiceUnavailable()
+        if prepared_recovery and path.startswith(HLS + "/header") and path.endswith(".ts"):
+            name = path.rsplit("/", 1)[-1]
+            assert name in {f"header{i}.ts" for i in range(4)}
+            return web.FileResponse(clip.parent / name, headers={"Content-Type": "video/mp2t"})
         if path == "/System/Info":
             return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
         if path == "/Users/Me":
@@ -317,8 +338,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(executable_path=os.environ.get("CHROME"),
                 args=["--autoplay-policy=no-user-gesture-required", "--ignore-certificate-errors-spki-list=" + pin])
-            context = await browser.new_context()
-            await context.add_init_script("""(() => {
+            init_script = """(() => {
               window.testOfflineProbes = 0;
               const fetchReal = window.fetch;
               window.fetch = function(resource, options) {
@@ -332,7 +352,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 Id:'server', ManualAddress:location.origin+'/jellyfin', AccessToken:'fixture',
                 UserId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', DateLastAccessed:Date.now(), LastConnectionMode:2
               }]}));
-            })()""")
+            })()"""
+            context = await browser.new_context()
+            await context.add_init_script(init_script)
 
             async def launch(target):
                 page = await context.new_page()
@@ -342,6 +364,68 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if prepared_recovery:
+                for pause in (True, False):
+                    await context.close()
+                    context = await browser.new_context()
+                    await context.add_init_script(init_script)
+                    prepared_lease_fails = False
+                    prepared_releases.clear()
+                    prepared_native_requests.clear()
+                    prepared_prepares.clear()
+                    prepared_renewals.clear()
+                    reports.clear()
+                    page = await context.new_page()
+                    await page.add_init_script("""(() => {
+                      const timeout = window.setTimeout;
+                      window.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 60_000 ? 500 : ms, ...args);
+                    })()""")
+                    await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
+                    await page.locator('button[data-venaryo-automatic="ready"]').first.click(timeout=10_000)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 0.55", timeout=20_000)
+                    if pause:
+                        await page.locator('button[data-name="play"][aria-label="Pause"]:visible').first.click(force=True)
+                        await page.wait_for_function("document.querySelector('video')?.paused")
+                    at = await page.evaluate("document.querySelector('video').currentTime")
+                    assert len(prepared_prepares) == 1 and not prepared_native_requests, (
+                        pause, prepared_prepares, prepared_native_requests, await page.evaluate(
+                            "document.querySelector('video')?.currentSrc.startsWith('blob:')"
+                        )
+                    )
+                    prepared_lease_fails = True
+                    try:
+                        await poll(lambda: bool(prepared_native_requests), 12)
+                        await page.wait_for_function("""(source) => {
+                          const v = document.querySelector('video');
+                          if (!v?.currentSrc || v.readyState < 2 || v.currentTime <= 0.4) return false;
+                          const url = new URL(v.currentSrc);
+                          return url.pathname.endsWith('/stream') && url.searchParams.get('MediaSourceId') === source;
+                        }""", arg=SOURCES["prepared"], timeout=12_000)
+                    except Exception:
+                        print("Recovery state:", pause, at, prepared_prepares, prepared_renewals, prepared_releases, prepared_native_requests,
+                              await page.evaluate("""() => {
+                                const v = document.querySelector('video');
+                                return v && {path:v.currentSrc ? new URL(v.currentSrc).pathname : null, time:v.currentTime, paused:v.paused, ready:v.readyState, error:v.error?.code};
+                              }"""), flush=True)
+                        raise
+                    resumed = await page.evaluate("document.querySelector('video').currentTime")
+                    assert at - .3 <= resumed < at + 1.5, (at, resumed)
+                    assert len(prepared_releases) == 1 and prepared_renewals.count(True) == 1
+                    def native_started():
+                        return any(body.get("PlaySessionId") == "native-session"
+                                   for body in events("prepared", kind=""))
+                    if pause:
+                        assert await page.evaluate("document.querySelector('video').paused")
+                        await asyncio.sleep(.8)
+                        assert abs(await page.evaluate("document.querySelector('video').currentTime") - resumed) < .15
+                        assert not native_started(), "Paused frame must not report a new playback start"
+                        await page.locator('button[data-name="play"][aria-label="Play"]:visible').first.click(force=True)
+                    await page.wait_for_function("(at) => document.querySelector('video')?.currentTime > at + .3", arg=resumed, timeout=10_000)
+                    await poll(native_started)
+                    print("Verified prepared lease recovery:", "paused" if pause else "playing", round(at, 2), "to", round(resumed, 2), flush=True)
+                    await page.close()
+                await browser.close()
+                return
             if discovery_progress:
                 page = await context.new_page()
                 await page.add_init_script("localStorage.setItem('aiostreams-web-skip-versions', 'false')")
@@ -627,6 +711,7 @@ if __name__ == "__main__":
     parser.add_argument("--discovery-progress", action="store_true", help="Run negotiated version discovery progress scenario")
     parser.add_argument("--progress-watchdog", action="store_true", help="Run real VOD stall and pause recovery scenario")
     parser.add_argument("--persistent-stall", action="store_true", help="Run persistent-stall alternate and manual-choice scenarios")
+    parser.add_argument("--prepared-recovery", action="store_true", help="Run active prepared HLS lease failure with paused and playing intent")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -650,6 +735,6 @@ if __name__ == "__main__":
         if args.persistent_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

@@ -7,7 +7,7 @@ export function playPreparedVenaryo(
   inner: EngineFactory,
   lease: AutomaticVenaryoHlsPlayback,
   onStartupFailure: () => void,
-  onNativeRetry: (startMs: number) => void,
+  onNativeRetry: (startMs: number, paused: boolean) => void,
   stoppedError: string
 ): EngineFactory {
   return (emit, options) => {
@@ -70,7 +70,7 @@ export function playPreparedVenaryo(
               progressiveVodHls: true,
               source: { ...file.source, Container: 'ts' },
             });
-          } else if (started) onNativeRetry(file.startMs);
+          } else if (started) onNativeRetry(file.startMs, !!file.paused);
           else onStartupFailure();
         });
       },

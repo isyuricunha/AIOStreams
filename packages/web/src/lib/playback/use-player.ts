@@ -227,7 +227,13 @@ export function usePlayer(
   });
   const restart = () => {
     setRetry(undefined);
-    patch({ error: null, started: false, loaded: false, waiting: true });
+    patch({
+      error: null,
+      started: false,
+      pausedFrameReady: false,
+      loaded: false,
+      waiting: true,
+    });
   };
   const latestFile = useLatest(fileFor);
   const startupReport = React.useRef<BrowserStartupReport>(undefined);
@@ -378,8 +384,12 @@ export function usePlayer(
       positionMs: () => playhead.positionMs,
       load: (at, stall) => {
         if (!stall) {
+          requestedPosition.current = at;
           restart();
-          return openSource(engine, latestFile.current(at));
+          return openSource(engine, latestFile.current(at), undefined, () => ({
+            ...latestFile.current(requestedPosition.current),
+            paused: pausedIntent.current,
+          }));
         }
         requestedPosition.current = at;
         const renderer = active.current;

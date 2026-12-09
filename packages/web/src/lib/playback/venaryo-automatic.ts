@@ -43,10 +43,10 @@ export function makeVenaryoNativeRetry(
   owner: VenaryoAutomaticIntent,
   sourceId: string,
   currentOwner: () => VenaryoAutomaticIntent | undefined,
-  retry: (id: string, startMs: number) => void
+  retry: (id: string, startMs: number, paused: boolean) => void
 ) {
   let used = false;
-  return (startMs: number): boolean => {
+  return (startMs: number, paused = false): boolean => {
     if (
       used ||
       currentOwner() !== owner ||
@@ -55,7 +55,7 @@ export function makeVenaryoNativeRetry(
     )
       return false;
     used = true;
-    retry(sourceId, startMs);
+    retry(sourceId, startMs, paused);
     return true;
   };
 }

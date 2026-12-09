@@ -79,6 +79,7 @@ export type EngineState = Partial<
   Pick<
     PlayerState,
     | 'started'
+    | 'pausedFrameReady'
     | 'loaded'
     | 'paused'
     | 'waiting'

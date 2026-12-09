@@ -380,6 +380,7 @@ export function videoEngine(
         dropHls();
         removeElements();
         file = next;
+        set({ pausedFrameReady: false });
         subtitles = next.subtitles;
         delayMs = next.subtitleDelayMs;
         elements = subtitles.map((s) => trackElement(el, s));
@@ -480,6 +481,17 @@ export function videoEngine(
         if (monitored && !next.paused) deadline.arm();
         const reportDuration = () =>
           set({ durationMs: timeline.durationMs(el.duration) });
+        const pausedFrame = () => {
+          if (
+            next.paused &&
+            !next.source.IsInfiniteStream &&
+            el.paused &&
+            !el.seeking &&
+            el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+            Math.abs(el.currentTime * 1000 - next.startMs) < 250
+          )
+            set({ pausedFrameReady: true });
+        };
         const handlers: Record<string, () => void> = {
           loadedmetadata: () => {
             // Growing HLS delegates the initial position to hls.js before it loads a segment.
@@ -505,9 +517,16 @@ export function videoEngine(
             set({ paused: false });
           },
           seeking: resetProgress,
-          seeked: resetProgress,
+          seeked: () => {
+            resetProgress();
+            pausedFrame();
+          },
+          loadeddata: pausedFrame,
           waiting: () => set({ waiting: true }),
-          canplay: () => set({ waiting: false }),
+          canplay: () => {
+            set({ waiting: false });
+            pausedFrame();
+          },
           timeupdate: () => {
             embedded?.setPosition(el.currentTime * 1000, bufferedAhead(el));
             emit({

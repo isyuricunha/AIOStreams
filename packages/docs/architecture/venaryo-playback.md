@@ -292,3 +292,28 @@ the explicitly named choice remains on its original version. Unit tests
 cover duration/track/delivery exclusions, ranking, ambiguity and late-result
 ownership. This does not establish arbitrary provider timeline equivalence
 or recovery for managed FFmpeg sessions.
+
+### Paused recovery of an accepted preparation
+
+If an already-playing automatic HLS grant fails, the existing bounded
+same-source retry carries the latest requested position and explicit pause
+intent into the native player. It does not claim the retired grant again.
+The action ownership check and the failover preference remain authoritative.
+A recovered paused browser VOD can expose its picture and controls once
+current frame data is available at the requested position (within 250 ms,
+not during a seek). This is distinct from the `playing` event: a ready
+paused frame does not report a playback start or a successful source.
+
+Run `.github/scripts/test-venaryo-browser-startup.py --prepared-recovery`
+against the built web app. Isolated browser contexts exercise a synthetic
+HTTPS HLS grant that fails its lease renewal while playing and while paused,
+checking one release, the exact native source, resumed position, visible
+Play controls, continued pause and subsequent clock advancement. The fixture
+accelerates the lease renewal timer only. Native playback start reporting
+must wait for actual playback. See the
+[HTML media ready states](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/readyState)
+and [seeked event](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/seeked_event).
+This is a client integration test with generated media and a simulated
+API, not a real FFmpeg worker termination test. Silent managed stalls,
+track/rate preservation across a new player instance, broader URL renewal,
+and concurrent conversion resource limits remain separate validation work.

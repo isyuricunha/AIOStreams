@@ -163,7 +163,7 @@ export function PlayerControls({
   } | null>(null);
   const scrubbing = React.useRef(scrub);
   // Until the first frame only Back works; a player in its own window is watched there.
-  const ready = state.started || !!player.external;
+  const ready = state.started || state.pausedFrameReady || !!player.external;
   const busy =
     menus > 0 ||
     picking !== null ||
@@ -192,8 +192,8 @@ export function PlayerControls({
   // The video appears without the controls, unless it opens paused.
   const [wakeFirst] = React.useState(showAtOpen && ready);
   React.useEffect(() => {
-    if (!ready || latest.current.state.paused) return;
-    if (wakeFirst) wake();
+    if (!ready) return;
+    if (latest.current.state.paused || wakeFirst) wake();
     else hide();
   }, [ready, latest, hide, wake, wakeFirst]);
   const wasPaused = React.useRef<boolean | null>(null);
