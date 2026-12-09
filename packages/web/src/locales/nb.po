@@ -5589,6 +5589,7 @@ msgid "the stream ended early"
 msgstr "strømmen sluttet for tidlig"
 
 #. Follows "Playback failed:"
+#. Follows "Playback failed:"
 #: src/lib/playback/failover.ts
 #, fuzzy
 msgid "the stream stalled"

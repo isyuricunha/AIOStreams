@@ -1,3 +1,4 @@
+import { createProgressWatchdog } from './progress-watchdog.js';
 import {
   hlsDiagnostic,
   nativeDiagnostic,
@@ -421,6 +422,36 @@ export function videoEngine(
         const deadline = startupDeadline(() => {
           if (file === next) emit({ type: 'startup-delay' });
         });
+        const watchdog = createProgressWatchdog();
+        let played = false;
+        let terminal = false;
+        const resetProgress = () => watchdog.reset();
+        const observeProgress = () => {
+          const positionMs = el.currentTime * 1000;
+          const observation = watchdog.sample({
+            nowMs: performance.now(),
+            positionMs,
+            durationMs: timeline.durationMs(el.duration),
+            eligible:
+              played &&
+              !terminal &&
+              file === next &&
+              !el.paused &&
+              !el.seeking &&
+              !el.ended &&
+              !el.error &&
+              el.playbackRate > 0 &&
+              document.visibilityState === 'visible',
+          });
+          if (observation === 'stalled')
+            emit({ type: 'playback-stalled', positionMs });
+          else if (observation === 'resumed')
+            emit({ type: 'playback-resumed' });
+        };
+        const progressTimer =
+          next.monitorProgress && !next.source.IsInfiniteStream
+            ? setInterval(observeProgress, 1000)
+            : undefined;
         let playGeneration = 0;
         const play = () => {
           const at = ++playGeneration;
@@ -460,12 +491,21 @@ export function videoEngine(
           },
           durationchange: reportDuration,
           playing: () => {
+            played = true;
             deadline.close();
             embedded?.setPlaying(true);
             set({ started: true, paused: false, waiting: false });
           },
-          pause: () => set({ paused: true }),
-          play: () => set({ paused: false }),
+          pause: () => {
+            resetProgress();
+            set({ paused: true });
+          },
+          play: () => {
+            resetProgress();
+            set({ paused: false });
+          },
+          seeking: resetProgress,
+          seeked: resetProgress,
           waiting: () => set({ waiting: true }),
           canplay: () => set({ waiting: false }),
           timeupdate: () => {
@@ -479,13 +519,16 @@ export function videoEngine(
           progress: () => emit({ type: 'position', buffered: buffered() }),
           volumechange: () => set({ volume: el.volume, muted: el.muted }),
           ratechange: () => set({ rate: el.playbackRate }),
-          ended: () =>
+          ended: () => {
+            terminal = true;
             emit(
               timeline.acceptsEnd()
                 ? { type: 'ended' }
                 : { type: 'failed', error: streamStopped() }
-            ),
+            );
+          },
           error: () => {
+            terminal = true;
             deadline.close();
             const diagnostic = nativeDiagnostic(el.error?.code);
             if (!diagnostic) return;
@@ -518,7 +561,12 @@ export function videoEngine(
         const onFullscreen = () => set({ fullscreen: isFullscreen() });
         const stopFullscreen = onFullscreenChange(onFullscreen);
         const opening = new AbortController();
+        if (progressTimer !== undefined)
+          document.addEventListener('visibilitychange', resetProgress);
         detach = () => {
+          clearInterval(progressTimer);
+          document.removeEventListener('visibilitychange', resetProgress);
+          terminal = true;
           opening.abort();
           deadline.close();
           setIntent = undefined;
@@ -552,6 +600,7 @@ export function videoEngine(
             route.config,
             () => file === next,
             (error, diagnostic) => {
+              terminal = true;
               deadline.close();
               emit({
                 type: 'failed',
@@ -673,6 +722,7 @@ export function videoEngine(
           setSubtitle(id);
         },
       },
+      monitorsProgress: true,
       fits: true,
     };
   };

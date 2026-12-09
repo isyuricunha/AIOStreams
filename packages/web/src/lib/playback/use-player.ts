@@ -16,6 +16,7 @@ import { streamRows } from '@/lib/streams';
 import { useLatest } from '@/hooks/use-latest';
 import type { Chapter } from './chapters';
 import { useFailover } from './failover';
+import { shouldReopenStalledSource } from './progress-watchdog';
 import { createAutomaticTerminalFailover } from './automatic-terminal-failover';
 import { canRetryNamedStartup } from './named-startup-retry';
 import { useLiveRecovery } from './live-recovery';
@@ -207,6 +208,7 @@ export function usePlayer(
     url,
     headers: opts.headers,
     startMs: from,
+    monitorProgress: opts.monitorProgress,
     paused: opts.startPaused,
     item: opts.item,
     source,
@@ -233,7 +235,8 @@ export function usePlayer(
   const openSource = (
     renderer: PlayerEngine,
     file: EngineFile,
-    afterLoad?: () => void
+    afterLoad?: () => void,
+    prepare?: () => EngineFile | undefined
   ) => {
     const generation = ++openGeneration.current;
     const current = () =>
@@ -247,8 +250,10 @@ export function usePlayer(
       file.url,
       () => {
         if (!current()) return;
+        const ready = prepare ? prepare() : file;
+        if (!ready) return;
         startupReport.current = latest.current.startDiagnostics?.();
-        renderer.load(file);
+        renderer.load(ready);
         afterLoad?.();
       },
       (failure) => {
@@ -356,30 +361,68 @@ export function usePlayer(
     if (laterSubtitles?.length) addLater.current();
   }, [laterSubtitles, addLater]);
 
-  const failover = useFailover(!liveSource, startMs, state, {
-    positionMs: () => playhead.positionMs,
-    load: (at) => {
-      restart();
-      openSource(engine, latestFile.current(at));
-    },
-    failed: (error, retry) => {
-      if (mediaAccessBlocked.current) return;
-      patch({ error });
-      setRetry({
-        label: retry.label,
-        run: () => {
+  const failover = useFailover(
+    !liveSource,
+    startMs,
+    state,
+    {
+      positionMs: () => playhead.positionMs,
+      load: (at, stall) => {
+        if (!stall) {
           restart();
-          retry.run();
-        },
-      });
+          return openSource(engine, latestFile.current(at));
+        }
+        requestedPosition.current = at;
+        const renderer = active.current;
+        let rate = 1;
+        openSource(
+          renderer,
+          latestFile.current(at),
+          () => {
+            if (rate !== 1) renderer.setRate?.(rate);
+          },
+          () => {
+            const now = live.current;
+            const paused = pausedIntent.current || now.paused;
+            if (
+              stall === 'automatic' &&
+              !shouldReopenStalledSource(
+                at,
+                requestedPosition.current,
+                playhead.positionMs,
+                paused
+              )
+            )
+              return;
+            carried.current = live.current.tracks.length
+              ? { audio: now.audio, subtitle: now.subtitle }
+              : null;
+            rate = now.rate;
+            restart();
+            return { ...latestFile.current(requestedPosition.current), paused };
+          }
+        );
+      },
+      failed: (error, retry) => {
+        if (mediaAccessBlocked.current) return;
+        patch({ error });
+        setRetry({
+          label: retry.label,
+          run: () => {
+            restart();
+            retry.run();
+          },
+        });
+      },
+      cleared: () => {
+        if (mediaAccessBlocked.current) return;
+        patch({ error: null });
+        setRetry(undefined);
+      },
+      next: (at) => latest.current.onFailover?.(at) ?? Promise.resolve(false),
     },
-    cleared: () => {
-      if (mediaAccessBlocked.current) return;
-      patch({ error: null });
-      setRetry(undefined);
-    },
-    next: (at) => latest.current.onFailover?.(at) ?? Promise.resolve(false),
-  });
+    !!opts.monitorProgress && !!engine.monitorsProgress
+  );
 
   const retryNamedStartup = (
     event: Extract<EngineEvent, { type: 'failed' | 'unplayable' }>,
@@ -439,6 +482,18 @@ export function usePlayer(
         }
         return pickTracks();
       }
+      case 'playback-stalled':
+        if (
+          latest.current.monitorProgress &&
+          !pausedIntent.current &&
+          !live.current.paused &&
+          !live.current.error
+        )
+          failover.observedStall(event.positionMs);
+        return;
+      case 'playback-resumed':
+        failover.observedRecovery();
+        return;
       case 'ended': {
         if (recovery) return recovery.dropped('ended');
         const at = playhead.positionMs;

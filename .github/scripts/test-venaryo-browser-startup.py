@@ -13,6 +13,7 @@ from pathlib import Path
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import web
 from playwright.async_api import async_playwright
@@ -25,7 +26,7 @@ GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
 SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
-    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad", "relay", "retry"), 1)}
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad", "relay", "retry", "stall"), 1)}
 NAMES = {v: k for k, v in SOURCES.items()}
 HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
 NAMED_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['named']}/{GRANT}"
@@ -56,7 +57,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -81,6 +82,10 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     discovery_still_empty = False
     progress_release = asyncio.Event()
     progress_requests = []
+    stall_manifests = []
+    stall_blocked = asyncio.Event()
+    stall_release = asyncio.Event()
+    stall_requests = []
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -96,6 +101,21 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         if path.endswith("/stream"):
             sid = next((v for k, v in req.query.items() if k.lower() == "mediasourceid"), None)
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
+        if progress_watchdog and path == "/media/stall/index.m3u8":
+            stall_manifests.append(True)
+            if len(stall_manifests) >= 2:
+                stall_release.set()
+            return web.FileResponse(clip.parent / "stall.m3u8", headers={
+                "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store"})
+        if progress_watchdog and path.startswith("/media/stall/seg") and path.endswith(".ts"):
+            name = path.rsplit("/", 1)[-1]
+            assert name in {f"seg{i}.ts" for i in range(40)}
+            stall_requests.append((len(stall_manifests),name))
+            if int(name[3:-3]) >= 4 and not stall_release.is_set():
+                stall_blocked.set()
+                await stall_release.wait()
+            return web.FileResponse(clip.parent / name, headers={
+                "Content-Type": "video/mp2t", "Cache-Control": "no-store"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
             if case in ("retry", "retry-fresh"):
@@ -145,6 +165,12 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
                                               "ErrorCode": "NoCompatibleStream",
                                               **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
+            if progress_watchdog and sid == SOURCES["stall"]:
+                return web.json_response({"PlaySessionId":"stall-session","MediaSources":[{
+                    "Id":sid,"Name":"stall","Type":"Default","Protocol":"Http","Container":"m3u8",
+                    "IsRemote":True,"SupportsDirectPlay":True,"SupportsTranscoding":False,
+                    "Path":origin+"/media/stall/index.m3u8","MediaStreams":[],"RunTimeTicks":400_000_000
+                }]})
             if named_retry and sid == SOURCES["retry"]:
                 assert requested == sid and not body.get("Refresh") and not body.get("Fresh")
                 # The independent later-subtitle lookup is not a startup retry.
@@ -248,7 +274,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if progress_watchdog else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -351,6 +377,57 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 print("Verified: empty transient version list recovered once; persistent empty result did not poll.")
                 return
 
+            if progress_watchdog:
+                try:
+                    page = await launch(play("stall"))
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 0.3", timeout=20_000)
+                    try:
+                        await asyncio.wait_for(stall_blocked.wait(), 15)
+                    except TimeoutError:
+                        raise AssertionError((stall_manifests, stall_requests, await page.evaluate("({src:document.querySelector('video')?.currentSrc,time:document.querySelector('video')?.currentTime,duration:document.querySelector('video')?.duration,paused:document.querySelector('video')?.paused})")))
+                    # Real decoded frames, then a real segment starvation. Pause
+                    # before the timeout and ensure no hidden reopen occurs.
+                    await page.evaluate("document.querySelector('video').pause()")
+                    await asyncio.sleep(22)
+                    assert len(stall_manifests) == 1, stall_manifests
+                    assert await page.evaluate("document.querySelector('video').paused")
+                    stall_release.set()
+                    await page.evaluate("document.querySelector('video').play()")
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 5.5", timeout=12_000)
+                    assert len(stall_manifests) == 1
+                    await page.close()
+                    stall_manifests.clear()
+                    stall_requests.clear()
+                    stall_release.clear()
+                    stall_blocked.clear()
+                    page = await launch(play("stall"))
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 0.3", timeout=20_000)
+                    try:
+                        await asyncio.wait_for(stall_blocked.wait(), 15)
+                    except TimeoutError:
+                        raise AssertionError((stall_manifests, stall_requests, await page.evaluate("({src:document.querySelector('video')?.currentSrc,time:document.querySelector('video')?.currentTime,duration:document.querySelector('video')?.duration,paused:document.querySelector('video')?.paused})")))
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 3", timeout=10_000)
+                    # Time remains stationary at the buffered edge, without
+                    # injecting fake media events or changing the production timeout.
+                    await asyncio.sleep(3)
+                    before = await page.evaluate("document.querySelector('video').currentTime")
+                    await asyncio.sleep(2)
+                    after = await page.evaluate("document.querySelector('video').currentTime")
+                    assert abs(after-before) < 0.1 and 3 <= after <= 4.2, (before,after)
+                    assert len(stall_manifests) == 1
+                    await poll(lambda: len(stall_manifests) == 2, 25)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 5.5", timeout=15_000)
+                    assert len(stall_manifests) == 2
+                    assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"] == [SOURCES["stall"]],page.url
+                    reopened = [int(name[3:-3]) for generation,name in stall_requests if generation == 2]
+                    assert reopened and reopened[0] >= 2, reopened
+                    print("Recovered media clock and first new fragment:", round(after,2),reopened[0])
+                    await page.close()
+                    print("Verified: paused real VOD was not reopened; a genuine segment stall reopened the same source once and resumed past the stalled position.")
+                finally:
+                    stall_release.set()
+                    await browser.close()
+                return
             if named_retry:
                 page = await launch(play("retry") + "&start=1200")
                 await page.wait_for_function("document.querySelector('video')?.currentTime > 1.3", timeout=20_000)
@@ -492,6 +569,7 @@ if __name__ == "__main__":
     parser.add_argument("--named-retry", action="store_true", help="Run the focused transient startup retry scenario only")
     parser.add_argument("--discovery-retry", action="store_true", help="Run the focused empty version list recovery scenario")
     parser.add_argument("--discovery-progress", action="store_true", help="Run negotiated version discovery progress scenario")
+    parser.add_argument("--progress-watchdog", action="store_true", help="Run real VOD stall and pause recovery scenario")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -505,7 +583,14 @@ if __name__ == "__main__":
             "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
+        if args.progress_watchdog:
+            subprocess.run([
+                "ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",
+                "-t","40","-c:v","libx264","-g","12","-keyint_min","12","-sc_threshold","0",
+                "-pix_fmt","yuv420p","-f","hls","-hls_time","1","-hls_playlist_type","vod",
+                "-hls_segment_filename",str(tmp / "seg%d.ts"),str(tmp / "stall.m3u8"),
+            ],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

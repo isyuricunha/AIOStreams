@@ -40,6 +40,8 @@ export interface EngineFile {
   headers?: Record<string, string>;
   /** An authorized, first-party, append-only HLS package for a finite title. */
   progressiveVodHls?: true;
+  /** Opt-in browser VOD clock observation. */
+  monitorProgress?: boolean;
   startMs: number;
   /** Opens without playing. */
   paused?: boolean;
@@ -104,6 +106,8 @@ export type EngineEvent =
   /** The file's tracks are listed, so the user's picks can apply. */
   | { type: 'loaded' }
   | { type: 'ended' }
+  | { type: 'playback-stalled'; positionMs: number }
+  | { type: 'playback-resumed' }
   | {
       type: 'failed';
       diagnostic?: StartupDiagnostic;
@@ -221,6 +225,8 @@ export interface PlayerEngine {
   ownSubtitles?: boolean;
   /** Keeps the device's volume, which the page neither stores nor restores. */
   ownVolume?: boolean;
+  /** Emits a bounded, position-aware stall observation. */
+  monitorsProgress?: boolean;
   /** Follows the page's video fit. */
   fits?: boolean;
   /** The app's sound settings apply. */

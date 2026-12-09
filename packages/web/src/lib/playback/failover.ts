@@ -41,7 +41,7 @@ interface Retry {
 interface Actions {
   positionMs(): number;
   /** Opens the version again from `positionMs`. */
-  load(positionMs: number): void;
+  load(positionMs: number, stall?: 'automatic' | 'manual'): void;
   /** Shows `error`, offering `retry`. */
   failed(error: string, retry: Retry): void;
   /** Takes back a failure a stall showed, as the stream moves again. */
@@ -52,6 +52,8 @@ interface Actions {
 export interface Failover {
   /** The version failed to play, offering `retry` when failover can't help. */
   failed(error: string, retry?: Retry): void;
+  observedStall(positionMs: number): void;
+  observedRecovery(): void;
 }
 
 /**
@@ -64,14 +66,17 @@ export function useFailover(
   enabled: boolean,
   startMs: number,
   state: Pick<PlayerState, 'started' | 'waiting' | 'paused' | 'error'>,
-  actions: Actions
+  actions: Actions,
+  observesProgress = false
 ): Failover {
   const latest = useLatest({ enabled, state, actions });
   const [failover] = React.useState(() => {
     let reopened = false;
     let resumeAt = startMs;
     let stalled = false;
+    let observedError = false;
     const failed = (error: string, retry?: Retry) => {
+      observedError = false;
       const { enabled, state, actions } = latest.current;
       const at = state.started ? actions.positionMs() : resumeAt;
       const load = () => {
@@ -90,6 +95,44 @@ export function useFailover(
     };
     return {
       failed,
+      observedStall(positionMs: number) {
+        const { enabled, state, actions } = latest.current;
+        if (
+          !enabled ||
+          !settings.failover.enabled.read() ||
+          !state.started ||
+          state.paused ||
+          state.error ||
+          !Number.isFinite(positionMs) ||
+          positionMs < 0
+        )
+          return;
+        const error = t({
+          comment: 'Follows "Playback failed:"',
+          message: 'the stream stalled',
+        });
+        const load = (mode: 'automatic' | 'manual') => {
+          resumeAt = positionMs;
+          observedError = false;
+          actions.load(positionMs, mode);
+        };
+        // Ambiguous lack of progress is not evidence for switching versions.
+        // One automatic reopen; thereafter offer manual retry.
+        if (reopened) {
+          observedError = true;
+          return actions.failed(error, {
+            label: t`Try again`,
+            run: () => load('manual'),
+          });
+        }
+        reopened = true;
+        load('automatic');
+      },
+      observedRecovery() {
+        if (!observedError) return;
+        observedError = false;
+        latest.current.actions.cleared();
+      },
       stall() {
         stalled = true;
         failed(
@@ -108,7 +151,8 @@ export function useFailover(
   });
 
   const { started, waiting, paused, error } = state;
-  const stuck = enabled && started && waiting && !paused && !error;
+  const stuck =
+    !observesProgress && enabled && started && waiting && !paused && !error;
   React.useEffect(() => {
     if (!stuck) return;
     const timer = setTimeout(() => failover.stall(), STALL_MS);

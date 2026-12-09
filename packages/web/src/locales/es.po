@@ -5612,6 +5612,7 @@ msgid "the stream ended early"
 msgstr "la transmisión terminó antes de tiempo"
 
 #. Follows "Playback failed:"
+#. Follows "Playback failed:"
 #: src/lib/playback/failover.ts
 #, fuzzy
 msgid "the stream stalled"

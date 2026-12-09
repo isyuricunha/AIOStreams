@@ -5555,6 +5555,7 @@ msgid "the stream ended early"
 msgstr "lo streaming si è interrotto in anticipo"
 
 #. Follows "Playback failed:"
+#. Follows "Playback failed:"
 #: src/lib/playback/failover.ts
 msgid "the stream stalled"
 msgstr "lo stream si è bloccato"

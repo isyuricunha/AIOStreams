@@ -187,3 +187,43 @@ The local synthetic HTTP addon regression exercises an actual cached
 response, fresh request, upstream failure and the lock handoff. The browser
 fixture `--named-retry` verifies negotiated retry and seek preservation;
 provider-specific production playback remains a separate verification.
+
+### Browser VOD progress watchdog
+
+For remote, finite VOD opened in the integrated browser renderer, the
+progress watchdog replaces the legacy waiting-event stall timer. The clock
+is sampled once per second after actual playback has started. Twenty
+seconds of continuous observation without at least 100 ms accumulated
+forward movement constitutes a local stall observation, not a server-side
+source health verdict. Backward jumps, seeks, pauses, hidden documents,
+long timer scheduling gaps, unknown durations and the final second of the
+media interrupt observation. The timer and listeners are scoped to each
+loaded resource and removed on detach. The browser media clock, not
+buffered byte counts, is authoritative for this decision.
+
+With failover enabled, the first observed stall may reopen the same source
+at its observed position, retaining the pause intent, audio/subtitle
+selection and playback rate. After any asynchronous media authorization,
+the controller rechecks the actual reported clock and user intent before
+opening; a new pause, seek or resumed clock cancels automatic reopening.
+An additional observed stall after the reopen offers manual retry instead
+of silently switching versions. If that stalled clock advances again, the
+watchdog's own error is cleared. Existing terminal-error and native
+client behavior are unchanged.
+
+This lane excludes live channels, downloaded/local media, external or host
+players, parties, YouTube, torrent-engine playback, prepared or
+mediation-only sources and server-transcoding sources. A normal direct
+source can still reach the existing browser fallback. Hidden-tab/PiP
+watchdog recovery, unknown-duration sources, prepared managed-session
+recovery and cross-version recovery on ambiguous stalls require separate
+validation. A media clock that advances despite a frozen picture is not
+detected by this watchdog.
+
+References: [HTML media events and state](https://html.spec.whatwg.org/multipage/media.html),
+[Page Visibility API](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API).
+Run `test:venaryo` for observation and intent tests and
+`.github/scripts/test-venaryo-browser-startup.py --progress-watchdog`
+for an actual HTTPS HLS fixture with withheld segments. The browser test
+checks that a paused video is not reopened, a continuously stalled video
+reopens once and its first resumed fragment does not start at zero.

@@ -190,6 +190,7 @@ export interface PlayerOptions {
   headers?: Record<string, string>;
   startMs: number;
   onEnded(): void;
+  monitorProgress?: boolean;
   startDiagnostics?: () => BrowserStartupReport;
   prefs: PlaybackPrefs;
   subtitleStyle?: SubtitleStyle;
