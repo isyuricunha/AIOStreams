@@ -21,9 +21,7 @@ export function createNamedStartupRetry<T extends { Id?: string | null }>() {
     sourceId: string;
     signal: AbortSignal;
     stillOwns: () => boolean;
-    fetch: (
-      signal: AbortSignal
-    ) => Promise<{
+    fetch: (signal: AbortSignal) => Promise<{
       MediaSources?: readonly T[] | null;
       PlaySessionId?: string | null;
     }>;
