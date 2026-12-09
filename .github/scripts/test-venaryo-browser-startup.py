@@ -57,7 +57,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -86,6 +86,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     stall_blocked = asyncio.Event()
     stall_release = asyncio.Event()
     stall_requests = []
+    alternate_requests = []
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -103,7 +104,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
         if progress_watchdog and path == "/media/stall/index.m3u8":
             stall_manifests.append(True)
-            if len(stall_manifests) >= 2:
+            if len(stall_manifests) >= 2 and not persistent_stall:
                 stall_release.set()
             return web.FileResponse(clip.parent / "stall.m3u8", headers={
                 "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store"})
@@ -111,11 +112,16 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             name = path.rsplit("/", 1)[-1]
             assert name in {f"seg{i}.ts" for i in range(40)}
             stall_requests.append((len(stall_manifests),name))
-            if int(name[3:-3]) >= 4 and not stall_release.is_set():
+            cutoff = 8 if persistent_stall and len(stall_manifests) >= 2 else 4
+            if int(name[3:-3]) >= cutoff and not stall_release.is_set():
                 stall_blocked.set()
                 await stall_release.wait()
             return web.FileResponse(clip.parent / name, headers={
                 "Content-Type": "video/mp2t", "Cache-Control": "no-store"})
+        if persistent_stall and path == "/media/alternate.mp4":
+            alternate_requests.append(req.headers.get("Range"))
+            stall_release.set()
+            return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
             if case in ("retry", "retry-fresh"):
@@ -165,6 +171,15 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
                                               "ErrorCode": "NoCompatibleStream",
                                               **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
+            if persistent_stall:
+                def version(case):
+                    return {"Id": SOURCES[case], "Name":case, "Type":"Default","Protocol":"Http",
+                        "Container":"m3u8" if case=="stall" else "mp4",
+                        "IsRemote":True,"SupportsDirectPlay":True,"SupportsTranscoding":False,
+                        "Path":origin+("/media/stall/index.m3u8" if case=="stall" else "/media/alternate.mp4"),
+                        "MediaStreams":[],"RunTimeTicks":400_000_000}
+                cases = ["stall","next"] if requested in (None,"",ITEM) else [NAMES[requested]]
+                return web.json_response({"PlaySessionId":"persistent-session","MediaSources":[version(case) for case in cases]})
             if progress_watchdog and sid == SOURCES["stall"]:
                 return web.json_response({"PlaySessionId":"stall-session","MediaSources":[{
                     "Id":sid,"Name":"stall","Type":"Default","Protocol":"Http","Container":"m3u8",
@@ -377,6 +392,47 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 print("Verified: empty transient version list recovered once; persistent empty result did not poll.")
                 return
 
+            if persistent_stall:
+                try:
+                    page = await launch(f"#/play/{ITEM}")
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 0.3", timeout=20_000)
+                    await poll(lambda: len(stall_manifests) == 2, 35)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 5",timeout=15_000)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 7",timeout=10_000)
+                    assert not alternate_requests
+                    await asyncio.sleep(3)
+                    before=await page.evaluate("document.querySelector('video').currentTime")
+                    await asyncio.sleep(2)
+                    after=await page.evaluate("document.querySelector('video').currentTime")
+                    assert abs(after-before)<.1 and 7<=after<=8.2,(before,after)
+                    await poll(lambda: bool(alternate_requests),30)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 8.5 && document.querySelector('video').currentSrc.endsWith('/alternate.mp4')",timeout=20_000)
+                    assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["next"]],page.url
+                    assert len(stall_manifests)==2
+                    resumed=await page.evaluate("document.querySelector('video').currentTime")
+                    assert resumed<16,resumed
+                    print("Verified: two genuine stalls, one reopen, then one ordered MP4 alternate; stalled position",round(after,2),"resumed",round(resumed,2),flush=True)
+                    await page.close()
+                    # Explicit choice must stay on the stalled HLS. A second
+                    # observation presents a retry, not an alternate request.
+                    stall_manifests.clear()
+                    stall_requests.clear()
+                    alternate_requests.clear()
+                    stall_release.clear()
+                    stall_blocked.clear()
+                    page=await launch(play("stall"))
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 0.3",timeout=20_000)
+                    await poll(lambda: len(stall_manifests)==2,35)
+                    await page.wait_for_function("document.querySelector('video')?.currentTime > 7",timeout=15_000)
+                    await page.get_by_text("Playback failed",exact=False).first.wait_for(timeout=35_000)
+                    assert not alternate_requests and len(stall_manifests)==2
+                    assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["stall"]]
+                    await page.close()
+                    print("Verified: explicit HLS choice stayed on the selected source after persistent stall.",flush=True)
+                finally:
+                    stall_release.set()
+                    await browser.close()
+                return
             if progress_watchdog:
                 try:
                     page = await launch(play("stall"))
@@ -570,6 +626,7 @@ if __name__ == "__main__":
     parser.add_argument("--discovery-retry", action="store_true", help="Run the focused empty version list recovery scenario")
     parser.add_argument("--discovery-progress", action="store_true", help="Run negotiated version discovery progress scenario")
     parser.add_argument("--progress-watchdog", action="store_true", help="Run real VOD stall and pause recovery scenario")
+    parser.add_argument("--persistent-stall", action="store_true", help="Run persistent-stall alternate and manual-choice scenarios")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -583,14 +640,16 @@ if __name__ == "__main__":
             "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
-        if args.progress_watchdog:
+        if args.progress_watchdog or args.persistent_stall:
             subprocess.run([
                 "ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",
                 "-t","40","-c:v","libx264","-g","12","-keyint_min","12","-sc_threshold","0",
                 "-pix_fmt","yuv420p","-f","hls","-hls_time","1","-hls_playlist_type","vod",
                 "-hls_segment_filename",str(tmp / "seg%d.ts"),str(tmp / "stall.m3u8"),
             ],check=True)
+        if args.persistent_stall:
+            subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

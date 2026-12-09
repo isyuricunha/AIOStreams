@@ -41,6 +41,10 @@ import {
 } from '@/lib/playback/stream';
 import { nextVersions, noteStarted, noteFailed } from '@/lib/playback/failover';
 import {
+  persistentStallCandidate,
+  scopedVersionLookup,
+} from '@/lib/playback/persistent-stall';
+import {
   streamsFromEngine,
   useEngineStart,
   useStandby,
@@ -184,6 +188,7 @@ interface PlayerProps {
   onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
   onNamedStartupRetry?: PlayerOptions['onNamedStartupRetry'];
   retryPaused?: boolean;
+  allowPersistentStallFailover?: boolean;
   /** A YouTube version's stream. */
   youTube?: string;
   /** A version the app's engine streams, where it serves it. */
@@ -608,6 +613,9 @@ export function PlayerPage({
                 : undefined
             }
             onNamedStartupRetry={canRetryNamed ? retryNamed : undefined}
+            allowPersistentStallFailover={
+              !sourceId && !instead && !playlist && !mini && !restart
+            }
             retryPaused={restart?.paused}
             onReload={reload}
           />
@@ -713,17 +721,65 @@ function useNextVersion(
 ) {
   const queryClient = useQueryClient();
   const infoOptions = usePlaybackInfoOptions();
-  return async (startMs: number): Promise<boolean> => {
-    noteFailed(item.Id!, source);
-    const info = await queryClient
-      .fetchQuery(infoOptions(item.Id!))
-      .catch(() => undefined);
-    const next = nextVersions(item.Id!, playableSources(info), source)[0];
-    if (!next) return false;
-    appLog('info', `failover: version ${source.Id} failed`);
-    playOn({ itemId: item.Id!, sourceId: next.Id!, startMs, playlist });
-    return true;
+  const { client } = useSession();
+  const latest = useLatest({ item, source, client });
+  const mounted = React.useRef(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const move = async (
+    startMs: number,
+    stalled?: { durationMs: number; signal: AbortSignal; guard: () => boolean }
+  ): Promise<boolean> => {
+    const owner = playbackNow();
+    if (
+      !owner ||
+      !('itemId' in owner) ||
+      owner.itemId !== item.Id ||
+      (owner.sourceId && owner.sourceId !== source.Id) ||
+      !Number.isFinite(startMs) ||
+      startMs < 0
+    )
+      return false;
+    const owns = () =>
+      mounted.current &&
+      playbackNow() === owner &&
+      latest.current.item.Id === item.Id &&
+      latest.current.source.Id === source.Id &&
+      latest.current.client === client &&
+      (!stalled || stalled.guard());
+    if (!stalled) noteFailed(item.Id!, source);
+    return scopedVersionLookup(
+      owns,
+      async () => {
+        const info = await queryClient.fetchQuery(infoOptions(item.Id!));
+        const ordered = playableSources(info);
+        const remaining = nextVersions(item.Id!, ordered, source);
+        return stalled
+          ? persistentStallCandidate(
+              ordered.filter(
+                (entry) => entry.Id === source.Id || remaining.includes(entry)
+              ),
+              source,
+              startMs,
+              stalled.durationMs
+            )
+          : remaining[0];
+      },
+      (next) => {
+        if (!next.Id || next.Id === source.Id) return false;
+        // eslint-disable-next-line lingui/no-unlocalized-strings -- internal diagnostic
+        appLog('info', 'failover: moving to next version');
+        playOn({ itemId: item.Id!, sourceId: next.Id, startMs, playlist });
+        return true;
+      },
+      stalled?.signal
+    );
   };
+  return move;
 }
 /** Reports the playback the way a Jellyfin client does once it starts. */
 function useReporting(
@@ -1093,6 +1149,7 @@ function Player({
   onAutomaticTerminalUnplayable,
   onNamedStartupRetry,
   retryPaused,
+  allowPersistentStallFailover,
   onCovered,
   playlist,
   mini,
@@ -1312,6 +1369,21 @@ function Player({
     // A party plays one version for everyone.
     onLiveFailed: playlistItemId ? undefined : nextLiveVersion,
     onFailover: playlistItemId ? undefined : nextVersion,
+    onPersistentStall:
+      allowPersistentStallFailover &&
+      !playlistItemId &&
+      !hostPlayer &&
+      !launched &&
+      !venaryoPrepared &&
+      !engine &&
+      !local &&
+      !youTube &&
+      !source.IsInfiniteStream &&
+      !source.VenaryoRequiresMediation &&
+      !source.SupportsTranscoding
+        ? (at, durationMs, signal, guard) =>
+            nextVersion(at, { durationMs, signal, guard })
+        : undefined,
     onAutomaticTerminalUnplayable,
     onNamedStartupRetry:
       !playlistItemId &&

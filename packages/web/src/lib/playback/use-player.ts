@@ -169,6 +169,7 @@ export function usePlayer(
   );
   const pausedIntent = React.useRef(!!opts.startPaused);
   const requestedPosition = React.useRef(startMs);
+  const manuallyPickedTracks = React.useRef(false);
   React.useEffect(
     () => () => {
       automaticTerminal.cancel();
@@ -361,6 +362,14 @@ export function usePlayer(
     if (laterSubtitles?.length) addLater.current();
   }, [laterSubtitles, addLater]);
 
+  const stillStalled = (at: number) =>
+    !mediaAccessBlocked.current &&
+    !pausedIntent.current &&
+    !live.current.paused &&
+    !live.current.error &&
+    live.current.started &&
+    document.visibilityState === 'visible' &&
+    Math.abs(playhead.positionMs - at) < 250;
   const failover = useFailover(
     !liveSource,
     startMs,
@@ -420,6 +429,29 @@ export function usePlayer(
         setRetry(undefined);
       },
       next: (at) => latest.current.onFailover?.(at) ?? Promise.resolve(false),
+      stillStalled,
+      stalledNext: opts.onPersistentStall
+        ? (at, signal) => {
+            const requested = requestedPosition.current;
+            const generation = openGeneration.current;
+            const guard = () =>
+              stillStalled(at) &&
+              !signal.aborted &&
+              requestedPosition.current === requested &&
+              openGeneration.current === generation &&
+              !manuallyPickedTracks.current &&
+              live.current.rate === 1 &&
+              settings.failover.enabled.read();
+            return guard()
+              ? (latest.current.onPersistentStall?.(
+                  at,
+                  live.current.durationMs,
+                  signal,
+                  guard
+                ) ?? Promise.resolve(false))
+              : Promise.resolve(false);
+          }
+        : undefined,
     },
     !!opts.monitorProgress && !!engine.monitorsProgress
   );
@@ -784,14 +816,17 @@ export function usePlayer(
     subtitleLift: shownLift,
     thumbnails,
     togglePlay: () => {
+      failover.cancelObserved();
       pausedIntent.current = !live.current.paused;
       engine.setPaused(pausedIntent.current);
     },
     setPaused: (paused) => {
+      failover.cancelObserved();
       pausedIntent.current = paused;
       engine.setPaused(paused);
     },
     seek: (ms, snapMs) => {
+      failover.cancelObserved();
       requestedPosition.current = ms;
       engine.seek(ms, snapMs);
       playhead.set({ positionMs: ms });
@@ -802,8 +837,16 @@ export function usePlayer(
       setVolume(muted && volume === 0 ? 0.5 : volume, !muted);
     },
     setRate: engine.setRate && ((rate) => engine.setRate!(rate)),
-    setAudio,
-    setSubtitle,
+    setAudio: (id) => {
+      manuallyPickedTracks.current = true;
+      failover.cancelObserved();
+      setAudio(id);
+    },
+    setSubtitle: (id) => {
+      manuallyPickedTracks.current = true;
+      failover.cancelObserved();
+      setSubtitle(id);
+    },
     setSubtitleDelay: timing.setSubtitleDelay,
     skipAhead: engine.skipAhead && ((skips) => engine.skipAhead!(skips)),
     // Also for players without styles: the page lifts the subtitle it draws for them.

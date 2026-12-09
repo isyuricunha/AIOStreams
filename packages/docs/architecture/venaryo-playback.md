@@ -206,9 +206,10 @@ at its observed position, retaining the pause intent, audio/subtitle
 selection and playback rate. After any asynchronous media authorization,
 the controller rechecks the actual reported clock and user intent before
 opening; a new pause, seek or resumed clock cancels automatic reopening.
-An additional observed stall after the reopen offers manual retry instead
-of silently switching versions. If that stalled clock advances again, the
-watchdog's own error is cleared. Existing terminal-error and native
+An additional observed stall after the reopen offers manual retry for
+a named/manual selection. An eligible unnamed automatic selection may
+instead use the bounded alternate policy described below. If the stalled
+clock advances again, the watchdog's own error is cleared. Existing terminal-error and native
 client behavior are unchanged.
 
 This lane excludes live channels, downloaded/local media, external or host
@@ -252,3 +253,42 @@ transcoding capacity. The test API is simulated, not a real server deployment.
 See [TanStack Router custom search parameter serialization](https://tanstack.com/router/latest/docs/guide/custom-search-param-serialization),
 [HTML media playback quality](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/getVideoPlaybackQuality)
 and the [FFmpeg format documentation](https://ffmpeg.org/ffmpeg-formats.html).
+
+
+### Persistent stalls and scoped alternate selection
+
+An unnamed automatic browser VOD selection may advance once after a second
+observed stall, after its same-source reopen has actually started. A named
+source, explicit in-page override, party/playlist, mini player, prepared
+session, engine playback or server conversion is not eligible for this new
+lane. The existing failover setting remains authoritative. The candidate
+must be later in the existing ranked list, have a unique identity, be a
+different plain direct remote HTTP(S) address with direct-play support,
+and declare a finite duration within two seconds of the observed media
+duration. Audio/subtitle stream metadata must match, including declared
+forced/default flags. A user-picked audio/subtitle track or non-default
+playback rate declines the automatic transition. These are conservative
+metadata checks, not proof of equal content, track layouts or provider health.
+
+The lookup shares the authenticated PlaybackInfo query rather than force
+refreshing every addon. Its ten-second attempt deadline and abort signal
+bound the acceptance of the result; it does not cancel shared work owned
+by another query consumer. The active playback object, client, item, source,
+mount, media clock, pause/seek intent and renderer generation are rechecked
+before changing playback. A late response cannot navigate a different
+player. The alternative opens as a named version at the observed clock,
+so further ambiguous stalls cannot cause automatic chained transitions.
+If there is no eligible alternative, the existing same-source manual retry
+is offered. Other terminal-error handling is still governed by existing
+failover policy; its asynchronous next-version lookup now also rechecks
+ownership. An ambiguous stall does not blacklist a source.
+
+Run `.github/scripts/test-venaryo-browser-startup.py --persistent-stall`
+against the compiled web app. The fixture withholds actual HLS segments at
+two successive playback positions, then offers a separate MP4 representation
+of the same synthetic content. It verifies decoded playback after one
+same-source reopen and a single alternate selection, and verifies that
+the explicitly named choice remains on its original version. Unit tests
+cover duration/track/delivery exclusions, ranking, ambiguity and late-result
+ownership. This does not establish arbitrary provider timeline equivalence
+or recovery for managed FFmpeg sessions.

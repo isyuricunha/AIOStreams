@@ -6,6 +6,7 @@ import { appLog } from '@/lib/hosts/shell/bridge';
 import { useLatest } from '@/hooks/use-latest';
 import type { PlayerState } from './controller';
 import { createVersionFailureCache } from './version-failure-cache';
+import { createAutomaticTerminalFailover } from './automatic-terminal-failover';
 
 /** Buffering this long while playing counts as the version failing. */
 const STALL_MS = 15_000;
@@ -47,6 +48,8 @@ interface Actions {
   /** Takes back a failure a stall showed, as the stream moves again. */
   cleared(): void;
   next(positionMs: number): Promise<boolean>;
+  stalledNext?(positionMs: number, signal: AbortSignal): Promise<boolean>;
+  stillStalled?(positionMs: number): boolean;
 }
 
 export interface Failover {
@@ -54,6 +57,7 @@ export interface Failover {
   failed(error: string, retry?: Retry): void;
   observedStall(positionMs: number): void;
   observedRecovery(): void;
+  cancelObserved(): void;
 }
 
 /**
@@ -70,12 +74,15 @@ export function useFailover(
   observesProgress = false
 ): Failover {
   const latest = useLatest({ enabled, state, actions });
+  const [persistent] = React.useState(createAutomaticTerminalFailover);
+  React.useEffect(() => () => persistent.cancel(), [persistent]);
   const [failover] = React.useState(() => {
     let reopened = false;
     let resumeAt = startMs;
     let stalled = false;
     let observedError = false;
     const failed = (error: string, retry?: Retry) => {
+      persistent.cancel();
       observedError = false;
       const { enabled, state, actions } = latest.current;
       const at = state.started ? actions.positionMs() : resumeAt;
@@ -91,7 +98,7 @@ export function useFailover(
         appLog('info', `failover: opening the version again: ${error}`);
         return load();
       }
-      void actions.next(at).then((moved) => moved || fail());
+      void actions.next(at).then((moved) => moved || fail(), fail);
     };
     return {
       failed,
@@ -116,19 +123,37 @@ export function useFailover(
           observedError = false;
           actions.load(positionMs, mode);
         };
-        // Ambiguous lack of progress is not evidence for switching versions.
-        // One automatic reopen; thereafter offer manual retry.
+        // A second independently observed stall may advance an automatic
+        // selection once. A named/manual choice never enters this lane.
         if (reopened) {
-          observedError = true;
-          return actions.failed(error, {
-            label: t`Try again`,
-            run: () => load('manual'),
-          });
+          const decline = () => {
+            if (actions.stillStalled && !actions.stillStalled(positionMs))
+              return;
+            observedError = true;
+            actions.failed(error, {
+              label: t`Try again`,
+              run: () => load('manual'),
+            });
+          };
+          if (
+            !persistent.offer({
+              allowed: !!actions.stalledNext,
+              positionMs,
+              next: actions.stalledNext,
+              onDecline: decline,
+            })
+          )
+            decline();
+          return;
         }
         reopened = true;
         load('automatic');
       },
+      cancelObserved() {
+        persistent.cancel();
+      },
       observedRecovery() {
+        persistent.cancel();
         if (!observedError) return;
         observedError = false;
         latest.current.actions.cleared();
