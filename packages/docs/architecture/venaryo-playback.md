@@ -227,3 +227,28 @@ Run `test:venaryo` for observation and intent tests and
 for an actual HTTPS HLS fixture with withheld segments. The browser test
 checks that a paused video is not reopened, a continuously stalled video
 reopens once and its first resumed fragment does not start at zero.
+
+### Concurrent playback fixtures and opaque source links
+
+The browser router preserves unquoted decimal-only 32-character hexadecimal
+identifiers in the source, picker and playlist search parameters. TanStack's
+default search parser otherwise treats some of these opaque values as numbers,
+losing identity through JavaScript precision. Other parameter parsing retains
+the library's default behavior, including quoted values and repeated fields.
+
+Run `.github/scripts/test-venaryo-multi-playback.py` after building the web
+client, using the same local Chromium, aiohttp and FFmpeg prerequisites as
+the browser startup regression. The fixture generates three independent
+75-second media assets: 720p H.264/AAC MP4, 360p VP9/Opus WebM and 1080p
+H.264/AAC MPEG-TS HLS. It verifies their actual codec and resolution using
+FFprobe, then exercises the compiled SPA over loopback HTTPS with isolated
+browser contexts and decimal-only source IDs. It measures first playback,
+decoded frames and 25 seconds of concurrent clock advancement, independent
+pause/resume, forward/backward seeking, Range requests and end of playback.
+Fixture files are temporary and no provider or production account is used.
+This does not measure production gateway throughput or concurrent managed
+transcoding capacity. The test API is simulated, not a real server deployment.
+
+See [TanStack Router custom search parameter serialization](https://tanstack.com/router/latest/docs/guide/custom-search-param-serialization),
+[HTML media playback quality](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/getVideoPlaybackQuality)
+and the [FFmpeg format documentation](https://ffmpeg.org/ffmpeg-formats.html).

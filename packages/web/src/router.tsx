@@ -30,6 +30,7 @@ import { TrailerPage } from './app/trailer/page';
 import { Button } from '@aiostreams/ui/button';
 import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
 import { SettingsPage } from './app/settings/page';
+import { parseRouteSearch } from './lib/route-search';
 
 declare module '@tanstack/react-router' {
   interface StaticDataRouteOption {
@@ -304,6 +305,7 @@ export const webRouter = createRouter({
   routeTree,
   defaultNotFoundComponent: NotFoundPage,
   history: createHashHistory(),
+  parseSearch: parseRouteSearch,
   scrollRestoration: true,
 });
 
