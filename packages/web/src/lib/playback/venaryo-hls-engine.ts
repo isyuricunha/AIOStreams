@@ -33,10 +33,22 @@ export function venaryoHlsFallback(
 ): EngineFactory {
   return (emit, context) => {
     let current: Attempt | undefined;
+    let retirement: Promise<void> | undefined;
 
     function release(attempt: Attempt) {
       attempt.abort.abort();
-      void attempt.remux?.close();
+      const grant = attempt.remux;
+      attempt.remux = undefined;
+      if (!grant) return;
+      // Closing a grant is asynchronous. A capacity-one server must retire
+      // the old slot before the replacement preparation reaches it.
+      const pending = grant.close().catch(() => undefined);
+      const previous = retirement;
+      const done = Promise.all([previous, pending]).then(() => undefined);
+      retirement = done;
+      void done.then(() => {
+        if (retirement === done) retirement = undefined;
+      });
     }
 
     function handoff(
@@ -93,6 +105,13 @@ export function venaryoHlsFallback(
     ) {
       let playback: VenaryoHlsPlayback | undefined;
       try {
+        if (retirement) await retirement;
+        if (
+          current !== attempt ||
+          attempt.phase !== 'opening' ||
+          attempt.abort.signal.aborted
+        )
+          return;
         const attemptSignal = attempt.abort.signal;
         playback = await prepare(
           attempt.file,
@@ -101,7 +120,7 @@ export function venaryoHlsFallback(
             if (attemptSignal.aborted) return;
             if (attempt.phase === 'proxy') {
               if (!attempt.started) {
-                void retryConverted(attempt);
+                retryConverted(attempt);
                 return;
               }
               // The controller already tracks the current playhead. Do not
@@ -156,7 +175,7 @@ export function venaryoHlsFallback(
       });
     }
 
-    async function retryConverted(attempt: Attempt, positionMs?: number) {
+    function retryConverted(attempt: Attempt, positionMs?: number) {
       if (
         current !== attempt ||
         attempt.phase !== 'proxy' ||
@@ -166,28 +185,17 @@ export function venaryoHlsFallback(
       // Release the exact previous grant and ignore events from the retired
       // renderer before requesting a new, conversion-only preparation.
       attempt.phase = 'opening';
-      const retired = attempt.remux;
-      attempt.abort.abort();
-      attempt.remux = undefined;
       current = undefined;
+      release(attempt);
       engine.close();
       current = attempt;
       attempt.abort = new AbortController();
       attempt.started = false;
       if (positionMs !== undefined && !attempt.seekRequested)
         attempt.file = { ...attempt.file, startMs: positionMs };
-      // DELETE retires the server slot before opening a replacement grant.
-      try {
-        await retired?.close();
-      } catch {
-        // Release is best-effort; the next request still has its own deadline.
-      }
-      if (
-        current === attempt &&
-        attempt.phase === 'opening' &&
-        !attempt.abort.signal.aborted
-      )
-        void open(attempt, attempt.unsupported, true);
+      // open() waits for the shared retirement, including if a new load
+      // supersedes this attempt while its old relay is being deleted.
+      void open(attempt, attempt.unsupported, true);
     }
 
     const engine = inner((event) => {
@@ -209,7 +217,7 @@ export function venaryoHlsFallback(
             attempt.phase = 'remux';
             return failed(attempt, event);
           }
-          void retryConverted(
+          retryConverted(
             attempt,
             event.type === 'unplayable' ? event.positionMs : undefined
           );

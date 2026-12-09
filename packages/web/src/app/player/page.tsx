@@ -1348,14 +1348,13 @@ function Player({
       !playlistItemId &&
       !hostPlayer &&
       !launched &&
-      !venaryoPrepared &&
       !engine &&
       !local &&
       !youTube &&
       !source.IsInfiniteStream &&
-      !source.VenaryoRequiresMediation &&
-      !source.SupportsTranscoding &&
-      source.IsRemote === true,
+      (!!venaryoPrepared ||
+        !!source.VenaryoRequiresMediation ||
+        (!source.SupportsTranscoding && source.IsRemote === true)),
     onClosed: stop,
     onAdvance: (next) => {
       countPlayedOn();

@@ -489,3 +489,56 @@ test('a rejected managed renderer hands the latest explicit seek to the next nat
   h.send({ type: 'failed', error: 'HLS was rejected' });
   assert.deepEqual(h.events, [{ ...unsupported, positionMs: 8_000 }]);
 });
+
+test('managed reopening waits for the old grant to retire and a cancelled reopen cannot prepare', async () => {
+  const retired = Promise.withResolvers<void>();
+  const loads: EngineFile[] = [];
+  let prepares = 0;
+  let releases = 0;
+  const inner: EngineFactory = () => ({
+    load: (file) => loads.push(file),
+    close() {},
+    setPaused() {},
+    seek() {},
+    setVolume() {},
+    setAudio() {},
+    setSubtitle() {},
+    setSubtitles() {},
+  });
+  const engine = venaryoHlsFallback(inner, async () => {
+    prepares++;
+    return {
+      url: 'https://fixture.test/grant-' + prepares + '/index.m3u8',
+      runtimeTicks: 40_000_000,
+      close: () => {
+        releases++;
+        return retired.promise;
+      },
+    };
+  })(() => {}, {});
+  const selected: EngineFile = {
+    ...file,
+    source: { ...file.source, VenaryoRequiresMediation: true },
+  };
+  engine.load(selected);
+  await tick();
+  assert.equal(prepares, 1);
+  engine.load({ ...selected, startMs: 12_000 });
+  await tick();
+  assert.equal(releases, 1);
+  assert.equal(prepares, 1);
+  engine.load({ ...selected, startMs: 18_000, paused: true });
+  await tick();
+  assert.equal(prepares, 1);
+  retired.resolve();
+  await tick();
+  assert.equal(prepares, 2);
+  assert.equal(loads.length, 2);
+  assert.equal(loads[1].startMs, 18_000);
+  assert.equal(loads[1].paused, true);
+  engine.load(selected);
+  engine.close();
+  await tick();
+  assert.equal(prepares, 2);
+  assert.equal(releases, 2);
+});

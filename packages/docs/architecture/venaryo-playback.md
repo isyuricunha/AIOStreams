@@ -317,3 +317,46 @@ This is a client integration test with generated media and a simulated
 API, not a real FFmpeg worker termination test. Silent managed stalls,
 track/rate preservation across a new player instance, broader URL renewal,
 and concurrent conversion resource limits remain separate validation work.
+
+### Observed stalls in managed VOD
+
+The finite browser playback clock watchdog also applies to accepted
+automatic preparations and sources that explicitly require mediation.
+The same eligibility conditions apply: actual playback has started,
+visible page, no pause, seek, end or media error, and a finite known
+timeline. The renderer measures position rather than assuming every
+`waiting` event means a failure. Growing EVENT packages use the known
+title duration, not their temporary published edge. Unknown duration
+does not qualify as a confirmed clock stall.
+
+A single same-source reopen uses the existing bounded recovery policy.
+A prepared automatic grant is abandoned and its existing exact-source
+native handoff is used. For a named managed source, the old grant is
+retired before opening a replacement. Its asynchronous DELETE is shared
+across superseding loads, including relay-to-conversion fallback; a
+cancelled attempt cannot create a replacement after that wait. Release
+is best-effort and bounded by the existing authenticated control
+request timeout; the server still enforces capacity if cleanup has not
+completed. This does not add managed alternate selection to the
+ambiguous-stall lane, relax authorization or change the live behavior.
+
+The compiled client integration fixtures
+`.github/scripts/test-venaryo-browser-startup.py --managed-stall` and
+`--prepared-stall` use a real browser and generated forty-second HLS
+media. An EVENT manifest stops growing after four seconds without
+reporting a terminal failure. The named case also pauses for twenty-two
+seconds and enforces one active grant with delayed retirement. Both
+require actual resumed clock advancement, not just a successful request.
+These use a simulated API; they do not exercise a production worker
+failure or establish equivalent timelines across different providers.
+
+The core regression `two concurrent 720p conversion jobs enforce capacity
+and leave no artifacts` uses two real FFmpeg jobs in one isolated
+HlsWorker (720p, 24 fps, twelve seconds, MPEG-2 SDR with AAC and AC-3).
+It requires two playable packages, all 288 decoded video frames per
+package, decodable AAC, rejection of a third job and retained-artifact
+overflow, successful slot reuse and an empty staging directory after
+release. No production concurrency limit is changed. This synthetic
+benchmark does not establish sustained throughput for arbitrary content
+or networks. See [HTML media currentTime](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/currentTime)
+and the [hls.js API](https://hlsjs.video-dev.org/api-docs/hls.js.hls).

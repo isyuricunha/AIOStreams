@@ -57,7 +57,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -92,6 +92,11 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     prepared_native_requests = []
     prepared_renewals = []
     prepared_prepares = []
+    managed_releases = []
+    managed_active = set()
+    managed_manifest_reads = []
+    managed_blocked = asyncio.Event()
+    managed_paths = [HEADER_HLS, HEADER_HLS.replace(GRANT, "dd" * 16)]
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -129,8 +134,10 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
-            if prepared_recovery and case == "prepared":
+            if (prepared_recovery or prepared_stall) and case == "prepared":
                 prepared_native_requests.append(True)
+                if prepared_stall:
+                    return web.FileResponse(clip.parent / "alternate.mp4")
             if case in ("retry", "retry-fresh"):
                 retry_media_requests.append(case)
                 if case == "retry" or retry_permanent:
@@ -218,7 +225,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                         "MediaStreams": ([{"Type": "Subtitle", "Index": 2, "Codec": "subrip", "IsExternal": False,
                                            "IsDefault": False, "IsForced": False}] if optional_subtitle_off else []),
                         **({"DefaultSubtitleStreamIndex": -1} if optional_subtitle_off else {}),
-                        "RunTimeTicks": 40_000_000,
+                        "RunTimeTicks": 400_000_000 if managed_stall else 40_000_000,
                         "aiostreams": {"id": source_id, "type": "http", "name": "Synthetic", "description": "",
                                       "addon": "", "visualTags": [], "audioTags": [], "audioChannels": [], "languages": []},
                     }
@@ -249,7 +256,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({
                 "MediaSourceId": sid, "PlaySessionId": GRANT, "TranscodingUrl": HLS + "/index.m3u8",
                 "VenaryoObservation": {"SessionId": SESSION, "OfferId": OFFER},
-                "MediaSource": {"Id": sid, "Type": "Default", "Container": "ts", "RunTimeTicks": 40_000_000,
+                "MediaSource": {"Id": sid, "Type": "Default", "Container": "ts", "RunTimeTicks": 400_000_000 if prepared_stall else 40_000_000,
                                 "DefaultSubtitleStreamIndex": -1, "aiostreams": {"id": sid},
                                 "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264", "Width": 96, "Height": 64}]},
             })
@@ -261,8 +268,42 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["header"]:
             assert 'Token="fixture"' in req.headers.get("Authorization", "")
             assert body.get("VenaryoDirectRelay") == "prefer" or body.get("DeviceProfile", {}).get("DirectPlayProfiles") == []
+            if managed_stall:
+                if managed_active:
+                    raise web.HTTPServiceUnavailable()
+                assert len(header_prepares) < 2
+                grant = managed_paths[len(header_prepares)]
+                managed_active.add(grant)
+                header_prepares.append(body)
+                return web.json_response({"PlaySessionId": grant.rsplit("/", 1)[-1],
+                                          "TranscodingUrl": grant + "/index.m3u8",
+                                          "VenaryoRuntimeTicks": 400_000_000})
             header_prepares.append(body)
             return web.json_response({"PlaySessionId": GRANT, "TranscodingUrl": HEADER_HLS + "/index.m3u8", "VenaryoRuntimeTicks": 40_000_000})
+        if managed_stall:
+            for generation, grant in enumerate(managed_paths):
+                if path == grant and req.method == "DELETE":
+                    await asyncio.sleep(.3)
+                    managed_active.discard(grant)
+                    managed_releases.append(generation)
+                    return web.Response(status=204)
+                if path == grant + "/Lease":
+                    return web.Response(status=204 if grant in managed_active else 404)
+                if path == grant + "/index.m3u8":
+                    assert grant in managed_active
+                    managed_manifest_reads.append(generation)
+                    manifest = (clip.parent / "stall.m3u8").read_text()
+                    if generation == 0:
+                        manifest = manifest.replace("#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT")
+                        manifest = manifest.split("seg3.ts")[0] + "seg3.ts\n"
+                        managed_blocked.set()
+                    return web.Response(text=manifest, content_type="application/vnd.apple.mpegurl",
+                                        headers={"Cache-Control":"no-store"})
+                if path.startswith(grant + "/seg") and path.endswith(".ts"):
+                    assert grant in managed_active
+                    name = path.rsplit("/",1)[-1]
+                    assert name in {f"seg{i}.ts" for i in range(40)}
+                    return web.FileResponse(clip.parent / name, headers={"Content-Type":"video/mp2t","Cache-Control":"no-store"})
         if path == HEADER_HLS + "/index.m3u8":
             if header_growing:
                 growing_manifest_requests += 1
@@ -287,14 +328,23 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             assert 'Token="fixture"' in req.headers.get("Authorization", "")
             named_renewals.append(True)
             raise web.HTTPServiceUnavailable()
-        if prepared_recovery and path == HLS and req.method == "DELETE":
+        if (prepared_recovery or prepared_stall) and path == HLS and req.method == "DELETE":
             prepared_releases.append(True)
             return web.Response(status=204)
-        if prepared_recovery and path == HLS + "/Lease":
+        if (prepared_recovery or prepared_stall) and path == HLS + "/Lease":
             assert 'Token="fixture"' in req.headers.get("Authorization", "")
             prepared_renewals.append(prepared_lease_fails)
             return web.Response(status=503 if prepared_lease_fails else 204)
+        if prepared_stall and path.startswith(HLS + "/seg") and path.endswith(".ts"):
+            name = path.rsplit("/", 1)[-1]
+            assert name in {f"seg{i}.ts" for i in range(4)}
+            return web.FileResponse(clip.parent / name, headers={"Content-Type":"video/mp2t"})
         if path == HLS + "/index.m3u8":
+            if prepared_stall:
+                manifest = (clip.parent / "stall.m3u8").read_text().replace("#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT")
+                manifest = manifest.split("seg3.ts")[0] + "seg3.ts\n"
+                return web.Response(text=manifest, content_type="application/vnd.apple.mpegurl",
+                                    headers={"Cache-Control":"no-store"})
             if prepared_recovery:
                 return web.FileResponse(clip.parent / "header.m3u8", headers={"Content-Type": "application/vnd.apple.mpegurl"})
             raise web.HTTPServiceUnavailable()
@@ -364,6 +414,49 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if prepared_stall:
+                page = await launch(f"#/item/{ITEM}")
+                await page.locator('button[data-venaryo-automatic="ready"]').first.click(timeout=10_000)
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 3.5", timeout=15_000)
+                assert len(prepared_prepares) == 1 and not prepared_native_requests
+                await poll(lambda: bool(prepared_native_requests), 35)
+                await page.wait_for_function("""(source) => {
+                    const v = document.querySelector('video');
+                    if (!v?.currentSrc || v.currentTime < 5 || v.readyState < 2) return false;
+                    const url = new URL(v.currentSrc);
+                    return url.pathname.endsWith('/stream') && url.searchParams.get('MediaSourceId') === source;
+                }""", arg=SOURCES["prepared"], timeout=20_000)
+                at = await page.evaluate("document.querySelector('video').currentTime")
+                await poll(lambda: len(prepared_releases) == 1)
+                assert at < 12 and len(prepared_prepares) == 1
+                await page.wait_for_function("(at)=>document.querySelector('video')?.currentTime > at+2",arg=at,timeout=10_000)
+                print("Verified: silent prepared EVENT stall released its only grant and resumed native playback on the exact source at", round(at,2),flush=True)
+                await page.close()
+                await browser.close()
+                return
+            if managed_stall:
+                page = await launch(play("header"))
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 0.3", timeout=20_000)
+                await asyncio.wait_for(managed_blocked.wait(), 10)
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 3", timeout=15_000)
+                await page.locator('button[data-name="play"][aria-label="Pause"]:visible').first.click(force=True)
+                await page.wait_for_function("document.querySelector('video')?.paused")
+                await asyncio.sleep(22)
+                assert len(header_prepares) == 1 and not managed_releases
+                await page.locator('button[data-name="play"][aria-label="Play"]:visible').first.click(force=True)
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 3.5", timeout=12_000)
+                await poll(lambda: len(header_prepares) == 2, 40)
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 5", timeout=20_000)
+                at = await page.evaluate("document.querySelector('video').currentTime")
+                assert at < 12 and managed_releases == [0] and 1 in managed_manifest_reads, (at,managed_releases,managed_manifest_reads)
+                assert not header_media_requests
+                assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"] == [SOURCES["header"]]
+                await page.wait_for_function("(at)=>document.querySelector('video')?.currentTime > at+2",arg=at,timeout=10_000)
+                assert len(header_prepares) == 2
+                print("Verified: paused managed EVENT VOD did not reopen; stalled playback retired the old grant before opening one same-source grant and resumed at",round(at,2),flush=True)
+                await page.close()
+                await browser.close()
+                return
             if prepared_recovery:
                 for pause in (True, False):
                     await context.close()
@@ -712,6 +805,8 @@ if __name__ == "__main__":
     parser.add_argument("--progress-watchdog", action="store_true", help="Run real VOD stall and pause recovery scenario")
     parser.add_argument("--persistent-stall", action="store_true", help="Run persistent-stall alternate and manual-choice scenarios")
     parser.add_argument("--prepared-recovery", action="store_true", help="Run active prepared HLS lease failure with paused and playing intent")
+    parser.add_argument("--managed-stall", action="store_true", help="Run growing managed VOD stall and single-slot recovery")
+    parser.add_argument("--prepared-stall", action="store_true", help="Run silent prepared VOD stall to same-source native recovery")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -725,16 +820,16 @@ if __name__ == "__main__":
             "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
-        if args.progress_watchdog or args.persistent_stall:
+        if args.progress_watchdog or args.persistent_stall or args.managed_stall or args.prepared_stall:
             subprocess.run([
                 "ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",
                 "-t","40","-c:v","libx264","-g","12","-keyint_min","12","-sc_threshold","0",
                 "-pix_fmt","yuv420p","-f","hls","-hls_time","1","-hls_playlist_type","vod",
                 "-hls_segment_filename",str(tmp / "seg%d.ts"),str(tmp / "stall.m3u8"),
             ],check=True)
-        if args.persistent_stall:
+        if args.persistent_stall or args.prepared_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

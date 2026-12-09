@@ -1562,3 +1562,173 @@ test(
     }
   }
 );
+
+test(
+  'two concurrent 720p conversion jobs enforce capacity and leave no artifacts',
+  { timeout: 90_000, skip: !ffmpeg || !ffprobe },
+  async (t) => {
+    const root = await newTemp();
+    const staging = join(root, 'staging');
+    await mkdir(staging);
+    const worker = new HlsWorker({
+      ffmpegPath: ffmpeg!,
+      tempRoot: staging,
+      maxConcurrent: 2,
+      maxArtifacts: 2,
+    });
+    try {
+      const durationSeconds = 12;
+      const fps = 24;
+      const inputs = [];
+      for (const [audio, frequency] of [
+        ['aac', 440],
+        ['ac3', 660],
+      ] as const) {
+        const path = join(root, audio + '.ts');
+        run(ffmpeg!, [
+          '-v',
+          'error',
+          '-nostdin',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=1280x720:rate=24',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=' + frequency + ':sample_rate=48000',
+          '-t',
+          String(durationSeconds),
+          '-c:v',
+          'mpeg2video',
+          '-threads:v',
+          '1',
+          '-g',
+          String(fps),
+          '-bsf:v',
+          'mpeg2_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+          '-c:a',
+          audio,
+          '-f',
+          'mpegts',
+          path,
+        ]);
+        const [video, sound] = inspectedMedia(path);
+        assert.equal(video.width, 1280);
+        assert.equal(video.height, 720);
+        assert.equal(video.codec_name, 'mpeg2video');
+        assert.equal(video.profile, 'Main');
+        assert.equal(video.field_order, 'progressive');
+        assert.equal(video.pix_fmt, 'yuv420p');
+        assert.equal(video.color_range, 'tv');
+        assert.equal(video.color_primaries, 'bt709');
+        assert.equal(video.color_transfer, 'bt709');
+        assert.equal(video.color_space, 'bt709');
+        assert.equal(video.sample_aspect_ratio, '1:1');
+        assert.equal(video.display_aspect_ratio, '16:9');
+        assert.equal(video.r_frame_rate, '24/1');
+        assert.equal(video.avg_frame_rate, '24/1');
+        assert.equal(video.nb_read_frames, String(durationSeconds * fps));
+        assert.equal(sound.codec_name, audio);
+        const input: HlsInput = {
+          ...(await localInput(path)),
+          format: 'mpegts',
+          durationSeconds,
+          videoEncodeSource: {
+            ...observedVideo,
+            width: 1280,
+            height: 720,
+            frameRate: { numerator: fps, denominator: 1 },
+            averageFrameRate: { numerator: fps, denominator: 1 },
+            displayAspectRatio: { numerator: 16, denominator: 9 },
+          },
+        };
+        const plan = negotiate('mpegts', 'mpeg2video', audio);
+        assert.equal(plan.mode, audio === 'aac' ? 'video-only' : 'full');
+        inputs.push({ input, plan });
+      }
+      const started = performance.now();
+      const jobs = inputs.map(({ input, plan }) => worker.start(input, plan));
+      assert.throws(
+        () => worker.start(inputs[0].input, inputs[0].plan),
+        expects('busy')
+      );
+      const first = await Promise.all(
+        jobs.map(async (job) => {
+          const artifact = await job.ready;
+          assert.match(await text(artifact), /#EXTINF:/);
+          return Math.round(performance.now() - started);
+        })
+      );
+      await Promise.all(jobs.map((job) => job.done));
+      const elapsed = Math.round(performance.now() - started);
+      assert.throws(
+        () => worker.start(inputs[0].input, inputs[0].plan),
+        expects('busy')
+      );
+      let bytes = 0;
+      for (const [index, job] of jobs.entries()) {
+        const artifact = await job.ready;
+        const manifest = await text(artifact);
+        assert.match(manifest, /#EXT-X-ENDLIST/);
+        const destination = join(root, 'decoded-' + index);
+        await mkdir(destination);
+        for (const name of [
+          'index.m3u8',
+          ...manifest
+            .split('\n')
+            .filter((line) => /^segment-\d{6}\.ts$/.test(line)),
+        ]) {
+          const entry = await artifact.open(name);
+          assert(entry && entry.size > 0);
+          bytes += entry.size;
+          await pipeline(
+            entry.stream,
+            createWriteStream(join(destination, name))
+          );
+        }
+        const output = join(destination, 'index.m3u8');
+        const [video, audio] = inspectedMedia(output);
+        assert.equal(video.codec_name, 'h264');
+        assert.equal(video.width, 1280);
+        assert.equal(video.height, 720);
+        assert.equal(video.nb_read_frames, String(durationSeconds * fps));
+        assert.equal(audio.codec_name, 'aac');
+        assert(Number(audio.nb_read_frames) > 0);
+        run(ffmpeg!, [
+          '-nostdin',
+          '-v',
+          'error',
+          '-xerror',
+          '-i',
+          output,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          '-f',
+          'null',
+          '-',
+        ]);
+      }
+      await Promise.all(jobs.map((job) => job.release()));
+      assert.deepEqual(await readdir(staging), []);
+      const replacement = worker.start(inputs[0].input, inputs[0].plan);
+      await replacement.ready;
+      await replacement.release();
+      assert.deepEqual(await readdir(staging), []);
+      t.diagnostic(
+        JSON.stringify({
+          firstReadyMs: first,
+          completionMs: elapsed,
+          outputBytes: bytes,
+          durationSeconds,
+          fps,
+        })
+      );
+    } finally {
+      await worker.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
