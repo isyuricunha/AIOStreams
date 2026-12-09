@@ -9,12 +9,16 @@ import {
   BiHeart,
   BiListPlus,
   BiShuffle,
+  BiShareAlt,
   BiSolidDislike,
   BiSolidHeart,
 } from 'react-icons/bi';
 import { IconButton } from '@aiostreams/ui/button';
 import { Tooltip } from '@aiostreams/ui/tooltip';
-import { useFeature } from '@/lib/jellyfin/server-info';
+import { useFeature, useServerInfo } from '@/lib/jellyfin/server-info';
+import { publicTitleUrl } from '@/lib/public-title';
+import { copyToClipboard } from '@aiostreams/ui/utils/clipboard';
+import { toast } from 'sonner';
 import {
   useSetDropped,
   offersFavourite,
@@ -47,6 +51,7 @@ const QUICK = [
   'trailer',
   'watched',
   'favourite',
+  'share',
   'download',
   'rating',
   'add-to-playlist',
@@ -61,10 +66,14 @@ function useOffered(item: BaseItemDto, target?: BaseItemDto) {
   const canDrop = useFeature('dropped');
   const mayDownload = useMayDownload();
   const type = item.Type;
+  const info = useServerInfo();
   return {
     trailer: !!trailersOf(item).length,
     watched: type !== 'BoxSet',
     favourite: offersFavourite(type, !!item.UserData?.IsFavorite),
+    share:
+      !!info.features.publicTitlePages &&
+      !!publicTitleUrl(info.publicTitleOrigin, item),
     download:
       mayDownload &&
       ((type === 'Movie' && item.LocationType !== 'Virtual') ||
@@ -132,8 +141,48 @@ export function SecondaryActions({
   const picker = useVersionPicker();
   const inParty = !!useParty();
   const offered = useOffered(item, target);
+  const shareUrl = publicTitleUrl(useServerInfo().publicTitleOrigin, item);
   return (
     <>
+      {offered.share && shareUrl && (
+        <Captioned ui={caption} name="share" label={t`Share`}>
+          <Tooltip
+            trigger={
+              <IconButton
+                data-ui="item-action"
+                data-name="share"
+                intent="gray-subtle"
+                className="rounded-full"
+                icon={<BiShareAlt />}
+                aria-label={t`Share title`}
+                onClick={async () => {
+                  if (typeof navigator.share === 'function') {
+                    try {
+                      await navigator.share({
+                        title: item.Name ?? '',
+                        url: shareUrl,
+                      });
+                      return;
+                    } catch (error) {
+                      if (
+                        error instanceof DOMException &&
+                        error.name === 'AbortError'
+                      )
+                        return;
+                    }
+                  }
+                  await copyToClipboard(shareUrl, {
+                    onSuccess: () => toast.success(t`Link copied`),
+                    onError: () => toast.error(t`Could not copy link`),
+                  });
+                }}
+              />
+            }
+          >
+            <Trans>Share title</Trans>
+          </Tooltip>
+        </Captioned>
+      )}
       {offered.trailer && (
         <Captioned ui={caption} name="trailer" label={t`Trailer`}>
           <TrailerButton item={item} compact={!!caption} />

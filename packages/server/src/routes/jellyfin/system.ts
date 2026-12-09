@@ -22,6 +22,11 @@ import {
   advertisesVenaryoPlayback,
 } from './venaryo-native.js';
 
+import {
+  publicTitlesEnabled,
+  publicTitleOrigin,
+} from '../public-title/index.js';
+
 const router: Router = Router({ mergeParams: true });
 
 export const JELLYFIN_PRODUCT_NAME = 'Jellyfin Server';
@@ -80,7 +85,11 @@ export async function publicInfo(req: Request) {
       pinSignIn: appConfig.jellyfin.pinSignIn && !!mountOf(req),
       /** A user's own sign-in address, which signs in that user alone. */
       personal: !!req.jfMount?.profile,
-      features: FEATURES,
+      features: {
+        ...FEATURES,
+        ...(publicTitlesEnabled() && { publicTitlePages: 1 }),
+      },
+      ...(publicTitlesEnabled() && { publicTitleOrigin: publicTitleOrigin() }),
       // Not Branding's CustomCss, which stock clients apply too.
       css: appConfig.branding.appCustomCss || null,
       reports:

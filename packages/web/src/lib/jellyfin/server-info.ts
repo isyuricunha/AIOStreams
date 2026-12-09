@@ -15,6 +15,7 @@ export type Feature =
   | 'refreshVersions'
   | 'distinctHttpVersions'
   | 'discoveryStatus'
+  | 'publicTitlePages'
   | 'versions'
   | 'genreRequired'
   | 'fillers'
@@ -32,6 +33,7 @@ export interface ServerInfo extends Branding {
   /** Each extension it implements, with its version. */
   features: Partial<Record<Feature, number>>;
   /** Sends no extensions at all, as stock Jellyfin, which has its whole API. */
+  publicTitleOrigin?: string | null;
   stock: boolean;
   /** The server's build, like `v2.35.0` or `nightly a1b2c3d4`. */
   version: string | null;
@@ -65,6 +67,7 @@ interface PublicSystemInfo {
     pinSignIn?: boolean;
     personal?: boolean;
     features?: ServerInfo['features'];
+    publicTitleOrigin?: string;
     css?: string | null;
     parties?: ServerInfo['parties'];
     reports?: ServerInfo['reports'];
@@ -111,6 +114,7 @@ export function useServerInfoQuery(client: JellyfinClient) {
         pinSignIn: data.aiostreams?.pinSignIn ?? false,
         personal: data.aiostreams?.personal ?? false,
         features: data.aiostreams?.features ?? {},
+        publicTitleOrigin: data.aiostreams?.publicTitleOrigin ?? null,
         stock: !data.aiostreams,
         version: buildVersion(data.aiostreams?.version),
         css: data.aiostreams?.css || null,

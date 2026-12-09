@@ -56,6 +56,16 @@ export const brandingSchema = {
     requiresRestart: false,
     secret: false,
   },
+  publicTitlePages: {
+    schema: z.boolean(),
+    default: false,
+    label: 'Public title sharing',
+    description:
+      'Allow anonymous metadata-only title pages for public IMDb titles. Never exposes playback, private catalogs or user data. Requires a canonical BASE_URL.',
+    env: 'VENARYO_PUBLIC_TITLE_PAGES',
+    requiresRestart: false,
+    secret: false,
+  },
   allowSearchIndexing: {
     schema: z.boolean(),
     default: false,

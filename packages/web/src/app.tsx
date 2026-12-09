@@ -21,6 +21,7 @@ import { SignInScreen, Unreachable, UserPicker } from './app/sign-in/page';
 import { PageBackground } from './components/shell/layout';
 import { apiBase, JellyfinClient } from './lib/jellyfin/client';
 import { navigate, to } from './lib/paths';
+import { sharedTitleTarget } from './lib/public-title';
 import {
   NO_SERVER_INFO,
   ServerInfoProvider,
@@ -302,6 +303,20 @@ function Session({
   React.useEffect(() => currentHost().start?.({ base }), [base]);
 
   const ready = phase.kind === 'ready' ? phase : null;
+  // Keep the public title through a sign-in or profile/PIN picker that resets
+  // the hash. Consume it only after the normal authenticated session is ready.
+  const [sharedTitle, setSharedTitle] = React.useState(() =>
+    __STANDALONE__ ? undefined : sharedTitleTarget(window.location.search)
+  );
+  React.useEffect(() => {
+    if (!ready || !sharedTitle) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('venaryoTitle');
+    window.history.replaceState(window.history.state, '', url.href);
+    webRouter.history.replace(to.item(sharedTitle));
+    webRouter.history.flush();
+    setSharedTitle(undefined);
+  }, [ready, sharedTitle]);
   // Built anew in another language, as some text is written outside React.
   const { i18n } = useLingui();
   const anonymous = React.useMemo(() => new JellyfinClient(base), [base]);
@@ -376,6 +391,10 @@ function Session({
       );
       break;
     case 'ready':
+      if (sharedTitle) {
+        screen = <LoadingOverlay />;
+        break;
+      }
       screen = (
         <SessionProvider
           client={phase.client}
