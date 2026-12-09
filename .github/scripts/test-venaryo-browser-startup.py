@@ -22,6 +22,7 @@ from playwright.async_api import async_playwright
 DIST = Path("packages/web/dist").resolve()
 ITEM = "ab" * 16
 VIEWER = "aa" * 16
+SERIES = "bc" * 16
 GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
@@ -57,8 +58,12 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False, ranked_startup=False):
     reports = []
+    ranked_kind = "Movie"
+    ranked_capability = True
+    ranked_prepare = []
+    ranked_reads = []
     unblock = asyncio.Event()
     available = asyncio.Event()
     origin = ""
@@ -160,6 +165,11 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             alternate_requests.append(req.headers.get("Range"))
             stall_release.set()
             return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
+        if ranked_startup and path in ("/media/invalid", "/media/next"):
+            ranked_reads.append(path)
+            if path.endswith("/invalid"):
+                raise web.HTTPServiceUnavailable()
+            return web.FileResponse(clip, headers={"Content-Type":"video/mp4"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
             if (prepared_recovery or prepared_stall) and case == "prepared":
@@ -213,6 +223,14 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
                                               "ErrorCode": "NoCompatibleStream",
                                               **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
+            if ranked_startup:
+                def ranked_version(case):
+                    return {"Id":SOURCES[case],"Name":case,"Type":"Default","Protocol":"Http",
+                            "Container":"mp4","IsRemote":True,"SupportsDirectPlay":True,
+                            "SupportsTranscoding":False,"Path":origin+"/media/"+case,
+                            "RunTimeTicks":40_000_000,"MediaStreams":[]}
+                cases = ["invalid","next"] if not requested else [NAMES[requested]]
+                return web.json_response({"PlaySessionId":"ranked-session","MediaSources":[ranked_version(case) for case in cases]})
             if persistent_stall:
                 def version(case):
                     return {"Id": SOURCES[case], "Name":case, "Type":"Default","Protocol":"Http",
@@ -294,6 +312,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             relay_reads.append(req.headers.get("Range"))
             return web.FileResponse(clip, headers={"Content-Type": "video/mp4", "Content-Disposition": "inline"})
         if path.endswith("/Venaryo/Prepare") and body.get("VenaryoDirectRelay") is True:
+            raise web.HTTPNotFound()
+        if ranked_startup and path.endswith("/Venaryo/Prepare"):
+            ranked_prepare.append(bool(body.get("VenaryoAutomaticMediated")))
             raise web.HTTPNotFound()
         if path.endswith("/Venaryo/Prepare") and body.get("VenaryoAutomaticMediated"):
             sid = SOURCES["prepared"]
@@ -398,11 +419,16 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             assert name in {f"header{i}.ts" for i in range(4)}
             return web.FileResponse(clip.parent / name, headers={"Content-Type": "video/mp2t"})
         if path == "/System/Info":
-            return web.json_response({"VenaryoAutomaticMediated": True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
+            return web.json_response({"VenaryoAutomaticMediated": ranked_capability if ranked_startup else True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
         if path == "/Users/Me":
             return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": ({"SubtitleMode": "None"} if optional_subtitle_off else {}), "Policy": {}})
+        if ranked_startup and path == "/Shows/NextUp":
+            return web.json_response({"Items":[{**TITLE,"Type":"Episode","SeriesId":SERIES,"IndexNumber":1,"ParentIndexNumber":1}],"TotalRecordCount":1})
         if path.endswith("/Items") and req.query.get("Ids"):
-            return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
+            dto = TITLE
+            if ranked_startup:
+                dto = ({**TITLE,"Id":SERIES,"Type":"Series"} if req.query.get("Ids")==SERIES else {**TITLE,"Type":ranked_kind})
+            return web.json_response({"Items": [dto], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
                                       **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if (named_retry or running_renewal) else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if progress_watchdog else {})})
@@ -459,6 +485,45 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if ranked_startup:
+                for kind, capability in (("Episode", True), ("Movie", True), ("Movie", False)):
+                    # Separate local preferences, history and cached title metadata
+                    # for each case; the synthetic item ID is deliberately reused.
+                    await context.close()
+                    context = await browser.new_context()
+                    await context.add_init_script(init_script)
+                    ranked_kind = kind
+                    ranked_capability = capability
+                    ranked_reads.clear()
+                    ranked_prepare.clear()
+                    reports.clear()
+                    page = await launch(f"#/item/{SERIES if kind=='Episode' else ITEM}")
+                    availability = "ready" if capability else "native"
+                    await page.locator(f'button[data-venaryo-automatic="{availability}"]').first.click(timeout=10_000)
+                    try:
+                        await poll(lambda: bool(events("next", "")), 15)
+                        await page.wait_for_function("Array.from(document.querySelectorAll('video')).some(v => v.currentTime > .3 && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 0)", timeout=8_000)
+                    except Exception:
+                        print("Ranked fixture diagnostic:",kind,page.url,ranked_reads,ranked_prepare,[(k,b.get("MediaSourceId"),b.get("Event")) for k,b in reports],flush=True)
+                        raise
+                    assert "/media/invalid" in ranked_reads and "/media/next" in ranked_reads
+                    assert ranked_prepare.count(True)==(1 if kind=="Movie" and capability else 0),ranked_prepare
+                    assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["next"]]
+                    print("Verified ranked startup:",kind,"mediated capability",capability,"HTTP 503 then real decoded alternate",flush=True)
+                    await page.close()
+                await context.close()
+                context = await browser.new_context()
+                await context.add_init_script(init_script)
+                ranked_reads.clear()
+                page=await launch(play("invalid"))
+                await poll(lambda:"/media/invalid" in ranked_reads)
+                await page.wait_for_function("document.querySelector('video')?.error?.code === 4",timeout=10_000)
+                await asyncio.sleep(2)
+                assert "/media/next" not in ranked_reads
+                await page.close()
+                await browser.close()
+                print("Verified explicit source stays named after terminal HTTP failure.",flush=True)
+                return
             if prepared_stall:
                 page = await launch(f"#/item/{ITEM}")
                 await page.locator('button[data-venaryo-automatic="ready"]').first.click(timeout=10_000)
@@ -889,6 +954,7 @@ if __name__ == "__main__":
     parser.add_argument("--managed-stall", action="store_true", help="Run growing managed VOD stall and single-slot recovery")
     parser.add_argument("--prepared-stall", action="store_true", help="Run silent prepared VOD stall to same-source native recovery")
     parser.add_argument("--running-renewal", action="store_true", help="Run exact HLS descriptor renewal during playback")
+    parser.add_argument("--ranked-startup", action="store_true", help="Run ranked native movie/episode startup failure and explicit-source isolation")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -912,6 +978,6 @@ if __name__ == "__main__":
         if args.persistent_stall or args.prepared_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal, args.ranked_startup))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal and not args.ranked_startup:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

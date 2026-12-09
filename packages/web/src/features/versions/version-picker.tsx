@@ -233,16 +233,22 @@ export function VersionPickerProvider({
         party.state()?.status !== 'live'
       ) {
         if (
-          latest.current.automaticAvailable &&
           !last &&
           startMs === 0 &&
           !playlist &&
-          item.Type === 'Movie' &&
+          (item.Type === 'Movie' || item.Type === 'Episode') &&
           currentHost().name === 'browser' &&
           chosenPlayer().kind === 'app' &&
+          !!firstPartyBase(latest.current.base, window.location.href) &&
           settings.player.quality.read() === 0
         ) {
-          stageVenaryoAutomaticIntent(item.Id!, latest.current.client);
+          // Native startup recovery belongs to the explicit Play action,
+          // even if automatic mediated preparation is unavailable or declined.
+          stageVenaryoAutomaticIntent(
+            item.Id!,
+            latest.current.client,
+            item.Type === 'Movie' && latest.current.automaticAvailable
+          );
         }
         navigate(to.play(item.Id!, last?.id ?? '', startMs, playlist), {
           replace,

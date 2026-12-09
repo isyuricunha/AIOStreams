@@ -21,6 +21,14 @@ test('only a transient actual play intent is consumed exactly once', () => {
   assert.equal(takeVenaryoAutomaticIntent(selection), undefined);
 });
 
+test('native ranked actions do not require mediated preparation', () => {
+  stageVenaryoAutomaticIntent(selection.itemId, viewer, false);
+  const intent = takeVenaryoAutomaticIntent(selection);
+  assert.equal(intent?.viewer, viewer);
+  assert.equal(intent?.prepareMediated, false);
+  assert.equal(takeVenaryoAutomaticIntent(selection), undefined);
+});
+
 test('explicit named playback, resume, playlist and changed target cannot consume an automatic intent', () => {
   for (const invalid of [
     { itemId: 'different' },
@@ -234,7 +242,12 @@ test('unowned, expired and invalid starts never ask for candidates', async () =>
 test('a valid late same-player retry uses the exact source and position once', () => {
   // The original entry handoff expired long ago. The accepted action owns
   // this retry for as long as this exact player still has that action.
-  const prior = { itemId: selection.itemId, viewer, expiresAt: -10_000 };
+  const prior = {
+    itemId: selection.itemId,
+    viewer,
+    prepareMediated: true,
+    expiresAt: -10_000,
+  };
   const resumes: [string, number, boolean][] = [];
   const retry = makeVenaryoNativeRetry(
     prior,
@@ -250,7 +263,12 @@ test('a valid late same-player retry uses the exact source and position once', (
 });
 
 test('coincident manual or later automatic playback cannot consume an old same-player retry', () => {
-  const prior = { itemId: selection.itemId, viewer, expiresAt: -10_000 };
+  const prior = {
+    itemId: selection.itemId,
+    viewer,
+    prepareMediated: true,
+    expiresAt: -10_000,
+  };
   const retryFrom = (current: typeof prior | undefined) =>
     makeVenaryoNativeRetry(
       prior,

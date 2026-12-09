@@ -2,14 +2,24 @@
 export interface VenaryoAutomaticIntent {
   readonly itemId: string;
   readonly viewer: object;
+  readonly prepareMediated: boolean;
   readonly expiresAt: number;
 }
 
 let pending: VenaryoAutomaticIntent | undefined;
 const HANDOFF_MS = 2_000;
 
-export function stageVenaryoAutomaticIntent(itemId: string, viewer: object) {
-  pending = { itemId, viewer, expiresAt: performance.now() + HANDOFF_MS };
+export function stageVenaryoAutomaticIntent(
+  itemId: string,
+  viewer: object,
+  prepareMediated = true
+) {
+  pending = {
+    itemId,
+    viewer,
+    prepareMediated,
+    expiresAt: performance.now() + HANDOFF_MS,
+  };
 }
 
 export function takeVenaryoAutomaticIntent({

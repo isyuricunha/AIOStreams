@@ -373,11 +373,12 @@ export function PlayerPage({
     !instead &&
     !restart &&
     !local;
-  const negotiatingEntry = selectedByUser && !item.data && !item.error;
+  const preparingMediated = selectedByUser && venaryoAutomatic?.prepareMediated;
+  const negotiatingEntry = preparingMediated && !item.data && !item.error;
   const automatic = useAutomaticVenaryoPlayback(
     client,
     itemId,
-    (selectedByUser && item.data?.Type === 'Movie') ||
+    (preparingMediated && item.data?.Type === 'Movie') ||
       (!!playing?.venaryoPrepared && venaryoAutomatic?.viewer === client)
   );
   const prepared = automatic.lease;
@@ -396,7 +397,6 @@ export function PlayerPage({
     playing,
     selectedByUser,
     venaryoAutomatic,
-    attemptedMediatedSourceId,
     infoOptions,
   });
   const [onAutomaticTerminalUnplayable] = React.useState(() =>
@@ -407,14 +407,14 @@ export function PlayerPage({
         return !!(
           here.selectedByUser &&
           !here.mini &&
-          here.playing?.item.Type === 'Movie' &&
+          (here.playing?.item.Type === 'Movie' ||
+            here.playing?.item.Type === 'Episode') &&
           !here.playing.launched &&
           !here.playing.local &&
           !here.playing.engine &&
           !here.playing.youTube &&
           !here.playing.source.IsInfiniteStream &&
           here.venaryoAutomatic &&
-          here.attemptedMediatedSourceId &&
           current?.venaryoAutomatic === here.venaryoAutomatic &&
           settings.player.quality.read() === 0
         );
@@ -638,9 +638,7 @@ export function PlayerPage({
             onQuality={changeQuality}
             attemptedMediatedSourceId={attemptedMediatedSourceId}
             onAutomaticTerminalUnplayable={
-              selectedByUser && attemptedMediatedSourceId
-                ? onAutomaticTerminalUnplayable
-                : undefined
+              selectedByUser ? onAutomaticTerminalUnplayable : undefined
             }
             onNamedStartupRetry={canRetryNamed ? retryNamed : undefined}
             allowPersistentStallFailover={
