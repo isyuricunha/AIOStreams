@@ -58,11 +58,12 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False, ranked_startup=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False, ranked_startup=False, alternate_audio=False):
     reports = []
     ranked_kind = "Movie"
     ranked_capability = True
     ranked_status = 503
+    alternate_reads = []
     ranked_prepare = []
     ranked_reads = []
     unblock = asyncio.Event()
@@ -166,6 +167,14 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             alternate_requests.append(req.headers.get("Range"))
             stall_release.set()
             return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
+        if alternate_audio and path.startswith("/media/audio/"):
+            name = path.removeprefix("/media/audio/")
+            allowed = {"master.m3u8", "picture.m3u8", "english.m3u8", "portuguese.m3u8"}
+            allowed.update(f"{track}{i}.ts" for track in ("picture", "english", "portuguese") for i in range(25))
+            if name not in allowed:
+                raise web.HTTPNotFound()
+            alternate_reads.append(name)
+            return web.FileResponse(clip.parent / name, headers={"Content-Type": "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t", "Cache-Control": "no-store"})
         if ranked_startup and path in ("/media/invalid", "/media/next"):
             ranked_reads.append(path)
             if path.endswith("/invalid"):
@@ -224,6 +233,12 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
                                               "ErrorCode": "NoCompatibleStream",
                                               **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
+            if alternate_audio:
+                return web.json_response({"PlaySessionId":"alternate-audio-session","MediaSources":[{
+                    "Id":SOURCES["native"],"Name":"Alternate audio","Type":"Default","Protocol":"Http",
+                    "Container":"m3u8","IsRemote":True,"SupportsDirectPlay":True,"SupportsTranscoding":False,
+                    "Path":origin+"/media/audio/master.m3u8","MediaStreams":[],"RunTimeTicks":200_000_000
+                }]})
             if ranked_startup:
                 def ranked_version(case):
                     return {"Id":SOURCES[case],"Name":case,"Type":"Default","Protocol":"Http",
@@ -432,7 +447,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({"Items": [dto], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if (named_retry or running_renewal) else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if progress_watchdog else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if (named_retry or running_renewal) else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if (progress_watchdog or alternate_audio) else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -486,6 +501,75 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if alternate_audio:
+                # Chromium can advertise native HLS but not expose its AudioTrackList.
+                # Exercise the actual MSE renderer on a browser capability profile
+                # without native HLS; media requests, decode and switching are real.
+                await context.add_init_script(r"""(() => {
+                    const original=HTMLMediaElement.prototype.canPlayType;
+                    HTMLMediaElement.prototype.canPlayType=function(type) {
+                        if (/^(application\/vnd\.apple\.mpegurl|application\/x-mpegurl)$/i.test(type)) return '';
+                        return original.call(this,type);
+                    };
+                })()""")
+                page=await context.new_page()
+                page_errors=[]
+                page.on("pageerror",lambda exc:page_errors.append(str(exc)))
+                await page.goto(origin+"/jellyfin/web/"+play("native"),wait_until="domcontentloaded")
+                try:
+                    await page.wait_for_function("""() => {
+                        const v=document.querySelector('video');
+                        return v?.currentTime > 0.6 && v.videoWidth > 0 && v.webkitAudioDecodedByteCount > 0;
+                    }""", timeout=15_000)
+                except Exception:
+                    print("Alternate audio diagnostic:",page.url,await page.locator("body").inner_text(),alternate_reads,page_errors,await page.evaluate("""()=>Array.from(document.querySelectorAll('video'),v=>({time:v.currentTime,src:v.currentSrc,width:v.videoWidth,ready:v.readyState,error:v.error?.code,audio:v.webkitAudioDecodedByteCount}))"""),flush=True)
+                    raise
+                assert await page.evaluate("document.querySelector('video').currentSrc.startsWith('blob:')")
+                assert "english.m3u8" in alternate_reads, alternate_reads
+                # The two synthetic renditions carry distinct tones. Verify
+                # what the media element actually outputs, not just downloads.
+                await page.evaluate("""async () => {
+                    const el = document.querySelector('video');
+                    const audio = new AudioContext();
+                    const input = audio.createMediaElementSource(el);
+                    const analyser = audio.createAnalyser();
+                    analyser.fftSize = 4096;
+                    analyser.smoothingTimeConstant = 0;
+                    input.connect(analyser);
+                    analyser.connect(audio.destination);
+                    await audio.resume();
+                    window.fixtureAudio = {audio, analyser};
+                    window.fixturePeak = () => {
+                        const data = new Float32Array(analyser.frequencyBinCount);
+                        analyser.getFloatFrequencyData(data);
+                        let max = -Infinity, index = 0;
+                        for (let i = 1; i < data.length; i++) {
+                            if (data[i] > max) { max = data[i]; index = i; }
+                        }
+                        return max > -65 ? index * audio.sampleRate / analyser.fftSize : 0;
+                    };
+                }""")
+                await page.wait_for_function("Math.abs(window.fixturePeak()-440)<30",timeout=8000)
+                before=await page.evaluate("document.querySelector('video').currentTime")
+                await page.mouse.move(400, 500)
+                try:
+                    await page.locator('button[data-name="audio"]:visible').first.click(timeout=5000,force=True)
+                except Exception:
+                    print("Audio control diagnostic:",page.url,alternate_reads,await page.locator("body").inner_text(),await page.evaluate("()=>Array.from(document.querySelectorAll('button'),b=>[b.getAttribute('data-name'),b.getAttribute('aria-label')]).filter(x=>x[0]||x[1])"),flush=True)
+                    raise
+                await page.locator('[data-ui="player-menu-item"]').filter(has_text="Português").click(timeout=5000)
+                await poll(lambda: "portuguese.m3u8" in alternate_reads, 12)
+                await poll(lambda: any(n.startswith("portuguese") and n.endswith(".ts") for n in alternate_reads), 12)
+                await page.wait_for_function("(before)=>document.querySelector('video')?.currentTime > before+2", arg=before, timeout=15_000)
+                await page.wait_for_function("Math.abs(window.fixturePeak()-880)<30",timeout=10000)
+                audio=await page.evaluate("document.querySelector('video').webkitAudioDecodedByteCount")
+                assert audio > 0
+                peak=await page.evaluate("window.fixturePeak()")
+                print("Verified alternate audio: real HLS video, AAC decode and audible signal changed from 440 Hz to",round(peak,1),"Hz via the audio menu.",flush=True)
+                await page.evaluate("window.fixtureAudio.audio.close()")
+                await page.close()
+                await browser.close()
+                return
             if ranked_startup:
                 for kind, capability, status in (("Episode", True, 503), ("Movie", True, 404), ("Movie", False, 429)):
                     # Separate local preferences, history and cached title metadata
@@ -958,6 +1042,7 @@ if __name__ == "__main__":
     parser.add_argument("--prepared-stall", action="store_true", help="Run silent prepared VOD stall to same-source native recovery")
     parser.add_argument("--running-renewal", action="store_true", help="Run exact HLS descriptor renewal during playback")
     parser.add_argument("--ranked-startup", action="store_true", help="Run ranked native movie/episode startup failure and explicit-source isolation")
+    parser.add_argument("--alternate-audio", action="store_true", help="Exercise real HLS alternate audio playback and track switching")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -980,7 +1065,18 @@ if __name__ == "__main__":
             ],check=True)
         if args.persistent_stall or args.prepared_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
+        if args.alternate_audio:
+            for track, frequency in (("picture", None), ("english", 440), ("portuguese", 880)):
+                inputs = ["-f","lavfi","-i","testsrc2=size=160x96:rate=12"] if frequency is None else ["-f","lavfi","-i",f"sine=frequency={frequency}:sample_rate=48000"]
+                codec = ["-c:v","libx264","-profile:v","high","-level:v","3.0","-g","12","-keyint_min","12","-sc_threshold","0","-pix_fmt","yuv420p","-an"] if frequency is None else ["-c:a","aac","-b:a","96k","-vn"]
+                subprocess.run(["ffmpeg","-v","error",*inputs,"-t","20",*codec,"-f","hls","-hls_time","1","-hls_playlist_type","vod","-hls_segment_filename",str(tmp/(track+"%d.ts")),str(tmp/(track+".m3u8"))],check=True)
+            (tmp/"master.m3u8").write_text(
+                '#EXTM3U\n#EXT-X-VERSION:3\n'
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"\n'
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Português",LANGUAGE="pt-BR",DEFAULT=NO,AUTOSELECT=YES,URI="portuguese.m3u8"\n'
+                '#EXT-X-STREAM-INF:BANDWIDTH=350000,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=160x96,AUDIO="sound"\npicture.m3u8\n',
+                encoding="utf-8")
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal, args.ranked_startup))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal and not args.ranked_startup:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal, args.ranked_startup, args.alternate_audio))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal and not args.ranked_startup and not args.alternate_audio:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

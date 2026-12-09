@@ -45,7 +45,7 @@ export async function canLoadGrowingVod(): Promise<boolean> {
   )
     return false;
   try {
-    const { default: Hls } = await import('hls.js/light');
+    const { default: Hls } = await import('hls.js');
     return Hls.isSupported();
   } catch {
     return false;

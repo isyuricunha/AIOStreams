@@ -7,6 +7,7 @@ import {
 } from './startup-diagnostic.js';
 import { t } from '@lingui/core/macro';
 import type React from 'react';
+import type HlsRenderer from 'hls.js';
 import { currentHost } from '@/lib/hosts';
 import type { VideoFit } from '@/lib/settings';
 import {
@@ -64,9 +65,10 @@ async function openHls(
   current: () => boolean,
   failed: (error: string, diagnostic: StartupDiagnostic) => void,
   observePlaylist: (live: boolean, durationSeconds: number) => void,
-  signal: AbortSignal
-): Promise<{ destroy(): void } | null> {
-  const Hls = await import('hls.js/light').then(
+  signal: AbortSignal,
+  onAudioTracks: (renderer: HlsRenderer | null) => void
+): Promise<HlsRenderer | null> {
+  const Hls = await import('hls.js').then(
     ({ default: renderer }) => renderer,
     () => undefined
   );
@@ -87,7 +89,30 @@ async function openHls(
       return null;
     }
   }
-  const hls = new Hls(config);
+  // Keep the existing subtitle, interstitial and protected-media policies.
+  // Only enable the extra demuxing and audio rendition controllers needed
+  // for ordinary multi-rendition HLS playback.
+  const hls = new Hls({
+    ...config,
+    subtitleTrackController: undefined,
+    subtitleStreamController: undefined,
+    timelineController: undefined,
+    emeEnabled: false,
+    emeController: undefined,
+    cmcdController: undefined,
+    interstitialsController: undefined,
+    contentSteeringController: undefined,
+    iframeController: undefined,
+    enableWebVTT: false,
+    enableIMSC1: false,
+    enableCEA708Captions: false,
+  });
+  const reportAudio = () => {
+    if (current() && !signal.aborted) onAudioTracks(hls);
+  };
+  hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, reportAudio);
+  hls.on(Hls.Events.AUDIO_TRACK_SWITCHING, reportAudio);
+  hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, reportAudio);
   hls.on(Hls.Events.ERROR, (_, data) => {
     if (current() && data.fatal)
       failed(streamStopped(), hlsDiagnostic(data.type, data.response?.code));
@@ -103,7 +128,10 @@ async function openHls(
     return hls;
   } catch {
     hls.destroy();
-    if (current()) failed(browserCannot(), hlsDiagnostic('otherError'));
+    if (current() && !signal.aborted) {
+      onAudioTracks(null);
+      failed(browserCannot(), hlsDiagnostic('otherError'));
+    }
     return null;
   }
 }
@@ -212,8 +240,14 @@ export function videoEngine(
     let stopOwnText = () => {};
     let detach = () => {};
     let setIntent: ((paused: boolean) => void) | undefined;
-    let hls: { destroy(): void } | null = null;
+    let hls: HlsRenderer | null = null;
+    let hlsAudio: HlsRenderer | null = null;
+    // Rendition IDs are scoped to the advertised group. An ordinal alone
+    // could select a different language after an adaptive level change.
+    const renditionId = (track: { groupId: string; id: number }) =>
+      JSON.stringify(['hls-audio', track.groupId, track.id]);
     const dropHls = () => {
+      hlsAudio = null;
       hls?.destroy();
       hls = null;
     };
@@ -296,14 +330,26 @@ export function videoEngine(
     const listTracks = () => {
       const audio = video.current && audioTracksOf(video.current);
       const audioTracks = audio ? listed(audio) : [];
+      const renditions = hlsAudio?.audioTracks ?? [];
+      const audioEntries: EngineTrack[] = renditions.length
+        ? renditions.map((track, i) => ({
+            id: renditionId(track),
+            type: 'audio',
+            label: ownTrackLabel(track.name, track.lang, i + 1),
+            lang: track.lang,
+            title: track.name,
+            default: track.default,
+            codec: track.audioCodec,
+          }))
+        : audioTracks.map((t, i) => ({
+            id: String(i),
+            type: 'audio',
+            label: ownTrackLabel(t.label, t.language, i + 1),
+            lang: t.language,
+            title: t.label,
+          }));
       const tracks: EngineTrack[] = [
-        ...audioTracks.map((t, i) => ({
-          id: String(i),
-          type: 'audio' as const,
-          label: ownTrackLabel(t.label, t.language, i + 1),
-          lang: t.language,
-          title: t.label,
-        })),
+        ...audioEntries,
         ...ownTracks.map(ownSubtitleTrack),
         ...files.map(({ id, label }) => ({
           id,
@@ -313,8 +359,10 @@ export function videoEngine(
         })),
       ];
       emit({ type: 'tracks', tracks });
-      const on = audioTracks.findIndex((t) => t.enabled);
-      set({ audio: on < 0 ? null : String(on) });
+      const on = renditions.length
+        ? (hlsAudio?.audioTrack ?? -1)
+        : audioTracks.findIndex((t) => t.enabled);
+      set({ audio: audioEntries[on]?.id ?? null });
     };
     const onTrackLoad = () => {
       placeCues();
@@ -636,7 +684,11 @@ export function videoEngine(
               timeline.observePlaylist(live, durationSeconds);
               reportDuration();
             },
-            opening.signal
+            opening.signal,
+            (renderer) => {
+              hlsAudio = renderer;
+              listTracks();
+            }
           ).then((opened) => {
             if (file === next) {
               hls = opened;
@@ -682,6 +734,16 @@ export function videoEngine(
         if (video.current) video.current.playbackRate = rate;
       },
       setAudio(id) {
+        if (hlsAudio?.audioTracks.length) {
+          const index = hlsAudio.audioTracks.findIndex(
+            (track) => renditionId(track) === id
+          );
+          if (index >= 0) {
+            hlsAudio.audioTrack = index;
+            set({ audio: id });
+          }
+          return;
+        }
         const audio = video.current && audioTracksOf(video.current);
         if (!audio) return;
         listed(audio).forEach((t, i) => (t.enabled = String(i) === id));

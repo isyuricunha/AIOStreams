@@ -22,7 +22,7 @@ On a development host with FFmpeg, OpenSSL, Chromium, Playwright and aiohttp,
 build the web workspace and run:
 
 ```sh
-pnpm -F web build
+pnpm -F @aiostreams/web build
 python -B .github/scripts/test-venaryo-browser-startup.py --ranked-startup
 ```
 
@@ -35,3 +35,34 @@ Run the script without the option for the existing broader playback regression.
 
 A fixture pass does not establish the availability of any external addon,
 authorize access to remote media, or replace acceptance on a deployed instance.
+
+## Alternate HLS audio
+
+The Media Source Extensions (MSE) renderer uses the installed full HLS.js
+build, which includes alternate audio rendition controllers. The audio menu
+lists the active rendition group and uses group-scoped track identifiers rather
+than an ordinal shared across unrelated groups. The ordinary native HLS path
+remains unchanged: native browsers may support HLS playback without exposing
+the AudioTrackList API. The player does not force MSE for every native-capable
+browser or remote origin.
+
+This change does not enable protected-media playback, interstitial processing,
+content steering, CMCD reporting or HLS subtitle controllers. Existing subtitle
+and external-player policies continue to apply.
+
+```sh
+python -B .github/scripts/test-venaryo-browser-startup.py --alternate-audio
+```
+
+The fixture generates independent H.264 video and two AAC audio renditions
+(440 Hz and 880 Hz). It overrides only the browser's native HLS capability
+advertisement to exercise MSE on browsers that would otherwise select native
+HLS. Real HTTPS manifests, segments, video frames, AAC decoding and the audio
+menu are used. A Web Audio analyser verifies that the media element actually
+outputs the second tone after selection. This is not a test of a physical
+speaker or of every remote provider.
+
+Do not infer that a silent remote MP4 contains no audio based only on a
+Chromium decoded-byte counter. Codec and track facts require bounded,
+authorized inspection of the actual representation. A positive decoded-byte
+count alone does not establish audible content or the intended language.

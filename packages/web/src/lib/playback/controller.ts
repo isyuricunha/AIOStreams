@@ -75,7 +75,10 @@ export type PlayerFeature =
 
 /** Engines that list a file's audio tracks let the page's own video switch them. */
 export const browserFeatures: readonly PlayerFeature[] = [
-  ...('audioTracks' in HTMLMediaElement.prototype ? ['audio' as const] : []),
+  ...('audioTracks' in HTMLMediaElement.prototype ||
+  typeof MediaSource !== 'undefined'
+    ? ['audio' as const]
+    : []),
   ...(document.pictureInPictureEnabled ? ['pictureInPicture' as const] : []),
 ];
 
