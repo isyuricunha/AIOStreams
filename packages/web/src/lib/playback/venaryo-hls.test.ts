@@ -713,3 +713,27 @@ test('relay-only clients retain the existing protocol without the preferred-rela
   assert.equal((await io.calls[1].json()).VenaryoDirectRelay, true);
   await handle?.close();
 });
+
+test('running audio repair negotiates its own capability and never requests a relay', async () => {
+  for (const advertised of [false, true]) {
+    const io = harness((request) =>
+      request.method === 'GET'
+        ? Response.json({ VenaryoWebHls: true, VenaryoAudioRepair: advertised })
+        : request.method === 'POST'
+          ? reply()
+          : new Response(null, { status: 204 })
+    );
+    const handle = await openVenaryoHls({ ...initial, audioRepair: true }, io);
+    if (advertised) {
+      assert.ok(handle);
+      const body = await io.calls[1].json();
+      assert.equal(body.VenaryoAudioRepair, true);
+      assert.equal(body.MediaSourceId, sourceId);
+      assert.equal(body.VenaryoDirectRelay, undefined);
+      await handle.close();
+    } else {
+      assert.equal(handle, undefined);
+      assert.equal(io.calls.length, 1);
+    }
+  }
+});

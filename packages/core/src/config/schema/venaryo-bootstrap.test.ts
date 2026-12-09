@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { rootCertificates } from 'node:tls';
 import { cleanEnv, type RequiredValidatorSpec } from 'envalid';
 import {
   venaryoConcurrentWorkers,
@@ -243,6 +244,8 @@ test('native processing defaults enable all modes without static source grants',
   delete env.VENARYO_AUTO_MEDIATED_SELECTION_ENABLED;
   delete env.VENARYO_HTTP_PLAYBACK_ORIGINS;
   delete env.VENARYO_SOFTWARE_TRANSCODE_MODES;
+  delete env.VENARYO_FFMPEG_MAX_INPUT_BYTES;
+  delete env.VENARYO_FFMPEG_MAX_OUTPUT_BYTES;
   const result = spawnSync(
     process.execPath,
     [
@@ -252,7 +255,7 @@ test('native processing defaults enable all modes without static source grants',
       './test/setup.ts',
       '--input-type=module',
       '-e',
-      'import dotenv from "dotenv"; dotenv.config = () => ({}); const { bootstrap } = await import("./src/config/bootstrap.ts"); console.log(JSON.stringify([bootstrap.venaryoPlayback.enabled, bootstrap.venaryoPlayback.origins, bootstrap.venaryoAutoMediatedSelectionEnabled, bootstrap.venaryoSoftwareTranscode.modes]));',
+      'import dotenv from "dotenv"; dotenv.config = () => ({}); const { bootstrap } = await import("./src/config/bootstrap.ts"); console.log(JSON.stringify([bootstrap.venaryoPlayback.enabled, bootstrap.venaryoPlayback.origins, bootstrap.venaryoAutoMediatedSelectionEnabled, bootstrap.venaryoSoftwareTranscode.modes, bootstrap.venaryoPlayback.maxInputBytes, bootstrap.venaryoPlayback.maxOutputBytes]));',
     ],
     { env, encoding: 'utf8', timeout: 10000 }
   );
@@ -262,5 +265,20 @@ test('native processing defaults enable all modes without static source grants',
     [],
     true,
     ['audio-only', 'video-only', 'full'],
+    8 * 1024 ** 3,
+    6 * 1024 ** 3,
   ]);
+});
+
+test('accepts a single explicit public-direct CA only at the standard HTTPS origin', () => {
+  const tlsCa = rootCertificates[0];
+  const scoped = { ...valid, credentialScope: 'public-direct', tlsCa };
+  assert.equal(grants([scoped])[0].tlsCa, tlsCa);
+  for (const input of [
+    { ...scoped, credentialScope: 'private-sidecar' },
+    { ...scoped, origin: 'https://media.example.com:8443' },
+    { ...scoped, tlsCa: 'invalid' },
+    { ...scoped, tlsCa: tlsCa + '\n' + tlsCa },
+  ])
+    assert.throws(() => grants([input]));
 });

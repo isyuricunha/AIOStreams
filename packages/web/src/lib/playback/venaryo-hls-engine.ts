@@ -9,12 +9,19 @@ type Prepare = (
   file: EngineFile,
   signal: AbortSignal,
   onLeaseFailure: () => void,
-  skipRelay?: boolean
+  skipRelay?: boolean,
+  audioRepair?: boolean
 ) => Promise<VenaryoHlsPlayback | undefined>;
 
 interface Attempt {
   file: EngineFile;
-  phase: 'original' | 'opening' | 'remux' | 'proxy' | 'failed';
+  phase:
+    'original' | 'opening' | 'audio-opening' | 'remux' | 'proxy' | 'failed';
+  audioTried?: true;
+  audioRestore?: true;
+  subtitle?: string | null;
+  tracksUnsafe?: boolean;
+  rate?: number;
   tried: boolean;
   started: boolean;
   seekRequested?: true;
@@ -72,6 +79,16 @@ export function venaryoHlsFallback(
       attempt.phase = 'failed';
       engine.close();
       release(attempt);
+      if (attempt.audioRestore && !attempt.started) {
+        // A failed optional repair must not strand a previously playing video.
+        attempt.audioRestore = undefined;
+        attempt.phase = 'original';
+        attempt.started = true;
+        attempt.abort = new AbortController();
+        engine.load(attempt.file);
+        if (attempt.rate !== undefined) engine.setRate?.(attempt.rate);
+        return;
+      }
       if (attempt.started) {
         // Native failover can use the last reported position; preflight never
         // advances to another source of its own.
@@ -198,17 +215,152 @@ export function venaryoHlsFallback(
       void open(attempt, attempt.unsupported, true);
     }
 
+    function cancelAudio(attempt: Attempt) {
+      if (attempt.phase !== 'audio-opening') return;
+      attempt.phase = 'original';
+      release(attempt);
+      attempt.abort = new AbortController();
+    }
+
+    async function repairAudio(attempt: Attempt) {
+      const signal = attempt.abort.signal;
+      let playback: VenaryoHlsPlayback | undefined;
+      try {
+        if (retirement) await retirement;
+        if (current !== attempt || signal.aborted) return;
+        playback = await prepare(
+          attempt.file,
+          signal,
+          () => {
+            if (signal.aborted) return;
+            if (attempt.phase === 'audio-opening') cancelAudio(attempt);
+            else
+              failed(attempt, undefined, {
+                reason: 'hls-lease-renewal-failed',
+              });
+          },
+          true,
+          true
+        );
+      } catch {
+        // Advisory repair failure keeps the original renderer.
+      }
+      if (
+        current !== attempt ||
+        attempt.phase !== 'audio-opening' ||
+        signal.aborted
+      ) {
+        void playback?.close();
+        return;
+      }
+      if (
+        !playback ||
+        playback.delivery === 'proxy' ||
+        !playback.runtimeTicks
+      ) {
+        void playback?.close();
+        cancelAudio(attempt);
+        return;
+      }
+      attempt.phase = 'remux';
+      attempt.audioRestore = true;
+      attempt.started = false;
+      attempt.remux = playback;
+      // The original may have advanced during preparation. Start from the
+      // latest reported position, not the initial observation.
+      attempt.unsupported = {
+        type: 'unplayable',
+        reason: 'audio-decode-unobserved',
+        positionMs: attempt.file.startMs,
+      };
+      engine.load({
+        ...attempt.file,
+        paused: false,
+        url: playback.url,
+        headers: undefined,
+        progressiveVodHls: true,
+        source: {
+          ...attempt.file.source,
+          Container: 'ts',
+          RunTimeTicks: playback.runtimeTicks,
+        },
+      });
+    }
+
     const engine = inner((event) => {
       const attempt = current;
       if (!attempt || attempt.phase === 'failed') return;
+      if (event.type === 'audio-decode-unobserved') {
+        if (
+          attempt.phase === 'original' &&
+          attempt.started &&
+          !attempt.audioTried &&
+          !attempt.file.paused &&
+          !attempt.file.source.IsInfiniteStream &&
+          !attempt.file.source.VenaryoRequiresMediation &&
+          !attempt.file.progressiveVodHls &&
+          !attempt.tracksUnsafe &&
+          !attempt.subtitle &&
+          attempt.file.subtitles.length === 0 &&
+          (attempt.rate ?? 1) === 1 &&
+          attempt.file.volume?.muted === false &&
+          attempt.file.volume.volume > 0 &&
+          Number.isFinite(event.positionMs) &&
+          event.positionMs >= 0
+        ) {
+          attempt.audioTried = true;
+          attempt.phase = 'audio-opening';
+          attempt.file = { ...attempt.file, startMs: event.positionMs };
+          void repairAudio(attempt);
+        }
+        return;
+      }
+      if (event.type === 'tracks') {
+        attempt.tracksUnsafe =
+          event.tracks.filter((track) => track.type === 'audio').length > 1 ||
+          event.tracks.some((track) => track.type === 'subtitle');
+        if (attempt.tracksUnsafe) cancelAudio(attempt);
+      }
+      if (event.type === 'position' && event.positionMs !== undefined) {
+        if (attempt.phase === 'audio-opening')
+          attempt.file = { ...attempt.file, startMs: event.positionMs };
+      }
+      if (event.type === 'state') {
+        const { paused, muted, volume, rate, subtitle } = event.state;
+        if (paused !== undefined) attempt.file = { ...attempt.file, paused };
+        if (
+          attempt.file.volume &&
+          (muted !== undefined || volume !== undefined)
+        )
+          attempt.file = {
+            ...attempt.file,
+            volume: {
+              muted: muted ?? attempt.file.volume.muted,
+              volume: volume ?? attempt.file.volume.volume,
+            },
+          };
+        if (rate !== undefined) attempt.rate = rate;
+        if (subtitle !== undefined) attempt.subtitle = subtitle;
+        if (
+          paused ||
+          muted ||
+          volume === 0 ||
+          (rate !== undefined && rate !== 1) ||
+          subtitle
+        )
+          cancelAudio(attempt);
+      }
+      if (event.type === 'ended') cancelAudio(attempt);
       if (event.type === 'state' && event.state.started) {
         attempt.started = true;
+        attempt.audioRestore = undefined;
         if (attempt.phase === 'opening') {
           attempt.phase = 'original';
           release(attempt);
         }
       }
       if (event.type === 'unplayable' || event.type === 'failed') {
+        cancelAudio(attempt);
         if (attempt.phase === 'opening') return;
         if (attempt.phase === 'remux') return failed(attempt, event);
         if (attempt.phase === 'proxy') {
@@ -305,23 +457,47 @@ export function venaryoHlsFallback(
         if (held) release(held);
       },
       setPaused(paused) {
-        update({ paused });
+        if (current) cancelAudio(current);
+        if (current) current.file = { ...current.file, paused };
         engine.setPaused(paused);
       },
       seek(startMs, snapMs) {
+        if (current) cancelAudio(current);
+        if (current?.audioRestore) current.file = { ...current.file, startMs };
         if (update({ startMs }) && current) current.seekRequested = true;
         engine.seek(startMs, snapMs);
       },
       setSubtitles(subtitles) {
-        update({ subtitles });
+        if (current) cancelAudio(current);
+        if (current) current.file = { ...current.file, subtitles };
         engine.setSubtitles(subtitles);
       },
       setVolume(volume, muted) {
-        if (current?.file.volume) update({ volume: { volume, muted } });
+        if (current) cancelAudio(current);
+        if (current?.file.volume)
+          current.file = { ...current.file, volume: { volume, muted } };
         engine.setVolume(volume, muted);
       },
+      setAudio(id) {
+        if (current) cancelAudio(current);
+        engine.setAudio(id);
+      },
+      setSubtitle(id) {
+        if (current) {
+          cancelAudio(current);
+          current.subtitle = id;
+        }
+        engine.setSubtitle(id);
+      },
+      setRate(rate) {
+        if (current) {
+          cancelAudio(current);
+          current.rate = rate;
+        }
+        engine.setRate?.(rate);
+      },
       setSubtitleDelay(subtitleDelayMs) {
-        update({ subtitleDelayMs });
+        if (current) current.file = { ...current.file, subtitleDelayMs };
         engine.setSubtitleDelay?.(subtitleDelayMs);
       },
     };

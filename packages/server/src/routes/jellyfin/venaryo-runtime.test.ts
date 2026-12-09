@@ -545,6 +545,27 @@ describe('Venaryo server runtime composition', () => {
     expect(closed).toHaveBeenCalledOnce();
   });
 
+  it('admits a five GiB representation under the larger bounded input budget without reading the whole file', async () => {
+    const runtime = create({
+      ...config,
+      maxInputBytes: 8 * 1024 ** 3,
+      maxOutputBytes: 6 * 1024 ** 3,
+    })!;
+    const size = 5 * 1024 ** 3;
+    calls.openProgressiveReader.mockResolvedValueOnce({
+      size,
+      open: calls.read,
+    });
+    const lease = await runtime.openSource(source);
+    await lease.observe();
+    expect(calls.createExact).toHaveBeenCalledWith(
+      expect.objectContaining({ maxInputBytes: 24 * 1024 ** 2 })
+    );
+    expect(calls.read).not.toHaveBeenCalled();
+    expect(calls.start).not.toHaveBeenCalled();
+    await runtime.close();
+  });
+
   it('rejects oversized representations before exposing reads or starting work', async () => {
     const runtime = create({ ...config, maxInputBytes: 4096 })!;
     calls.openProgressiveReader.mockResolvedValueOnce({
@@ -552,7 +573,7 @@ describe('Venaryo server runtime composition', () => {
       open: calls.read,
     });
     await expect(runtime.openSource(source)).rejects.toMatchObject({
-      code: 'unsupported-source',
+      code: 'source-size-limit',
     });
     expect(calls.read).not.toHaveBeenCalled();
     expect(calls.start).not.toHaveBeenCalled();

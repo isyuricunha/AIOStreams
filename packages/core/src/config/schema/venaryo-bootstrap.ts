@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { posix } from 'node:path';
 import { EnvError, makeExactValidator } from 'envalid';
@@ -45,22 +46,46 @@ function exactHttpsOrigin(value: string): string | undefined {
 const scopeId = z
   .string()
   .refine((value) => value === value.trim() && SCOPE_ID.test(value));
-const originGrant = z.strictObject({
-  principalScope: scopeId,
-  credentialScope: scopeId,
-  origin: z
-    .string()
-    .max(266)
-    .transform((value, ctx) => {
-      const canonical = exactHttpsOrigin(value);
-      if (canonical) return canonical;
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Expected an exact HTTPS DNS origin',
-      });
-      return z.NEVER;
-    }),
-});
+const originGrant = z
+  .strictObject({
+    principalScope: scopeId,
+    credentialScope: scopeId,
+    origin: z
+      .string()
+      .max(266)
+      .transform((value, ctx) => {
+        const canonical = exactHttpsOrigin(value);
+        if (canonical) return canonical;
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Expected an exact HTTPS DNS origin',
+        });
+        return z.NEVER;
+      }),
+    tlsCa: z
+      .string()
+      .max(8192)
+      .refine((pem) => {
+        if (
+          !/^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$/.test(
+            pem
+          )
+        )
+          return false;
+        try {
+          new X509Certificate(pem);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .optional(),
+  })
+  .refine(
+    (grant) =>
+      !grant.tlsCa ||
+      (grant.credentialScope === 'public-direct' && !new URL(grant.origin).port)
+  );
 
 type OriginGrant = Readonly<z.output<typeof originGrant>>;
 const originGrants = z.array(originGrant).max(MAX_ORIGINS);
@@ -69,7 +94,7 @@ export const venaryoOriginGrants = makeExactValidator<readonly OriginGrant[]>(
   (input) => {
     const failure = () =>
       new EnvError(
-        'Expected at most 32 unique HTTPS origin grants with principalScope, credentialScope and origin only'
+        'Expected at most 32 unique HTTPS origin grants with principalScope, credentialScope, origin and optional public-direct tlsCa'
       );
     if (Buffer.byteLength(input, 'utf8') > MAX_ORIGIN_CONFIG_BYTES)
       throw failure();

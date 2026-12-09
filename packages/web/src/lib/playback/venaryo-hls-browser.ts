@@ -6,6 +6,7 @@ import { permitsOptionalSubtitleOmission } from './venaryo-subtitle-policy';
 import { openAutomaticVenaryoHls, openVenaryoHls } from './venaryo-hls';
 import { playsWithWebGpu } from './player-choice';
 import { venaryoHlsFallback } from './venaryo-hls-engine';
+import { canObserveMissingAudio } from './browser-media-evidence';
 
 /* eslint-disable lingui/no-unlocalized-strings -- codec and stream type identifiers */
 const NATIVE_HLS = 'application/vnd.apple.mpegurl';
@@ -80,7 +81,7 @@ export function venaryoBrowserPlayback(
 ): EngineFactory {
   return venaryoHlsFallback(
     browser,
-    async (file, signal, onLeaseFailure, skipRelay) => {
+    async (file, signal, onLeaseFailure, skipRelay, audioRepair) => {
       const el = video();
       if (
         !enabled ||
@@ -89,16 +90,18 @@ export function venaryoBrowserPlayback(
         file.source.Id === attemptedMediatedSourceId ||
         file.source.IsInfiniteStream ||
         file.source.RequiresOpening ||
-        signal.aborted
+        signal.aborted ||
+        (audioRepair && !canObserveMissingAudio(el))
       ) {
         return undefined;
       }
       const itemId = file.item.Id;
       if (!itemId) return undefined;
       // A single exact preparation chooses the least expensive supported lane.
-      const canRelay = !skipRelay && !!el.canPlayType(H264_AAC);
+      const canRelay = !audioRepair && !skipRelay && !!el.canPlayType(H264_AAC);
       const canConvert =
-        (!file.source.VenaryoRequiresMediation &&
+        (!audioRepair &&
+          !file.source.VenaryoRequiresMediation &&
           !!el.canPlayType(NATIVE_HLS) &&
           !!el.canPlayType(H264_AAC)) ||
         // Do not fetch a renderer chunk before negotiating original bytes.
@@ -108,16 +111,18 @@ export function venaryoBrowserPlayback(
       const directRelay = canRelay ? (canConvert ? 'prefer' : true) : undefined;
       const profile = canConvert ? await managedProfile(signal) : {};
       if (signal.aborted) return undefined;
-      return openVenaryoHls({
+      const playback = await openVenaryoHls({
         client,
         pageUrl: window.location.href,
         enabled: true,
         itemId,
         source: file.source,
         ...(directRelay && { directRelay }),
+        ...(audioRepair && { audioRepair: true }),
         deviceProfile: {
           ...profile,
-          ...(canConvert &&
+          ...(!audioRepair &&
+            canConvert &&
             permitsOptionalSubtitleOmission(
               file.prefs.SubtitleMode,
               file.source.MediaStreams ?? [],
@@ -137,6 +142,14 @@ export function venaryoBrowserPlayback(
         signal,
         onLeaseFailure,
       });
+      if (
+        audioRepair &&
+        (signal.aborted || video() !== el || !canObserveMissingAudio(el))
+      ) {
+        await playback?.close();
+        return undefined;
+      }
+      return playback;
     },
     mediatedOnlyReason
   );

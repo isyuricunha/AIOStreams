@@ -137,6 +137,51 @@ HTTP-to-HTTPS redirect lane with an isolated wire adapter. An actual remote
 provider may still require a corrected certificate or a trusted alternate
 source. These tests do not establish remote provider availability.
 
+### Origin-specific certificate trust
+
+An operator may add a single independently verified PEM certificate to an
+existing exact HTTPS origin grant using the optional `tlsCa` property.
+This is available only for `public-direct` grants on the standard HTTPS
+port, scoped to the matching principal and origin. The normal system CA
+store remains available. Certificate-chain, validity and hostname checks
+remain enabled; private addresses, other profiles, other origins and
+plaintext fallback are not authorized by this option. Redirects independently
+resolve their destination trust policy. An expired or wrong-host certificate
+still requires correction, not a global verification override.
+
+## Running video without decoded audio
+
+The built-in browser may request an exact-source audio-only repair after six
+seconds of sustained video progress with a supported decoded-audio counter
+remaining at zero. This counter does not measure audibility. Missing counters,
+muted output, paused/seeking playback, background playback, changed track
+selection and uncertain timelines are not evidence of an audio incompatibility.
+The authenticated server must independently confirm exactly one audio track
+and a supported audio-only conversion plan. Additional embedded tracks are
+not discarded. The original continues during preparation; declined or
+cancelled preparation leaves it intact. The handoff retains the latest
+reported position and copies the video without re-encoding it. Failed
+startup of the repair restores the original once. The optional capability
+is negotiated before requesting the repair.
+
+Named preparation also distinguishes source-size limits, probe-input limits
+and probe timeouts from generic failures. The default operator input and cumulative output
+budgets are now 8 GiB and 6 GiB, respectively, with the existing one-worker
+default and 24 MiB metadata-probe ceiling. Range-capable sources are read on
+demand. Sequential origins still require a bounded anonymous spool and must
+fit on the temporary filesystem. Output admission and ongoing writes check
+filesystem headroom and preserve a 1 GiB reserve. These checks cannot
+guarantee free space against simultaneous unrelated disk writers. EVENT
+packages retain their segments for seek; they are not unbounded sliding
+windows. Large-file admission is not a promise of full playback within the
+output, duration and processing deadlines.
+
+The `--audio-repair` browser fixture models decoder loss using video-only
+MP4, and exercises real AAC/H.264 HLS generated from the same synthetic
+picture and an E-AC3 input. Its control API is simulated. It separately
+checks healthy AAC and a declined repair on genuinely video-only media.
+It is not a live provider or browser E-AC3 codec acceptance test.
+
 ## Resuming a previously playable episode
 
 A stored version identity is not proof that its current locator remains valid.

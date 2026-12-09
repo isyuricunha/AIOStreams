@@ -27,6 +27,11 @@ const harness = vi.hoisted(() => ({
       super('fixture probe error');
     }
   },
+  runtimeError: class extends Error {
+    constructor(readonly code: string) {
+      super('fixture runtime error');
+    }
+  },
   httpError: class extends Error {
     constructor(readonly reason: string) {
       super('fixture sensitive URL');
@@ -87,6 +92,7 @@ vi.mock('@aiostreams/core', () => ({
 }));
 vi.mock('./venaryo-runtime.js', () => ({
   createVenaryoRuntime: harness.createRuntime,
+  VenaryoRuntimeError: harness.runtimeError,
 }));
 vi.mock('./venaryo-hls-router.js', () => ({
   createVenaryoHlsRouter: harness.createHls,
@@ -314,7 +320,10 @@ const snd = {
 
 function configureNativeFixture(modes: string[]) {
   const lease = {
-    observe: vi.fn(async () => ({ format: 'matroska' })),
+    observe: vi.fn(async () => ({
+      format: 'matroska',
+      tracks: [{ type: 'video' }, { type: 'audio' }],
+    })),
     relay: vi.fn(() => ({ size: 100, open: vi.fn() })),
     softwareCandidate: vi.fn(async () => ({ plan: snd })),
     start: vi.fn<
@@ -353,8 +362,9 @@ function configureNativeFixture(modes: string[]) {
       input: {
         target: typeof target;
         deviceProfile: {};
-        audioStreamIndex: number;
+        audioStreamIndex?: number;
         directRelay?: true | 'prefer';
+        audioRepair?: true;
       },
       signal: AbortSignal
     ) => Promise<
@@ -364,14 +374,15 @@ function configureNativeFixture(modes: string[]) {
   const prepare = (
     signal: AbortSignal = new AbortController().signal,
     authorized = true,
-    directRelay?: true | 'prefer'
+    directRelay?: true | 'prefer',
+    audioRepair?: true
   ) =>
     prepareExactSource(
       { snapshot: authorized ? { userId: 'fixture-profile' } : undefined },
       {
         target,
         deviceProfile: {},
-        audioStreamIndex: 1,
+        ...(audioRepair ? { audioRepair } : { audioStreamIndex: 1 }),
         ...(directRelay && { directRelay }),
       },
       signal
@@ -946,4 +957,58 @@ it('prepares an automatic candidate with its exact private grant and no public c
   );
   expect(lease.start).not.toHaveBeenCalled();
   await prepared.release();
+});
+
+describe('exact running audio repair', () => {
+  it('only plans audio conversion and preserves video', async () => {
+    const { prepare, lease } = configureNativeFixture([
+      'audio-only',
+      'video-only',
+      'full',
+    ]);
+    const result = await prepare(undefined, true, undefined, true);
+    expect(result).toBeDefined();
+    expect(harness.baselinePlan).not.toHaveBeenCalled();
+    expect(harness.directPlan).not.toHaveBeenCalled();
+    expect(harness.videoEligibility).not.toHaveBeenCalled();
+    expect(harness.audioEligibility).toHaveBeenCalledOnce();
+    expect(lease.start).not.toHaveBeenCalled();
+  });
+
+  it('declines when observed tracks cannot be preserved', async () => {
+    const { prepare, lease } = configureNativeFixture(['audio-only']);
+    for (const tracks of [
+      [{ type: 'video' }],
+      [{ type: 'video' }, { type: 'audio' }, { type: 'audio' }],
+      [{ type: 'video' }, { type: 'audio' }, { type: 'subtitle' }],
+    ]) {
+      lease.observe.mockResolvedValueOnce({ format: 'matroska', tracks });
+      expect(await prepare(undefined, true, undefined, true)).toBeUndefined();
+    }
+    expect(harness.audioEligibility).not.toHaveBeenCalled();
+    expect(lease.start).not.toHaveBeenCalled();
+  });
+
+  it('declines before resolving when audio-only is disabled', async () => {
+    const { prepare } = configureNativeFixture(['full']);
+    expect(await prepare(undefined, true, undefined, true)).toBeUndefined();
+    expect(harness.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      new harness.runtimeError('source-size-limit'),
+      'mediated-source-size-limit',
+    ],
+    [new harness.exactError('input-limit'), 'mediated-probe-input-limit'],
+    [new harness.exactError('timeout'), 'mediated-probe-timeout'],
+  ])('logs distinct bounded preparation failures', async (error, reason) => {
+    const { prepare, lease } = configureNativeFixture(['audio-only']);
+    lease.observe.mockRejectedValueOnce(error);
+    await expect(prepare()).rejects.toBe(error);
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason, result: 'failed' }),
+      'Venaryo playback'
+    );
+  });
 });

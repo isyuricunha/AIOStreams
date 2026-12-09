@@ -30,6 +30,7 @@ import {
 import { prepareAutomaticVenaryo } from './venaryo-automatic-prepare.js';
 import {
   createVenaryoRuntime,
+  VenaryoRuntimeError,
   type VenaryoRuntime,
   type VenaryoOpenSource,
 } from './venaryo-runtime.js';
@@ -152,7 +153,11 @@ export function initializeVenaryoPlayback(): void {
         : undefined;
     },
     async prepareExactSource({ snapshot, revision }, request, signal) {
-      if (!snapshot) return undefined;
+      if (
+        !snapshot ||
+        (request.audioRepair && !allowedSoftware.has('audio-only'))
+      )
+        return undefined;
       const { itemId, sourceId } = request.target;
       let logSource: { sourceId: string; addon?: string } | undefined;
       function unavailable(
@@ -201,6 +206,18 @@ export function initializeVenaryoPlayback(): void {
             : [])
         );
         const observed = await lease.observe(signal);
+        // Browser counters request a repair; only the exact server observation
+        // can authorize it. Never discard alternate tracks, embedded subtitles,
+        // or attachments to repair an otherwise running video.
+        if (
+          request.audioRepair &&
+          (observed.tracks.filter((track) => track.type === 'audio').length !==
+            1 ||
+            observed.tracks.some(
+              (track) => track.type !== 'video' && track.type !== 'audio'
+            ))
+        )
+          return unavailable('mediated-no-plan');
         const measuredTicks = Math.round(
           observed.durationSeconds * 1000 * TICKS_PER_MS
         );
@@ -240,11 +257,13 @@ export function initializeVenaryoPlayback(): void {
           request.directRelay === 'prefer'
             ? { ...request.deviceProfile, DirectPlayProfiles: [] }
             : request.deviceProfile;
-        const remux = venaryoInitialPlan(
-          observed,
-          conversionProfile,
-          request.audioStreamIndex
-        );
+        const remux = request.audioRepair
+          ? undefined
+          : venaryoInitialPlan(
+              observed,
+              conversionProfile,
+              request.audioStreamIndex
+            );
         if (remux)
           return {
             target: request.target,
@@ -261,7 +280,11 @@ export function initializeVenaryoPlayback(): void {
           };
         for (const mode of softwareModes) {
           // Approval is by resulting mode, not a union of independent lanes.
-          if (!allowedSoftware.has(mode)) continue;
+          if (
+            !allowedSoftware.has(mode) ||
+            (request.audioRepair && mode !== 'audio-only')
+          )
+            continue;
           const eligible =
             mode === 'audio-only'
               ? venaryoAudioOnlyRequest(
@@ -320,7 +343,16 @@ export function initializeVenaryoPlayback(): void {
             'unknown',
             httpReason
               ? `mediated-http-${httpReason === 'http-status' ? 'status' : httpReason}`
-              : 'mediated-prepare-error',
+              : error instanceof VenaryoRuntimeError &&
+                  error.code === 'source-size-limit'
+                ? 'mediated-source-size-limit'
+                : error instanceof ExactSourceProbeError &&
+                    error.code === 'input-limit'
+                  ? 'mediated-probe-input-limit'
+                  : error instanceof ExactSourceProbeError &&
+                      error.code === 'timeout'
+                    ? 'mediated-probe-timeout'
+                    : 'mediated-prepare-error',
             logSource
           )('failed');
         throw error;

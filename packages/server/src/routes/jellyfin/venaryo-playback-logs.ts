@@ -39,6 +39,9 @@ export type PlaybackReason =
   | 'mediated-http-changed'
   | 'mediated-http-error-document'
   | 'mediated-http-unsupported-media'
+  | 'mediated-source-size-limit'
+  | 'mediated-probe-input-limit'
+  | 'mediated-probe-timeout'
   | 'mediated-prepare-error'
   | 'mediated-prepare-cancelled'
   | 'no-compatible-source'
@@ -119,6 +122,7 @@ const WORKER_CODES = new Set([
   'backend-unavailable',
   'backend-failed',
   'storage-failed',
+  'storage-capacity',
 ]);
 
 /**

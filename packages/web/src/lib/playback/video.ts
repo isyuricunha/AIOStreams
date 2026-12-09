@@ -1,5 +1,9 @@
 import { createProgressWatchdog } from './progress-watchdog.js';
-import { decodedAudioEvidence } from './browser-media-evidence.js';
+import {
+  canObserveMissingAudio,
+  createAudioDecodeWatchdog,
+  decodedAudioEvidence,
+} from './browser-media-evidence.js';
 import {
   hlsDiagnostic,
   nativeDiagnostic,
@@ -78,7 +82,7 @@ async function openHls(
     failed(browserCannot(), hlsDiagnostic('otherError'));
     return null;
   }
-  if (file.source.VenaryoRequiresMediation && config.startPosition > 0) {
+  if (file.progressiveVodHls && config.startPosition > 0) {
     const ready = await waitForPublishedVodPosition(
       file.url,
       config.startPosition,
@@ -473,9 +477,13 @@ export function videoEngine(
           if (file === next) emit({ type: 'startup-delay' });
         });
         const watchdog = createProgressWatchdog();
+        const audioWatchdog = createAudioDecodeWatchdog();
         let played = false;
         let terminal = false;
-        const resetProgress = () => watchdog.reset();
+        const resetProgress = () => {
+          watchdog.reset();
+          audioWatchdog.reset();
+        };
         const observeProgress = () => {
           const positionMs = el.currentTime * 1000;
           const observation = watchdog.sample({
@@ -497,6 +505,28 @@ export function videoEngine(
             emit({ type: 'playback-stalled', positionMs });
           else if (observation === 'resumed')
             emit({ type: 'playback-resumed' });
+          if (
+            audioWatchdog.sample({
+              nowMs: performance.now(),
+              positionMs,
+              durationMs: timeline.durationMs(el.duration),
+              frames: el.getVideoPlaybackQuality?.().totalVideoFrames ?? 0,
+              decodedBytes: (
+                el as HTMLVideoElement & {
+                  webkitAudioDecodedByteCount?: number;
+                }
+              ).webkitAudioDecodedByteCount,
+              eligible:
+                played &&
+                !terminal &&
+                file === next &&
+                !next.progressiveVodHls &&
+                !next.source.VenaryoRequiresMediation &&
+                linkType(next.url) !== HLS &&
+                canObserveMissingAudio(el),
+            })
+          )
+            emit({ type: 'audio-decode-unobserved', positionMs });
         };
         const progressTimer =
           next.monitorProgress && !next.source.IsInfiniteStream

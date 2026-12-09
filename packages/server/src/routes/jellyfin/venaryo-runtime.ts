@@ -70,6 +70,7 @@ export class VenaryoRuntimeError extends Error {
       | 'closed'
       | 'cancelled'
       | 'unsupported-source'
+      | 'source-size-limit'
       | 'unobserved-source'
       | 'source-in-use'
       | 'cleanup-failed'
@@ -159,10 +160,11 @@ export function createVenaryoRuntime(
   const transport = createHttpSourceReader(
     config.origins
       .filter((g) => g.credentialScope !== 'private-sidecar')
-      .map(({ principalScope, credentialScope, origin }) => ({
+      .map(({ principalScope, credentialScope, origin, tlsCa }) => ({
         principalScope,
         credentialScope,
         origin,
+        ...(tlsCa && { tlsCa }),
       })),
     resolvedPublicOrigin
       ? { resolvedPublic: { excludedOrigin: resolvedPublicOrigin } }
@@ -247,12 +249,10 @@ export function createVenaryoRuntime(
     sourceSignal: AbortSignal,
     sequential?: SequentialHttpReader
   ): VenaryoOpenSource {
-    if (
-      !Number.isSafeInteger(input.size) ||
-      input.size < 1 ||
-      input.size > maxSourceBytes
-    )
+    if (!Number.isSafeInteger(input.size) || input.size < 1)
       throw new VenaryoRuntimeError('unsupported-source');
+    if (input.size > maxSourceBytes)
+      throw new VenaryoRuntimeError('source-size-limit');
     function assertLeaseOpen(next?: AbortSignal) {
       assertOpen(next);
       if (sourceSignal.aborted) throw new VenaryoRuntimeError('cancelled');

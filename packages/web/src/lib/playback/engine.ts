@@ -112,6 +112,7 @@ export type EngineEvent =
   | { type: 'ended' }
   | { type: 'playback-stalled'; positionMs: number }
   | { type: 'playback-resumed' }
+  | { type: 'audio-decode-unobserved'; positionMs: number }
   | {
       type: 'failed';
       diagnostic?: StartupDiagnostic;

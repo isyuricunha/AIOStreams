@@ -25,6 +25,8 @@ export interface VenaryoNamedPlayRequest {
   readonly deviceProfile: object;
   readonly audioStreamIndex?: number;
   readonly directRelay?: true | 'prefer';
+  /** A running browser observed video but no decoded audio. */
+  readonly audioRepair?: true;
 }
 
 export interface VenaryoAutomaticPlayRequest {
@@ -152,6 +154,7 @@ const PREPARE_FIELDS = new Set([
   'VenaryoWebHls',
   'VenaryoAutomaticMediated',
   'VenaryoDirectRelay',
+  'VenaryoAudioRepair',
   'MediaSourceId',
   'DeviceProfile',
   'AudioStreamIndex',
@@ -189,7 +192,8 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
       body.VenaryoAutomaticMediated !== true ||
       Object.hasOwn(body, 'MediaSourceId') ||
       Object.hasOwn(body, 'AudioStreamIndex') ||
-      Object.hasOwn(body, 'VenaryoDirectRelay')
+      Object.hasOwn(body, 'VenaryoDirectRelay') ||
+      Object.hasOwn(body, 'VenaryoAudioRepair')
     )
       return undefined;
     return {
@@ -204,6 +208,10 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
     (Object.hasOwn(body, 'VenaryoDirectRelay') &&
       body.VenaryoDirectRelay !== true &&
       body.VenaryoDirectRelay !== 'prefer') ||
+    (Object.hasOwn(body, 'VenaryoAudioRepair') &&
+      (body.VenaryoAudioRepair !== true ||
+        Object.hasOwn(body, 'VenaryoDirectRelay') ||
+        Object.hasOwn(body, 'AudioStreamIndex'))) ||
     (body.AudioStreamIndex !== undefined &&
       (!Number.isSafeInteger(body.AudioStreamIndex) ||
         body.AudioStreamIndex < 0))
@@ -215,6 +223,7 @@ function readPlayRequest(req: Request): PlayRequest | undefined {
       target: { itemId, sourceId: body.MediaSourceId },
       deviceProfile: body.DeviceProfile,
       audioStreamIndex: body.AudioStreamIndex,
+      ...(body.VenaryoAudioRepair === true && { audioRepair: true }),
       ...(body.VenaryoDirectRelay && {
         directRelay: body.VenaryoDirectRelay as true | 'prefer',
       }),

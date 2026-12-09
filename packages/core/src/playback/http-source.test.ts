@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { request } from 'undici';
+import { Pool, request } from 'undici';
+import { rootCertificates } from 'node:tls';
 import { ExactSourceProber } from './exact-source-probe.js';
 import { HlsWorker } from './hls-worker.js';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -16,6 +17,7 @@ import {
   createHttpSourceOperations,
   createHttpSourceReader,
   HttpSourceError,
+  mediaTlsOptions,
   type HttpSourceGrant,
 } from './http-source.js';
 
@@ -1584,7 +1586,7 @@ test('certificate failures remain inconclusive, sanitized and uncached', async (
 });
 
 test(
-  'real untrusted TLS handshake fails before sending HTTP data',
+  'real TLS requires trust and accepts an explicitly scoped certificate',
   {
     timeout: 15000,
     skip:
@@ -1594,6 +1596,8 @@ test(
   async () => {
     const dir = await mkdtemp(join(tmpdir(), 'venaryo-tls-test-'));
     let server: ReturnType<typeof createTlsServer> | undefined;
+    let pool: Pool | undefined;
+    let wrongName: Pool | undefined;
     try {
       const generated = spawnSync(
         'openssl',
@@ -1606,7 +1610,7 @@ test(
           '-days',
           '1',
           '-subj',
-          '/CN=localhost',
+          '/CN=fixture.invalid',
           '-addext',
           'subjectAltName=IP:127.0.0.1',
           '-keyout',
@@ -1625,7 +1629,12 @@ test(
         },
         (_, res) => {
           requests++;
-          res.end(media);
+          res.writeHead(206, {
+            'content-range': 'bytes 0-4095/5120',
+            'content-length': '4096',
+            etag: '"fixture-v1"',
+          });
+          res.end(media.subarray(0, 4096));
         }
       );
       const listening = once(server, 'listening');
@@ -1654,7 +1663,91 @@ test(
         reason: 'tls-untrusted',
       });
       assert.equal(requests, 0);
+      const tlsCa = await readFile(join(dir, 'cert.pem'), 'utf8');
+      const scopedGrant = {
+        principalScope: resolvedSource.principalScope,
+        credentialScope: resolvedSource.credentialScope,
+        origin: new URL(resolvedSource.url).origin,
+        tlsCa,
+      };
+      const scoped = createHttpSourceOperations(
+        [scopedGrant],
+        resolvedOptions,
+        async (g, _, headers, abort) => {
+          assert.equal(g.tlsCa, tlsCa);
+          pool ??= new Pool('https://127.0.0.1:' + addr.port, {
+            connect: mediaTlsOptions(g.tlsCa),
+          });
+          return pool.request({
+            path: '/fixture',
+            method: 'GET',
+            headers,
+            signal: abort,
+          });
+        }
+      );
+      assert.equal(
+        (
+          await scoped.inspectProgressiveOpening(resolvedSource, {
+            signal: signal(),
+          })
+        ).kind,
+        'opened'
+      );
+      assert.equal(requests, 1);
+      wrongName = new Pool('https://127.0.0.1:' + addr.port, {
+        connect: { ...mediaTlsOptions(tlsCa), servername: 'wrong.example' },
+      });
+      await assert.rejects(
+        wrongName.request({ path: '/fixture', method: 'GET' }),
+        (error: unknown) =>
+          (error as NodeJS.ErrnoException).code ===
+          'ERR_TLS_CERT_ALTNAME_INVALID'
+      );
+      assert.equal(requests, 1);
+      const redirected = createHttpSourceOperations(
+        [scopedGrant],
+        resolvedOptions,
+        async (g, url) => {
+          if (url.href === resolvedSource.url) {
+            assert.equal(g.tlsCa, tlsCa);
+            return response(302, { location: 'https://cdn.example/fixture' });
+          }
+          assert.equal(g.tlsCa, undefined);
+          return partial(0, 4096);
+        }
+      );
+      assert.equal(
+        (
+          await redirected.inspectProgressiveOpening(resolvedSource, {
+            signal: signal(),
+          })
+        ).kind,
+        'opened'
+      );
+      const unrelated = createHttpSourceOperations(
+        [scopedGrant],
+        resolvedOptions,
+        async (g) => {
+          assert.equal(g.tlsCa, undefined);
+          return partial(0, 4096);
+        }
+      );
+      assert.equal(
+        (
+          await unrelated.inspectProgressiveOpening(
+            {
+              ...resolvedSource,
+              principalScope: 'other-profile',
+            },
+            { signal: signal() }
+          )
+        ).kind,
+        'opened'
+      );
     } finally {
+      await pool?.destroy();
+      await wrongName?.destroy();
       if (server) {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -1689,4 +1782,59 @@ test('ordinary HTTP sources upgrade across a public HTTPS redirect without per-o
     signal()
   );
   assert.equal(calls, 2);
+});
+
+test('custom CA grants cannot authorize HTTP, private pins or private sidecar credentials', () => {
+  const tlsCa = rootCertificates[0];
+  for (const input of [
+    {
+      ...grant,
+      credentialScope: 'public-direct',
+      origin: 'http://media.example',
+      tlsCa,
+    },
+    {
+      ...grant,
+      credentialScope: 'public-direct',
+      pinnedAddress: '192.168.1.1',
+      tlsCa,
+    },
+    { ...grant, credentialScope: 'private-sidecar', tlsCa },
+    { ...grant, credentialScope: 'public-direct', tlsCa: 'invalid' },
+  ]) {
+    assert.throws(
+      () => createHttpSourceReader([input]),
+      reason('not-authorized')
+    );
+  }
+});
+
+test('large attachment with valid Range admits only a bounded prefix without materializing the representation', async () => {
+  const size = 5 * 1024 ** 3;
+  let transferred = 0;
+  let calls = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (_g, _url, headers) => {
+      assert.equal(headers.range, 'bytes=0-4095');
+      calls++;
+      transferred += 4096;
+      return response(
+        206,
+        {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="fixture.mkv"',
+          'content-range': 'bytes 0-4095/' + size,
+          'content-length': '4096',
+          etag: '"fixture-large"',
+        },
+        Readable.from([media.subarray(0, 4096)])
+      );
+    }
+  );
+  const opened = await reader.openProgressiveReader(resolvedSource, signal());
+  assert.equal(opened.size, size);
+  assert.equal(calls, 1);
+  assert.equal(transferred, 4096);
 });

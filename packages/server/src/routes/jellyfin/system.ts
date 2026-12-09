@@ -149,6 +149,11 @@ router.get(
       ...(advertisesVenaryoPlayback(req) && {
         VenaryoWebHls: true,
         VenaryoDirectRelay: true,
+        ...(appConfig.bootstrap.venaryoSoftwareTranscode.modes.includes(
+          'audio-only'
+        ) && {
+          VenaryoAudioRepair: true,
+        }),
       }),
       ...(advertisesVenaryoAutomaticMediated(req) && {
         VenaryoAutomaticMediated: true,

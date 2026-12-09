@@ -33,6 +33,8 @@ export interface VenaryoHlsRequest extends PreparationOptions {
   /** VenaryoWebHls from authenticated System/Info, not the public server info. */
   readonly capability?: unknown;
   readonly directRelay?: true | 'prefer';
+  /** Only a negotiated exact-source audio-only repair. */
+  readonly audioRepair?: true;
   readonly source: ChosenSource;
   readonly audioStreamIndex?: number;
   /** Let the existing player handle fallback; no new source is chosen here. */
@@ -223,6 +225,8 @@ export async function openVenaryoHls(
     extension.ytId ||
     extension.torrent ||
     extension.usenet ||
+    (options.audioRepair &&
+      (options.directRelay || audioStreamIndex !== undefined)) ||
     (audioStreamIndex !== undefined &&
       (!Number.isSafeInteger(audioStreamIndex) || audioStreamIndex < 0))
   )
@@ -234,6 +238,7 @@ export async function openVenaryoHls(
       audioStreamIndex,
       capability: options.capability,
       directRelay: options.directRelay,
+      audioRepair: options.audioRepair,
     },
     transport,
     options.onLeaseFailure
@@ -447,6 +452,7 @@ async function prepareVenaryoHls(
         audioStreamIndex?: number;
         capability?: unknown;
         directRelay?: true | 'prefer';
+        audioRepair?: true;
       }
     | undefined,
   transport: BrowserTransport,
@@ -486,8 +492,9 @@ async function prepareVenaryoHls(
     transport.page?.removeEventListener('pagehide', abort);
   }
   if (
-    named?.capability !== true &&
-    (named || options.automaticCapability !== true)
+    named?.audioRepair ||
+    (named?.capability !== true &&
+      (named || options.automaticCapability !== true))
   ) {
     const capability = named ? 'VenaryoWebHls' : 'VenaryoAutomaticMediated';
     const supported = await request(
@@ -497,7 +504,10 @@ async function prepareVenaryoHls(
       async (response) => {
         if (response.status !== 200) return undefined;
         const body = object(await response.json());
-        return body?.[capability] === true ? body : undefined;
+        return body?.[capability] === true &&
+          (!named?.audioRepair || body.VenaryoAudioRepair === true)
+          ? body
+          : undefined;
       },
       lifetime.signal
     );
@@ -526,6 +536,7 @@ async function prepareVenaryoHls(
         ? {
             MediaSourceId: named.sourceId,
             ...(directRelay && { VenaryoDirectRelay: directRelay }),
+            ...(named.audioRepair && { VenaryoAudioRepair: true }),
             ...(named.audioStreamIndex !== undefined && {
               AudioStreamIndex: named.audioStreamIndex,
             }),

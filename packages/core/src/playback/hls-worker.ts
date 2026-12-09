@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, statfsSync } from 'node:fs';
 import {
   mkdtemp,
   open,
@@ -149,7 +149,8 @@ type HlsFailure =
   | 'timeout'
   | 'backend-unavailable'
   | 'backend-failed'
-  | 'storage-failed';
+  | 'storage-failed'
+  | 'storage-capacity';
 
 export class HlsWorkerError extends Error {
   constructor(readonly code: HlsFailure) {
@@ -202,6 +203,20 @@ const SUBTITLE_LIMIT = MIB;
 const subtitleName = 'subtitle.vtt';
 const MAX_FILES = 4096;
 const MAX_WRITES = 24;
+// The configured byte limit is an upper bound, not a guarantee of free space.
+const STORAGE_RESERVE = 1024n ** 3n;
+const STORAGE_CHECK_INTERVAL = 8 * MIB;
+
+function assertStorageCapacity(root: string, requiredBytes: bigint): void {
+  try {
+    const disk = statfsSync(root, { bigint: true });
+    if (disk.bavail * disk.bsize < STORAGE_RESERVE + requiredBytes)
+      throw new HlsWorkerError('storage-capacity');
+  } catch (error) {
+    if (error instanceof HlsWorkerError) throw error;
+    throw new HlsWorkerError('storage-failed');
+  }
+}
 const MAX_QUEUED_UPLOAD_BYTES = 16 * MIB;
 const MAX_READERS = 12;
 const INPUT_SHUTDOWN_MS = 1000;
@@ -589,6 +604,7 @@ class Sink {
   private writes: Promise<void> = Promise.resolve();
   private readonly saved = new Set<string>();
   private bytes = 0;
+  private nextStorageCheck = 0;
   private queuedUploadBytes = 0;
   private uploaded = 0;
   private finalManifest = Promise.withResolvers<void>();
@@ -691,6 +707,25 @@ class Sink {
       ) {
         stop(new HlsWorkerError('output-limit'));
         return;
+      }
+      if (this.bytes + data.length >= this.nextStorageCheck) {
+        try {
+          assertStorageCapacity(
+            this.directory,
+            BigInt(
+              this.queuedUploadBytes + data.length + STORAGE_CHECK_INTERVAL
+            )
+          );
+          this.nextStorageCheck =
+            this.bytes + data.length + STORAGE_CHECK_INTERVAL;
+        } catch (error) {
+          stop(
+            error instanceof Error
+              ? error
+              : new HlsWorkerError('storage-failed')
+          );
+          return;
+        }
       }
       this.bytes += data.length;
       fileBytes += data.length;
@@ -1229,6 +1264,12 @@ export class HlsWorker {
       this.jobs.size >= this.limits.maxArtifacts
     )
       throw new HlsWorkerError('busy');
+    // Reserve the remaining worst-case output budget of active jobs.
+    // Retained files already reduce available filesystem space.
+    assertStorageCapacity(
+      this.tempRoot,
+      BigInt(this.limits.maxOutputBytes) * BigInt(this.active + 1)
+    );
     const controller = new AbortController();
     const deferred = Promise.withResolvers<HlsArtifact>();
     const job: JobState = { controller, done: Promise.resolve() };

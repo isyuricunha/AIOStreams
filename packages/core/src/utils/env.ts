@@ -297,7 +297,7 @@ export const Env = cleanEnv(process.env, {
   }),
   VENARYO_HTTP_PLAYBACK_ORIGINS: venaryoOriginGrants({
     default: Object.freeze([]),
-    desc: 'Optional explicit private-sidecar HTTPS grants; public addon sources need no origin entries.',
+    desc: 'Optional exact HTTPS grants, including independently trusted public-direct CA certificates; ordinary public sources need no origin entries.',
   }),
   VENARYO_AUTO_MEDIATED_SELECTION_ENABLED: bool({
     default: true,
@@ -316,12 +316,12 @@ export const Env = cleanEnv(process.env, {
     desc: 'Maximum simultaneous Venaryo FFmpeg workers.',
   }),
   VENARYO_FFMPEG_MAX_INPUT_BYTES: venaryoInputLimit({
-    default: 2 * 1024 ** 3,
-    desc: 'Maximum bytes in a Venaryo FFmpeg source.',
+    default: 8 * 1024 ** 3,
+    desc: 'Maximum source size and cumulative reserved input bytes per Venaryo FFmpeg job.',
   }),
   VENARYO_FFMPEG_MAX_OUTPUT_BYTES: venaryoOutputLimit({
-    default: 512 * 1024 ** 2,
-    desc: 'Maximum bytes staged for one Venaryo FFmpeg session.',
+    default: 6 * 1024 ** 3,
+    desc: 'Maximum cumulative output bytes per Venaryo FFmpeg job, subject to temporary filesystem capacity.',
   }),
   SYSTEM_LIFECYCLE_ENABLED: bool({
     default: false,

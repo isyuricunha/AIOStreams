@@ -609,6 +609,9 @@ export function usePlayer(
         )
           failover.observedStall(event.positionMs);
         return;
+      case 'audio-decode-unobserved':
+        // Only the negotiated browser wrapper may act on this observation.
+        return;
       case 'playback-resumed':
         failover.observedRecovery();
         return;

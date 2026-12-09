@@ -283,6 +283,35 @@ describe('Venaryo Jellyfin HTTP/HLS adapter', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('negotiates only named audio repair, rejecting conflicting or untyped requests', async () => {
+    const state = await harness({ exact: false, automatic: true });
+    for (const body of [
+      { ...play, VenaryoAudioRepair: false },
+      { ...play, VenaryoAudioRepair: 'true' },
+      { ...play, VenaryoAudioRepair: true, AudioStreamIndex: 1 },
+      { ...play, VenaryoAudioRepair: true, VenaryoDirectRelay: 'prefer' },
+      { ...automaticPlay, VenaryoAudioRepair: true },
+    ])
+      expect((await state.prepare(body)).status).toBe(404);
+    expect(state.authenticate).not.toHaveBeenCalled();
+    expect(state.prepareAutomatic).not.toHaveBeenCalled();
+    expect(state.prepareExactSource).not.toHaveBeenCalled();
+    expect(
+      (await state.prepare({ ...play, VenaryoAudioRepair: true })).status
+    ).toBe(404);
+    expect(state.prepareExactSource).toHaveBeenCalledExactlyOnceWith(
+      { owner, snapshot, revision: 'revision-one' },
+      {
+        target: { itemId, sourceId },
+        deviceProfile: play.DeviceProfile,
+        audioStreamIndex: undefined,
+        audioRepair: true,
+      },
+      expect.any(AbortSignal)
+    );
+    expect(state.start).not.toHaveBeenCalled();
+  });
+
   it('rejects a presented but unverified bearer before exact-source prepare', async () => {
     const { prepare, authenticate, prepareExactSource, start } =
       await harness();

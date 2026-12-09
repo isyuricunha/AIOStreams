@@ -1,3 +1,5 @@
+import { X509Certificate } from 'node:crypto';
+import { getCACertificates } from 'node:tls';
 import { lookup, type LookupAddress } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { addAbortSignal, Readable } from 'node:stream';
@@ -24,6 +26,8 @@ export interface HttpSourceGrant {
   /** Optional exact unicast address, required for private routing. TLS still verifies the origin. */
   pinnedAddress?: string;
   allowInsecureHttp?: boolean;
+  /** Independently approved CA/certificate, for this exact public HTTPS origin only. */
+  tlsCa?: string;
   /** Source headers allowed to travel to this origin, for this principal and credential set. */
   headers?: readonly string[];
 }
@@ -277,6 +281,7 @@ interface Grant {
   headers: Set<string>;
   pinned?: LookupAddress;
   resolvedPublic?: true;
+  tlsCa?: string;
 }
 
 function approvedGrant(input: HttpSourceGrant): Grant {
@@ -301,6 +306,25 @@ function approvedGrant(input: HttpSourceGrant): Grant {
   ) {
     throw new HttpSourceError('not-authorized');
   }
+  if (input.tlsCa !== undefined) {
+    if (
+      input.credentialScope !== 'public-direct' ||
+      origin.protocol !== 'https:' ||
+      origin.port ||
+      pinned ||
+      typeof input.tlsCa !== 'string' ||
+      input.tlsCa.length > 8192 ||
+      !/^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$/.test(
+        input.tlsCa
+      )
+    )
+      throw new HttpSourceError('not-authorized');
+    try {
+      new X509Certificate(input.tlsCa);
+    } catch {
+      throw new HttpSourceError('not-authorized');
+    }
+  }
   const names = input.headers ?? [];
   if (names.length > HEADER_ALLOWLIST.size)
     throw new HttpSourceError('not-authorized');
@@ -310,6 +334,7 @@ function approvedGrant(input: HttpSourceGrant): Grant {
   return {
     origin,
     pinned,
+    ...(input.tlsCa && { tlsCa: input.tlsCa }),
     principalScope: input.principalScope,
     credentialScope: input.credentialScope,
     headers,
@@ -567,17 +592,28 @@ export function createHttpSourceOperations(
     PROBE_LIMIT,
     16 * 1024 * 1024
   );
+  function resolvePublic(
+    source: HealthSource,
+    url: URL,
+    excludedOrigin: string
+  ) {
+    const grant = resolvedPublicGrant(source, url, excludedOrigin);
+    const tlsCa = approved.find(
+      (entry) =>
+        entry.principalScope === grant.principalScope &&
+        entry.credentialScope === grant.credentialScope &&
+        entry.origin.origin === grant.origin.origin
+    )?.tlsCa;
+    // Copy only the trust anchor, never address pins or header permissions.
+    return tlsCa ? { ...grant, tlsCa } : grant;
+  }
   let active = 0;
   let closeSequential: (() => Promise<void>) | undefined;
   function authorize(source: HealthSource): Authorized {
     const url = mediaUrl(source.url);
     const grant =
       options.resolvedPublic && source.credentialScope === 'public-direct'
-        ? resolvedPublicGrant(
-            source,
-            url,
-            options.resolvedPublic.excludedOrigin
-          )
+        ? resolvePublic(source, url, options.resolvedPublic.excludedOrigin)
         : approved.find(
             (g) =>
               g.principalScope === source.principalScope &&
@@ -655,7 +691,7 @@ export function createHttpSourceOperations(
           (current.protocol === 'https:' && next.protocol !== 'https:')
         )
           throw new HttpSourceError('not-authorized');
-        grant = resolvedPublicGrant(
+        grant = resolvePublic(
           {
             principalScope: grant.principalScope,
             credentialScope: grant.credentialScope,
@@ -1001,6 +1037,14 @@ export function createHttpSourceOperations(
           if (rangeSignal?.aborted) return;
           if (written >= end && (end !== size || !iterator)) return;
           try {
+            // Other workloads can consume free space after opening. Check
+            // again for each demand before extending the anonymous spool.
+            const disk = await statfs(tmpdir(), { bigint: true });
+            if (
+              disk.bavail * disk.bsize <
+              BigInt(end - written) + BigInt(reservedOutputBytes) + 1024n ** 3n
+            )
+              throw new HttpSourceError('sequential-limit');
             while (written < end) {
               checkAborted();
               if (rangeSignal?.aborted) return;
@@ -1258,6 +1302,14 @@ export function createHttpSourceOperations(
   };
 }
 
+/** Keep normal certificate chain, validity and hostname verification. */
+export function mediaTlsOptions(tlsCa?: string) {
+  return {
+    rejectUnauthorized: true as const,
+    ...(tlsCa && { ca: [...getCACertificates('default'), tlsCa] }),
+  };
+}
+
 /** An empty grant list denies requests unless the internal resolved-public lane is enabled. */
 export function createHttpSourceReader(
   grants: readonly HttpSourceGrant[],
@@ -1277,7 +1329,7 @@ export function createHttpSourceReader(
       keepAliveMaxTimeout: 30_000,
       connect: {
         lookup: restrictedLookup(grant.origin, grant.pinned),
-        rejectUnauthorized: true,
+        ...mediaTlsOptions(grant.tlsCa),
         timeout: 5000,
         allowH2: false,
       },

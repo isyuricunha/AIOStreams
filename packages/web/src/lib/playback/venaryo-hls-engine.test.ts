@@ -31,6 +31,7 @@ function harness() {
   let leaseFailure: () => void = () => assert.fail('no session');
   let latestSignal: AbortSignal | undefined;
   let preparations = 0;
+  let requestedRepair = false;
   let released = 0;
   const lease = Promise.withResolvers<VenaryoHlsPlayback | undefined>();
   const converted = {
@@ -56,7 +57,8 @@ function harness() {
   };
   const engine = venaryoHlsFallback(
     inner,
-    (selected, signal, onLeaseFailure) => {
+    (selected, signal, onLeaseFailure, _skipRelay, audioRepair) => {
+      requestedRepair = !!audioRepair;
       assert.equal(selected.source.Id, file.source.Id);
       latestSignal = signal;
       leaseFailure = onLeaseFailure;
@@ -76,6 +78,9 @@ function harness() {
     },
     get released() {
       return released;
+    },
+    get requestedRepair() {
+      return requestedRepair;
     },
     get preparations() {
       return preparations;
@@ -541,4 +546,63 @@ test('managed reopening waits for the old grant to retire and a cancelled reopen
   await tick();
   assert.equal(prepares, 2);
   assert.equal(releases, 2);
+});
+
+test('advisory audio repair keeps the original running during preparation and resumes the latest position', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(start);
+  h.send({ type: 'audio-decode-unobserved', positionMs: 11_000 });
+  h.send({ type: 'position', positionMs: 12_000 });
+  await tick();
+  assert.equal(h.requestedRepair, true);
+  assert.equal(h.loads.length, 1);
+  h.lease.resolve({ ...h.converted, runtimeTicks: 600_000_000 });
+  await tick();
+  assert.equal(h.loads.length, 2);
+  assert.equal(h.loads[1].startMs, 12_000);
+  assert.equal(h.loads[1].progressiveVodHls, true);
+  assert.equal(h.loads[1].headers, undefined);
+  h.send(start);
+  h.send({ type: 'audio-decode-unobserved', positionMs: 15_000 });
+  await tick();
+  assert.equal(h.preparations, 1);
+  h.engine.close();
+  assert.equal(h.released, 1);
+});
+
+test('denied or cancelled audio repair never reloads the working original', async () => {
+  for (const cancel of [false, true]) {
+    const h = harness();
+    h.engine.load(file);
+    h.send(start);
+    h.send({ type: 'audio-decode-unobserved', positionMs: 11_000 });
+    await tick();
+    if (cancel) h.engine.seek(21_000);
+    h.lease.resolve(
+      cancel ? { ...h.converted, runtimeTicks: 600_000_000 } : undefined
+    );
+    await tick();
+    assert.equal(h.loads.length, 1);
+    assert.equal(h.signal?.aborted, true);
+    h.send({ type: 'audio-decode-unobserved', positionMs: 22_000 });
+    await tick();
+    assert.equal(h.preparations, 1);
+    h.engine.close();
+  }
+});
+
+test('a failed audio repair restores the original once', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(start);
+  h.send({ type: 'audio-decode-unobserved', positionMs: 11_000 });
+  h.lease.resolve({ ...h.converted, runtimeTicks: 600_000_000 });
+  await tick();
+  h.send({ type: 'failed', error: 'conversion failed' });
+  assert.equal(h.loads.length, 3);
+  assert.equal(h.loads[2].url, file.url);
+  assert.equal(h.loads[2].startMs, 11_000);
+  assert.equal(h.released, 1);
+  h.engine.close();
 });

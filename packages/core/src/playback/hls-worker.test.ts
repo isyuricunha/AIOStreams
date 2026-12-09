@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
+import fs, { createReadStream } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -220,6 +221,47 @@ test('strict request, plan and whole-job limits reject unsupported input before 
   );
   await worker.close();
   assert.throws(() => worker.start(input, plan), expects('closed'));
+});
+
+test('storage capacity refuses a new job before reading input or creating artifacts', async (t) => {
+  const root = await newTemp();
+  const worker = new HlsWorker({
+    ffmpegPath: '/absolute/ffmpeg',
+    tempRoot: root,
+    maxOutputBytes: 6 * 1024 ** 3,
+  });
+  let reads = 0;
+  const input = {
+    reader: {
+      size: 5 * 1024 ** 3,
+      async open() {
+        reads++;
+        return Readable.from([]);
+      },
+    },
+    format: 'matroska' as const,
+    durationSeconds: 60,
+  };
+  const fake = t.mock.method(fs, 'statfsSync', () => ({
+    bavail: 100n,
+    bsize: 4096n,
+  }));
+  syncBuiltinESMExports();
+  try {
+    // An input within the byte limit still cannot reserve missing disk space.
+    const bounded = { ...input, reader: { ...input.reader, size: 1024 } };
+    assert.throws(
+      () => worker.start(bounded, negotiate('mpegts')),
+      expects('storage-capacity')
+    );
+    assert.equal(reads, 0);
+    assert.deepEqual(await readdir(root), []);
+  } finally {
+    fake.mock.restore();
+    syncBuiltinESMExports();
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 async function waitForStagingCleanup(staging: string) {

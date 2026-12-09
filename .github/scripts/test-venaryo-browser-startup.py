@@ -58,8 +58,11 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False, ranked_startup=False, alternate_audio=False, audio_evidence=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False, ranked_startup=False, alternate_audio=False, audio_evidence=False, audio_repair=False):
     reports = []
+    repairs = []
+    repair_segments = []
+    repair_path = NAMED_HLS
     ranked_kind = "Movie"
     ranked_capability = True
     ranked_status = 503
@@ -126,6 +129,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         body = await req.json() if req.method == "POST" and req.content_length else {}
         if path.endswith("/stream"):
             sid = next((v for k, v in req.query.items() if k.lower() == "mediasourceid"), None)
+            if audio_repair:
+                raise web.HTTPFound("/media/repair.mp4" if sid in (SOURCES["named"], SOURCES["native"]) else "/media/tone.mp4")
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
         if running_renewal and path == "/media/renewal/index.m3u8":
             token = req.query.get("token")
@@ -170,6 +175,18 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             alternate_requests.append(req.headers.get("Range"))
             stall_release.set()
             return web.FileResponse(clip.parent / "alternate.mp4",headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
+        if audio_repair and path in ("/media/repair.mp4", "/media/tone.mp4"):
+            return web.FileResponse(clip.parent / path.rsplit("/",1)[-1],
+                                    headers={"Content-Type":"video/x-matroska" if path.endswith(".mkv") else "video/mp4"})
+        if audio_repair and path == repair_path + "/index.m3u8":
+            return web.FileResponse(clip.parent / "repair.m3u8", headers={"Content-Type":"application/vnd.apple.mpegurl"})
+        if audio_repair and path.startswith(repair_path + "/repair") and path.endswith(".ts"):
+            name = path.rsplit("/",1)[-1]
+            assert name in {f"repair{i}.ts" for i in range(40)}
+            repair_segments.append(name)
+            return web.FileResponse(clip.parent / name, headers={"Content-Type":"video/mp2t"})
+        if audio_repair and (path == repair_path or path == repair_path + "/Lease"):
+            return web.Response(status=204)
         if audio_evidence and path in ("/media/absent.mp4", "/media/quiet.mp4", "/media/tone.mp4"):
             return web.FileResponse(clip.parent / path.rsplit("/",1)[-1],headers={"Content-Type":"video/mp4","Cache-Control":"no-store"})
         if alternate_audio and path.startswith("/media/audio/"):
@@ -249,6 +266,16 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
                                               "ErrorCode": "NoCompatibleStream",
                                               **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
+            if audio_repair:
+                repaired = sid in (SOURCES["named"], SOURCES["native"])
+                return web.json_response({"PlaySessionId":"audio-repair-session","MediaSources":[{
+                    "Id":sid,"Name":"Audio repair fixture","Type":"Default","Protocol":"Http",
+                    "Container":"mp4","IsRemote":True,
+                    "SupportsDirectPlay":True,"SupportsTranscoding":False,
+                    "Path":origin+("/media/repair.mp4" if repaired else "/media/tone.mp4"),
+                    "MediaStreams":[{"Type":"Audio","Index":1,"Codec":"eac3" if repaired else "aac","IsDefault":True}],
+                    "RunTimeTicks":400_000_000,"aiostreams":{"id":sid}
+                }]})
             if audio_evidence:
                 cases={"native":"absent","next":"quiet","relay":"tone"}
                 name=cases.get(NAMES.get(sid),"absent")
@@ -349,6 +376,14 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                                  "languages": []}} if NAMES[sid] in ("named", "relay") else {}),
 
             }]})
+        if audio_repair and path.endswith("/Venaryo/Prepare"):
+            assert body.get("MediaSourceId") in (SOURCES["named"], SOURCES["native"])
+            assert body.get("VenaryoAudioRepair") is True
+            assert "VenaryoDirectRelay" not in body
+            repairs.append(body)
+            if body["MediaSourceId"] == SOURCES["native"]:
+                raise web.HTTPNotFound()
+            return web.json_response({"PlaySessionId":GRANT,"TranscodingUrl":repair_path+"/index.m3u8","VenaryoRuntimeTicks":400_000_000})
         if path.endswith("/Venaryo/Prepare") and body.get("MediaSourceId") == SOURCES["relay"]:
             relay_prepares.append(body)
             assert body.get("VenaryoDirectRelay") in (True, "prefer")
@@ -465,7 +500,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             assert name in {f"header{i}.ts" for i in range(4)}
             return web.FileResponse(clip.parent / name, headers={"Content-Type": "video/mp2t"})
         if path == "/System/Info":
-            return web.json_response({"VenaryoAutomaticMediated": ranked_capability if ranked_startup else True, "VenaryoWebHls": True, "VenaryoDirectRelay": True})
+            return web.json_response({"VenaryoAutomaticMediated": ranked_capability if ranked_startup else True, "VenaryoWebHls": True, "VenaryoDirectRelay": True, **({"VenaryoAudioRepair":True} if audio_repair else {})})
         if path == "/Users/Me":
             return web.json_response({"Id": VIEWER, "Name": "Fixture", "Configuration": ({"SubtitleMode": "None"} if optional_subtitle_off else {}), "Policy": {}})
         if ranked_startup and path == "/Shows/NextUp":
@@ -541,6 +576,30 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if audio_repair:
+                page = await launch(play("named"))
+                await page.wait_for_function("()=>{const v=document.querySelector('video');return v?.currentTime>1 && v.videoWidth>0 && v.webkitAudioDecodedByteCount===0}",timeout=20000)
+                await poll(lambda:len(repairs)==1,seconds=25)
+                await page.wait_for_function("()=>{const v=document.querySelector('video');return v?.currentTime>=6 && v.videoWidth>0 && v.webkitAudioDecodedByteCount>0}",timeout=25000)
+                assert repair_segments
+                before=await page.evaluate("document.querySelector('video').currentTime")
+                await page.wait_for_function("(before)=>document.querySelector('video').currentTime>before+2",arg=before,timeout=8000)
+                print("PASS: modeled decoder-loss input (real video-only MP4) triggered one fixture API repair; real converted AAC/H.264 HLS advanced at",round(before,2),"seconds; one request.",flush=True)
+                assert len(repairs)==1
+                await page.close()
+                page=await launch(play("next"))
+                await page.wait_for_function("()=>{const v=document.querySelector('video');return v?.currentTime>8 && v.webkitAudioDecodedByteCount>0}",timeout=20000)
+                assert len(repairs)==1
+                print("PASS: healthy AAC playback was not replaced.",flush=True)
+                await page.close()
+                page=await launch(play("native"))
+                await poll(lambda:len(repairs)==2,seconds=25)
+                await page.wait_for_function("()=>{const v=document.querySelector('video');return v?.currentTime>10 && v.videoWidth>0 && v.webkitAudioDecodedByteCount===0}",timeout=20000)
+                assert len(repairs)==2
+                print("PASS: a genuinely video-only representation with a declined fixture preparation stayed on its original renderer.",flush=True)
+                await page.close()
+                await browser.close()
+                return
             if audio_evidence:
                 for case, expected in (("native","No decoded data observed"),("next","Decoded data observed"),("relay","Decoded data observed")):
                     await context.close()
@@ -1156,6 +1215,7 @@ if __name__ == "__main__":
     parser.add_argument("--ranked-startup", action="store_true", help="Run ranked native movie/episode startup failure and explicit-source isolation")
     parser.add_argument("--alternate-audio", action="store_true", help="Exercise real HLS alternate audio playback and track switching")
     parser.add_argument("--audio-evidence", action="store_true", help="Verify browser audio diagnostics against genuine video-only, silent AAC and audible AAC")
+    parser.add_argument("--audio-repair", action="store_true", help="Run browser decoder-loss handoff with real synthetic media and a fixture API")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -1190,6 +1250,17 @@ if __name__ == "__main__":
                 audio_input=["-f","lavfi","-i",sound] if sound else []
                 audio_codec=["-c:a","aac","-b:a","96k"] if sound else ["-an"]
                 subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",*audio_input,"-t","10","-c:v","libx264","-g","12","-pix_fmt","yuv420p",*audio_codec,"-movflags","+faststart",str(tmp/(name+".mp4"))],check=True)
+        if args.audio_repair:
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x96:rate=24",
+                            "-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","40",
+                            "-c:v","libx264","-g","24","-sc_threshold","0","-pix_fmt","yuv420p",
+                            "-c:a","eac3","-b:a","192k",str(tmp/"original-eac3.mkv")],check=True)
+            subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"original-eac3.mkv"),"-c:v","copy","-c:a","aac","-b:a","96k",
+                            "-f","hls","-hls_time","1","-hls_playlist_type","vod","-hls_segment_filename",str(tmp/"repair%d.ts"),str(tmp/"repair.m3u8")],check=True)
+            subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"original-eac3.mkv"),"-c:v","copy","-c:a","aac","-movflags","+faststart",str(tmp/"tone.mp4")],check=True)
+            # Model the browser-visible picture-only representation. The real HLS
+            # fixture above contains the exact copied H.264 and converted AAC.
+            subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"original-eac3.mkv"),"-c:v","copy","-an","-movflags","+faststart",str(tmp/"repair.mp4")],check=True)
         if args.alternate_audio:
             for track, frequency in (("picture", None), ("english", 440), ("portuguese", 880)):
                 inputs = ["-f","lavfi","-i","testsrc2=size=160x96:rate=12"] if frequency is None else ["-f","lavfi","-i",f"sine=frequency={frequency}:sample_rate=48000"]
@@ -1202,6 +1273,6 @@ if __name__ == "__main__":
                 '#EXT-X-STREAM-INF:BANDWIDTH=350000,CODECS="avc1.64001e,mp4a.40.2",RESOLUTION=160x96,AUDIO="sound"\npicture.m3u8\n',
                 encoding="utf-8")
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal, args.ranked_startup, args.alternate_audio, args.audio_evidence))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal and not args.ranked_startup and not args.alternate_audio and not args.audio_evidence:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal, args.ranked_startup, args.alternate_audio, args.audio_evidence, args.audio_repair))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal and not args.ranked_startup and not args.alternate_audio and not args.audio_evidence and not args.audio_repair:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")
