@@ -23,6 +23,8 @@ export interface LockOptions {
   retryInterval?: number;
   type?: 'memory' | 'sql' | 'redis' | 'file';
   lockDir?: string; // Required for file-based locks
+  /** Memory locks may coalesce active work without replaying a completed result. */
+  reuseCompleted?: boolean;
 }
 
 export interface LockResult<T> {
@@ -347,7 +349,12 @@ export class DistributedLock {
     const existingLock = this.memoryLocks.get(key);
 
     // Try to acquire the lock
-    if (!existingLock || existingLock.expiresAt < now) {
+    if (
+      !existingLock ||
+      existingLock.expiresAt < now ||
+      (options.reuseCompleted === false &&
+        (existingLock.result !== undefined || existingLock.error !== undefined))
+    ) {
       logger.debug(`Memory lock acquired for key: ${key}`);
 
       const lock: {
@@ -384,7 +391,9 @@ export class DistributedLock {
       } finally {
         setTimeout(() => {
           logger.debug(`Releasing memory lock for key: ${key}`);
-          this.memoryLocks.delete(key);
+          // A strict refresh may have acquired this key after our result
+          // settled. The old release timer must never delete its new lock.
+          if (this.memoryLocks.get(key) === lock) this.memoryLocks.delete(key);
         }, 2000);
       }
 

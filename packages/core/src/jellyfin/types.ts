@@ -91,6 +91,8 @@ export interface AiostreamsSourceExtension {
 
 export interface MediaSourceRecord {
   msid: string;
+  /** Internal provider instance provenance; never included in native DTOs. */
+  renewalAddonInstanceId?: string;
   url: string;
   requestHeaders?: Record<string, string>;
   /** Response overrides require a distinct, validated delivery policy. */

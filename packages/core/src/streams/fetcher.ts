@@ -74,7 +74,8 @@ class StreamFetcher {
   public async fetch(
     addons: Addon[],
     context: StreamContext,
-    observe?: DiscoveryObserver
+    observe?: DiscoveryObserver,
+    refreshAddonInstanceId?: string
   ): Promise<{
     streams: ParsedStream[];
     errors: {
@@ -152,7 +153,12 @@ class StreamFetcher {
       const start = Date.now();
 
       try {
-        const streams = await new Wrapper(addon).getStreams(type, id);
+        const streams = await new Wrapper(addon).getStreams(
+          type,
+          id,
+          refreshAddonInstanceId !== undefined &&
+            refreshAddonInstanceId === addon.instanceId
+        );
         const errorStreams = streams.filter(
           (s) => s.type === constants.ERROR_STREAM_TYPE
         );

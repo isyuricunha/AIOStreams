@@ -387,6 +387,8 @@ export function sourceRecordFrom(
 ): MediaSourceRecord {
   return {
     msid: mediaSourceId(uuid, identity),
+    ...(stream.type === constants.HTTP_STREAM_TYPE &&
+      stream.url && { renewalAddonInstanceId: stream.addon?.instanceId }),
     url: stream.url
       ? withPlayPath(stream.url, 'jellyfin')
       : stream.ytId

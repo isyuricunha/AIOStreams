@@ -99,6 +99,7 @@ export class AIOStreams {
     options?: {
       bypassPipelineCache?: boolean;
       observeDiscovery?: DiscoveryObserver;
+      refreshAddonInstanceId?: string;
     }
   ) {
     return _getStreams(this.ctx, id, type, preCaching, options);

@@ -138,3 +138,52 @@ wrapping require a complete candidate set; no provisional source is made
 playable before those checks. See the compiled browser regression
 `.github/scripts/test-venaryo-browser-startup.py --discovery-progress` and
 the [TanStack query cancellation contract](https://tanstack.com/query/latest/docs/framework/react/guides/query-cancellation).
+
+### Scoped native descriptor renewal
+
+An eligible first-party HTTPS browser can negotiate `renewSource` and set
+`VenaryoRenewSource` only on its existing one-shot named startup retry.
+The native source must already belong to the authenticated playback memo.
+The server obtains the addon instance from internal source provenance, never
+from a client-supplied URL or addon identifier. A fresh lookup bypasses
+the aggregate pipeline cache and the selected addon's stream cache, without
+force-refreshing other addons. Other cache misses can still require ordinary
+addon requests. The existing complete filtering, ranking and limiting
+pipeline remains in effect; the special run does not replace the ordinary
+aggregate result cache.
+
+Strict refresh requests coalesce in-flight work but do not reuse a completed
+memory-lock result. They do not fall back to stale cached results or continue
+as a new background request. A successful resource response updates the
+ordinary per-addon cache. The previous holder's delayed release cannot
+erase a newer lock.
+
+Only a unique, plain direct finite HTTPS representation is eligible for
+replacement. The provider instance, origin, file metadata, container and
+stream-provided subtitles must agree. The resource identity is either
+the documented S3 SigV4 object locator (including all non-signing query
+parameters) or the same path with matching provider-declared filename,
+OpenSubtitles-style video hash and positive byte size. These are identity
+hints, not cryptographic verification of media bytes or proof that a newly
+returned URL is playable. The implementation never signs, edits or guesses
+a provider credential. Ambiguity, changed content evidence, missing
+provenance, header-dependent media, live/playlist media or a failed
+refresh leave the normal retry path unchanged.
+
+After rechecking the original memo/session, the server projects the new
+provider URL only into that named browser response, retaining the original
+source ID, track metadata and session. It does not publish replacement
+legacy memo pointers or change other players. The browser's existing
+eight-second startup retry deadline and ownership checks still apply;
+abandoning the client does not cancel shared native addon work. Per process,
+at most two renewal pipelines run at once; an account/config/title/addon
+combination has a thirty-second cooldown after completion, with at most
+256 tracked keys. Explicit access-denial diagnostics do not trigger the
+existing retry. This feature does not establish general URL renewal for
+every addon, header-mediated/HLS renewal, or during-playback recovery.
+
+See the [S3 SigV4 query authentication contract](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-query-string-auth.html).
+The local synthetic HTTP addon regression exercises an actual cached
+response, fresh request, upstream failure and the lock handoff. The browser
+fixture `--named-retry` verifies negotiated retry and seek preservation;
+provider-specific production playback remains a separate verification.

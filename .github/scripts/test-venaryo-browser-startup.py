@@ -74,6 +74,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     header_growing = False
     growing_manifest_requests = 0
     retry_named_requests = []
+    retry_renewal_flags = []
     retry_media_requests = []
     retry_permanent = False
     discovery_requests = []
@@ -149,6 +150,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 # The independent later-subtitle lookup is not a startup retry.
                 if body.get("SkipSubtitles") is True:
                     retry_named_requests.append(sid)
+                    retry_renewal_flags.append(body.get("VenaryoRenewSource") is True)
                 path_name = "retry" if len(retry_named_requests) <= 1 else "retry-fresh"
                 return web.json_response({"PlaySessionId": f"retry-session-{len(retry_named_requests)}", "MediaSources": [{
                     "Id": sid, "Name": "retry", "Type": "Default", "Protocol": "Http", "Container": "mp4",
@@ -246,7 +248,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -354,6 +356,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 await page.wait_for_function("document.querySelector('video')?.currentTime > 1.3", timeout=20_000)
                 await poll(lambda: events("retry", event="started"))
                 assert len(retry_named_requests) == 2, retry_named_requests
+                assert retry_renewal_flags == [False, True], retry_renewal_flags
                 assert "retry" in retry_media_requests and "retry-fresh" in retry_media_requests
                 assert await page.evaluate("document.querySelector('video').currentSrc.endsWith('/retry-fresh')")
                 assert len(events("retry", event="failed")) == 1

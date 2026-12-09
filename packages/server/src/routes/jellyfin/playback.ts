@@ -47,6 +47,7 @@ import {
   enrichSourceSubtitles,
   maxVersionsFor,
   resolvePlayback,
+  renewVenaryoSource,
 } from './resolve.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 import { distinctHttpVersions } from './venaryo-distinct-versions.js';
@@ -440,6 +441,21 @@ async function playbackInfo(req: Request, res: Response) {
       loc.ctx.scope(),
       loc.ctx.profile.id || undefined
     );
+  const renewed =
+    req.method === 'POST' &&
+    bodyOf(req).VenaryoRenewSource === true &&
+    bodyOf(req).SkipSubtitles === true &&
+    req.get('X-AIOStreams-Purpose') !== 'download' &&
+    named &&
+    memo.sources.includes(named) &&
+    !mediated.has(named) &&
+    (loc.descriptor.k === 'movie' || loc.descriptor.k === 'episode') &&
+    encodeItemId(loc.descriptor) === loc.itemId &&
+    param(req, 'itemId').replace(/-/g, '').toLowerCase() === loc.itemId &&
+    advertisesVenaryoPlayback(req)
+      ? await renewVenaryoSource(loc.ctx, memo, named)
+      : undefined;
+  if (renewed) res.set('Cache-Control', 'no-store');
   const target = loc.requestedMsid ?? offered[0].msid;
   const targetMediated =
     [...mediated.values()].includes(target) ||
@@ -448,9 +464,9 @@ async function playbackInfo(req: Request, res: Response) {
     await enrichSourceSubtitles(loc.ctx, memo, target);
   // The legacy probe does not carry provider headers. A mediated-only
   // version uses its fresh, restricted transport and exact FFprobe instead.
-  if (!targetMediated)
+  if (!targetMediated && !renewed)
     await applyProbedMediaInfo(loc.ctx, memo, target, { playing });
-  const records = named ? [named] : offered;
+  const records = named ? [renewed ?? named] : offered;
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
     tracks: await trackPreferences(loc.ctx),

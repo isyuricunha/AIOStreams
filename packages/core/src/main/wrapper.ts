@@ -355,7 +355,11 @@ export class Wrapper {
     return manifestCache.getOrRevalidate(cacheKey, fetchNow, refresh, ttl);
   }
 
-  async getStreams(type: string, id: string): Promise<ParsedStream[]> {
+  async getStreams(
+    type: string,
+    id: string,
+    fresh = false
+  ): Promise<ParsedStream[]> {
     const validator = (data: any): Stream[] => {
       return this.validateArray(data.streams, StreamSchema, 'streams');
     };
@@ -386,7 +390,9 @@ export class Wrapper {
         id,
         headers: this.addon.headers,
         options: this.addon.preset.options,
-      })
+      }),
+      undefined,
+      fresh
     );
     const start = Date.now();
     const parser = new (this.preset.getParser())(this.addon);
@@ -657,6 +663,7 @@ export class Wrapper {
     cacheTtl: number;
     shouldCache?: (data: T) => boolean;
     bypassCache?: boolean;
+    strictFresh?: boolean;
     /** Set to true when the value came from the cache rather than upstream. */
     hit?: { fromCache: boolean };
   }): Promise<T> {
@@ -669,10 +676,12 @@ export class Wrapper {
       cacheTtl,
       shouldCache,
       bypassCache,
+      strictFresh,
       hit,
     } = options;
 
-    let doBackground = appConfig.resources.background.enabled && cacher;
+    let doBackground =
+      !strictFresh && appConfig.resources.background.enabled && cacher;
 
     let cached = null;
 
@@ -694,7 +703,7 @@ export class Wrapper {
       const doCache = shouldCache ? shouldCache(result) : true;
       // bypass cache only skips retrieving from cache, it still caches the result
       if (cacher && doCache) {
-        await cacher.set(cacheKey, result, cacheTtl);
+        await cacher.set(cacheKey, result, cacheTtl, strictFresh === true);
       }
       return result;
     };
@@ -708,6 +717,7 @@ export class Wrapper {
         timeout,
         ttl: maxRequestDuration + 1000,
         type: requestLockType(),
+        ...(strictFresh && { reuseCompleted: false }),
       })
       .then(({ result }) => result);
 
@@ -761,12 +771,14 @@ export class Wrapper {
     cacher: Cache<string, T> | undefined,
     cacheTtl: number,
     cacheKey?: string,
-    hit?: { fromCache: boolean }
+    hit?: { fromCache: boolean },
+    strictFresh = false
   ) {
     const { type, id, extras } = params;
     const url = this.buildResourceUrl(resource, type, id, extras);
     const effectiveCacheKey = cacheKey || url;
-    let doBackground = appConfig.resources.background.enabled && cacher;
+    let doBackground =
+      !strictFresh && appConfig.resources.background.enabled && cacher;
 
     logger.debug(
       {
@@ -813,6 +825,7 @@ export class Wrapper {
         shouldCache: (data: T) =>
           resource !== 'stream' || (Array.isArray(data) && data.length > 0),
         hit,
+        ...(strictFresh && { bypassCache: true, strictFresh: true }),
       });
       const count = this.resultCountOf(data);
       track({

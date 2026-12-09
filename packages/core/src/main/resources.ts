@@ -727,6 +727,7 @@ export async function getStreams(
   options?: {
     bypassPipelineCache?: boolean;
     observeDiscovery?: DiscoveryObserver;
+    refreshAddonInstanceId?: string;
   }
 ): Promise<StreamsResponse> {
   logger.debug({ type, id }, 'handling stream request');
@@ -747,7 +748,8 @@ export async function getStreams(
   ctx.streamContext = context;
 
   const pipelineTtl = appConfig.resources.cache.pipeline.ttl;
-  const usePipelineCache = !preCaching && pipelineTtl > 0;
+  const usePipelineCache =
+    !preCaching && pipelineTtl > 0 && !options?.refreshAddonInstanceId;
   // Hash the full userData: it captures everything the pipeline output depends
   // on
   let pipelineCacheKey = '';
@@ -788,7 +790,8 @@ export async function getStreams(
   } = await ctx.fetcher.fetch(
     supportedAddons,
     context,
-    options?.observeDiscovery
+    options?.observeDiscovery,
+    options?.refreshAddonInstanceId
   );
   const fetchMs = Date.now() - fetchStart;
   // Snapshot the observed outcomes before further asynchronous processing.

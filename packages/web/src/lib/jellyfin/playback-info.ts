@@ -78,6 +78,7 @@ export async function requestPlaybackInfo(
   itemId: string,
   opts: {
     refresh?: boolean;
+    renewSource?: boolean;
     sourceId?: string;
     profile?: object;
     /** The list the server kept, however old. */
@@ -116,6 +117,8 @@ export async function requestPlaybackInfo(
             : !opts.kept && { Fresh: true }),
           ...(!addonSubtitles && { SkipSubtitles: true }),
           ...(opts.refresh && { Refresh: true }),
+          ...(opts.sourceId &&
+            opts.renewSource && { VenaryoRenewSource: true }),
           AllVersions: true,
           ...(!opts.sourceId &&
             opts.purpose !== 'download' &&
@@ -177,6 +180,7 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
       itemId: string,
       opts: {
         refresh?: boolean;
+        renewSource?: boolean;
         sourceId?: string;
         kept?: boolean;
         purpose?: Purpose;
@@ -209,10 +213,11 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
  * version so the server does not fan out to every addon again. */
 export function useNamedStartupPlaybackInfo() {
   const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
+  const renewSource = useFeature('renewSource');
   return React.useCallback(
     (itemId: string, sourceId: string, signal: AbortSignal) =>
-      request(itemId, { sourceId, signal }),
-    [request]
+      request(itemId, { sourceId, signal, renewSource }),
+    [request, renewSource]
   );
 }
 

@@ -85,6 +85,10 @@ vi.mock('@aiostreams/core', () => ({
       url: string;
       type: string;
       requestHeaders?: Record<string, string>;
+      renewalAddonInstanceId?: string;
+      filename?: string;
+      size?: number;
+      videoHash?: string;
     },
     _formatted: unknown,
     _label: unknown,
@@ -95,6 +99,16 @@ vi.mock('@aiostreams/core', () => ({
     url: source.url,
     category: source.type,
     live,
+    ...(source.renewalAddonInstanceId && {
+      renewalAddonInstanceId: source.renewalAddonInstanceId,
+      filename: source.filename,
+      size: source.size,
+      videoHash: source.videoHash,
+      container: 'mp4',
+      subtitles: [],
+      requiresResponseHeaders: false,
+      extension: { type: source.type, proxied: false },
+    }),
     ...(source.requestHeaders && {
       needs: 'headers',
       requiresResponseHeaders: false,
@@ -120,6 +134,7 @@ vi.mock('@aiostreams/core', () => ({
 import { headerMediatedId } from './venaryo-native-policy.js';
 import {
   readPlaybackMemo,
+  renewVenaryoSource,
   resolvePlayback,
   resolveVenaryoLeadingSource,
   resolveVenaryoSource,
@@ -277,6 +292,75 @@ describe('private Venaryo selected-source resolution', () => {
     const memo = await resolvePlayback(ctx, movie, { force: true, all: true });
     expect(memo?.retryableDiscovery).toBe(true);
     expect(memo?.sources.map((s) => s.msid)).toEqual([fixture.chosen]);
+  });
+
+  it('refreshes exactly the selected provider through the full pipeline without publishing a replacement memo', async () => {
+    const ctx = context();
+    ctx.scope = () => 'renewal-fixture-scope';
+    const engine = await ctx.engine();
+    const original = {
+      msid: fixture.chosen,
+      url: 'https://fixture.example/file.mp4?ticket=old',
+      renewalAddonInstanceId: 'provider-one',
+      label: 'Fixture',
+      container: 'mp4',
+      filename: 'Fixture.mp4',
+      size: 1000,
+      videoHash: 'a'.repeat(16),
+      live: false,
+      requiresResponseHeaders: false,
+      subtitles: [],
+      extension: {
+        type: 'http',
+        proxied: false,
+        name: 'Fixture',
+        description: '',
+        addon: 'Fixture',
+        visualTags: [],
+        audioTags: [],
+        audioChannels: [],
+        languages: [],
+      },
+    } as import('@aiostreams/core').MediaSourceRecord;
+    const memo = {
+      uuid: ctx.uuid,
+      descriptor: movie,
+      itemId: fixture.itemId,
+      psid: 'old-session',
+      type: 'movie',
+      videoId: movie.i,
+      sources: [original],
+    } as import('@aiostreams/core').PlaybackMemo;
+    const getStreams = vi.spyOn(engine, 'getStreams').mockResolvedValue({
+      success: true,
+      errors: [],
+      data: {
+        statistics: [],
+        streams: [
+          {
+            ...original,
+            url: 'https://fixture.example/file.mp4?ticket=new',
+            type: 'http',
+            addon: { name: 'Fixture' },
+          },
+        ],
+      },
+    } as never);
+    ctx.engine = async () => engine;
+    fixture.readLegacy.mockResolvedValueOnce(memo as never);
+    expect(await renewVenaryoSource(ctx, memo, original)).toEqual({
+      ...original,
+      url: 'https://fixture.example/file.mp4?ticket=new',
+    });
+    expect(getStreams).toHaveBeenCalledExactlyOnceWith(
+      movie.i,
+      movie.t,
+      false,
+      { refreshAddonInstanceId: 'provider-one' }
+    );
+    expect(fixture.writeLegacy).not.toHaveBeenCalled();
+    expect(fixture.writeMore).not.toHaveBeenCalled();
+    expect(memo.sources[0].url).toContain('ticket=old');
   });
 
   it('bypasses the aggregate pipeline cache only for explicit refresh', async () => {

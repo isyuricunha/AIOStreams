@@ -65,6 +65,7 @@ const fixture = vi.hoisted(() => {
     writeMemo: vi.fn(async () => {}),
     writeSession: vi.fn(async () => {}),
     enrich: vi.fn(async () => {}),
+    renew: vi.fn(async (): Promise<unknown> => undefined),
     probe: vi.fn(async () => {}),
   };
 });
@@ -155,6 +156,7 @@ vi.mock('./resolve.js', () => ({
     opts?.observeDiscovery?.({ phase: 'processing', completed: 1, total: 2 });
     return fixture.memo;
   },
+  renewVenaryoSource: fixture.renew,
   maxVersionsFor: () => 10,
   enrichSourceSubtitles: fixture.enrich,
   applyProbedMediaInfo: fixture.probe,
@@ -317,6 +319,33 @@ describe('mediated-only browser listing and legacy delivery boundary', () => {
       expect(
         other.MediaSources.some((s: { Id: string }) => s.Id === alias)
       ).toBe(false);
+      const renewBody = {
+        ...body,
+        MediaSourceId: fixture.plain,
+        VenaryoRenewSource: true,
+        SkipSubtitles: true,
+      };
+      fixture.renew.mockResolvedValueOnce({
+        ...fixture.records[1],
+        url: 'https://provider.example.test/plain.mp4?ticket=fresh',
+      });
+      const renewed = await post(renewBody);
+      expect(renewed.MediaSources).toEqual([
+        expect.objectContaining({
+          Id: fixture.plain,
+          Path: 'https://provider.example.test/plain.mp4?ticket=fresh',
+        }),
+      ]);
+      expect(fixture.renew).toHaveBeenCalledTimes(1);
+      for (const [b, h] of [
+        [renewBody, { 'Content-Type': 'application/json' }],
+        [renewBody, { ...viewer, 'X-AIOStreams-Purpose': 'download' }],
+        [{ ...renewBody, MediaSourceId: alias }, viewer],
+        [{ ...renewBody, SkipSubtitles: false }, viewer],
+        [{ ...body, VenaryoRenewSource: true, SkipSubtitles: true }, viewer],
+      ] as const)
+        await post(b, h);
+      expect(fixture.renew).toHaveBeenCalledTimes(1);
       const legacy = await post({ ...body, EnableRequiredHttpHeaders: true });
       expect(legacy.MediaSources[0]).toMatchObject({
         Id: fixture.protectedId,

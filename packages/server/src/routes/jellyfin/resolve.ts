@@ -1,6 +1,11 @@
 import type { DiscoveryObserver } from '@aiostreams/core';
 import { matchesHeaderMediatedId } from './venaryo-native-policy.js';
 import {
+  createRenewalBudget,
+  renewedSource,
+  renewalUrl,
+} from './venaryo-source-renewal.js';
+import {
   addonSubtitleTracks,
   applyStoredMediaInfo,
   idsFromVideoId,
@@ -44,6 +49,7 @@ import {
 import type { JellyfinRequestContext } from './context.js';
 
 const logger = createLogger('jellyfin');
+const renewalBudget = createRenewalBudget();
 
 export function getMeta(
   ctx: JellyfinRequestContext,
@@ -337,6 +343,63 @@ export async function resolveVenaryoSource(
   );
 }
 
+/** Refresh only the selected provider's descriptor cache, then apply the
+ * complete existing pipeline before comparing an exact native representation.
+ * Never publish a replacement memo or alter other sessions. */
+export async function renewVenaryoSource(
+  ctx: JellyfinRequestContext,
+  memo: PlaybackMemo,
+  prior: MediaSourceRecord
+): Promise<MediaSourceRecord | undefined> {
+  if (
+    !prior.renewalAddonInstanceId ||
+    !renewalUrl(prior, appConfig.bootstrap.baseUrl, ctx.userId) ||
+    memo.uuid !== ctx.uuid ||
+    encodeItemId(memo.descriptor) !== memo.itemId
+  )
+    return;
+  return renewalBudget(
+    [ctx.uuid, ctx.scope(), memo.itemId, prior.renewalAddonInstanceId],
+    async () => {
+      const target = await playTargetFor(ctx, memo.descriptor);
+      if (
+        !target ||
+        target.type !== memo.type ||
+        target.videoId !== memo.videoId ||
+        target.streams?.some((s) => isPlayable(s as ParsedStream, FULL_SUPPORT))
+      )
+        return;
+      const fresh = await resolveUncached(
+        ctx,
+        memo.descriptor,
+        memo.itemId,
+        undefined,
+        true,
+        target,
+        false,
+        undefined,
+        prior.renewalAddonInstanceId
+      );
+      if (!fresh) return;
+      const current = await resolveByItem(ctx.uuid, ctx.scope(), memo.itemId);
+      if (
+        !current ||
+        current.psid !== memo.psid ||
+        !current.sources.some(
+          (s) => s.msid === prior.msid && s.url === prior.url
+        )
+      )
+        return;
+      return renewedSource(
+        prior,
+        fresh.sources,
+        appConfig.bootstrap.baseUrl,
+        ctx.userId
+      );
+    }
+  ).catch(() => undefined);
+}
+
 /**
  * Resolve the leading private auto candidate in native rank order. Any non-notice
  * record can be preferred even if it cannot use the mediated delivery lane.
@@ -420,7 +483,8 @@ async function resolveUncached(
   everyVersion: boolean,
   resolvedTarget?: PlayTarget,
   refresh = false,
-  observeDiscovery?: DiscoveryObserver
+  observeDiscovery?: DiscoveryObserver,
+  refreshAddonInstanceId?: string
 ): Promise<PlaybackMemo | null> {
   const target = resolvedTarget ?? (await playTargetFor(ctx, d));
   if (!target) return null;
@@ -450,10 +514,11 @@ async function resolveUncached(
   const ownPlayable = inline.filter((s) => isPlayable(s, FULL_SUPPORT));
   const streamsRes = ownPlayable.length
     ? undefined
-    : refresh || observeDiscovery
+    : refresh || observeDiscovery || refreshAddonInstanceId
       ? await engine.getStreams(target.videoId, target.type, false, {
           ...(refresh && { bypassPipelineCache: true }),
           ...(observeDiscovery && { observeDiscovery }),
+          ...(refreshAddonInstanceId && { refreshAddonInstanceId }),
         })
       : await engine.getStreams(target.videoId, target.type);
   const all = (
