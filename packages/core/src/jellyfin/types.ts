@@ -134,6 +134,8 @@ export interface PlaybackMemo {
   psid: string;
   /** Item live-state independent of source category; absent on older cached memos. */
   liveContent?: boolean;
+  /** Discovery observed transient addon failure; shorter list reuse only. */
+  retryableDiscovery?: true;
   sources: MediaSourceRecord[];
   /** How many versions past the version limit the run found. */
   more?: number;

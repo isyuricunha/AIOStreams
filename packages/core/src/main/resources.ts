@@ -54,6 +54,10 @@ import {
   type AnalyticsServiceBreakdown,
 } from '../analytics/index.js';
 import type { AddonDispositionMap } from '../streams/fetcher.js';
+import {
+  discoveryReuseSeconds,
+  hasRetryableDiscoveryFailure,
+} from './discovery-retry.js';
 
 const logger = createLogger('core');
 
@@ -63,7 +67,10 @@ const PING_TIMEOUT_MS = 10_000;
 type StreamsResponse = AIOStreamsResponse<{
   streams: ParsedStream[];
   statistics: { title: string; description: string; forced?: boolean }[];
-}>;
+}> & {
+  /** Internal observation; never a provider health verdict. */
+  retryableDiscovery?: true;
+};
 
 /**
  * Full-pipeline result cache: caches the final processed response for a whole
@@ -776,6 +783,10 @@ export async function getStreams(
     mediaInfoMs: fetcherMediaInfoMs,
   } = await ctx.fetcher.fetch(supportedAddons, context);
   const fetchMs = Date.now() - fetchStart;
+  // Snapshot the observed outcomes before further asynchronous processing.
+  const retryableDiscovery = hasRetryableDiscoveryFailure(
+    dispositions.values()
+  );
 
   if (
     ctx.userData.statistics?.enabled &&
@@ -1045,9 +1056,14 @@ export async function getStreams(
     success: true,
     data: { streams: finalStreams, statistics },
     errors,
+    ...(retryableDiscovery && { retryableDiscovery: true as const }),
   };
   if (usePipelineCache) {
-    await pipelineResultCache.set(pipelineCacheKey, response, pipelineTtl);
+    await pipelineResultCache.set(
+      pipelineCacheKey,
+      response,
+      discoveryReuseSeconds(pipelineTtl, retryableDiscovery)
+    );
   }
   return response;
 }

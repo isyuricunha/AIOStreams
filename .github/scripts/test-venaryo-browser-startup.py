@@ -56,7 +56,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -76,6 +76,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False)
     retry_named_requests = []
     retry_media_requests = []
     retry_permanent = False
+    discovery_requests = []
+    discovery_still_empty = False
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -113,6 +115,12 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False)
         if path.endswith("/PlaybackInfo"):
             requested = body.get("MediaSourceId") or req.query.get("MediaSourceId")
             sid = requested or SOURCES["native"]
+            if discovery_retry and not requested:
+                discovery_requests.append(dict(body))
+                if body.get("Refresh") is not True or discovery_still_empty:
+                    return web.json_response({"MediaSources": [], "PlaySessionId": "empty-session",
+                                              "ErrorCode": "NoCompatibleStream",
+                                              **({"VenaryoDiscoveryRetryable": True} if body.get("VenaryoDiscoveryStatus") is True else {})})
             if named_retry and sid == SOURCES["retry"]:
                 assert requested == sid and not body.get("Refresh") and not body.get("Fresh")
                 # The independent later-subtitle lookup is not a startup retry.
@@ -215,7 +223,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False)
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -267,6 +275,35 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False)
 
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
+
+            if discovery_retry:
+                page = await context.new_page()
+                await page.add_init_script("""(() => {
+                    localStorage.setItem('aiostreams-web-skip-versions', 'false');
+                })()""")
+                await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
+                await page.locator('button[data-name="play"]').first.click(timeout=10_000)
+                versions = page.locator('[data-ui="versions-list"]')
+                await versions.get_by_text("No versions were found.").wait_for(timeout=15_000)
+                await poll(lambda: any(r.get("Refresh") is True for r in discovery_requests), 15)
+                await versions.get_by_text("native", exact=False).first.wait_for(timeout=10_000)
+                assert sum(r.get("Refresh") is True for r in discovery_requests) == 1
+                assert all(r.get("VenaryoDiscoveryStatus") is True for r in discovery_requests if r.get("Refresh"))
+                await page.close()
+                discovery_requests.clear()
+                discovery_still_empty = True
+                page = await context.new_page()
+                await page.add_init_script("""localStorage.setItem('aiostreams-web-skip-versions', 'false')""")
+                await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
+                await page.locator('button[data-name="play"]').first.click(timeout=10_000)
+                await page.locator('[data-ui="versions-list"]').get_by_text("No versions were found.").wait_for(timeout=15_000)
+                await poll(lambda: any(r.get("Refresh") is True for r in discovery_requests), 15)
+                await asyncio.sleep(11)
+                assert sum(r.get("Refresh") is True for r in discovery_requests) == 1
+                await page.close()
+                await browser.close()
+                print("Verified: empty transient version list recovered once; persistent empty result did not poll.")
+                return
 
             if named_retry:
                 page = await launch(play("retry") + "&start=1200")
@@ -406,6 +443,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--optional-subtitle-off", action="store_true", help="Run the focused optional SubRip preference scenario only")
     parser.add_argument("--named-retry", action="store_true", help="Run the focused transient startup retry scenario only")
+    parser.add_argument("--discovery-retry", action="store_true", help="Run the focused empty version list recovery scenario")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -420,6 +458,6 @@ if __name__ == "__main__":
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry))
-    if not args.optional_subtitle_off and not args.named_retry:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

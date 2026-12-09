@@ -573,6 +573,9 @@ async function resolveUncached(
     videoId: target.videoId,
     psid: newPlaySessionId(),
     liveContent,
+    ...(streamsRes?.retryableDiscovery === true && {
+      retryableDiscovery: true as const,
+    }),
     sources: scope === undefined ? [...sources, ...moreSources] : sources,
     more: scope === undefined ? undefined : rest.length || undefined,
     addonSubtitles,

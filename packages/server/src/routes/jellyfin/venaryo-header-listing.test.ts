@@ -59,6 +59,7 @@ const fixture = vi.hoisted(() => {
       itemId: item,
       sources: records,
       psid: 'fixture-session',
+      retryableDiscovery: true,
       createdAt: Date.now(),
     },
     writeMemo: vi.fn(async () => {}),
@@ -202,6 +203,21 @@ describe('mediated-only browser listing and legacy delivery boundary', () => {
       );
       const body = { AllVersions: true, VenaryoMediatedHeaders: true };
       const listed = await post(body);
+      expect(listed).not.toHaveProperty('VenaryoDiscoveryRetryable');
+      const discovery = { ...body, VenaryoDiscoveryStatus: true };
+      expect(await post(discovery)).toMatchObject({
+        VenaryoDiscoveryRetryable: true,
+      });
+      for (const [requestBody, headers] of [
+        [discovery, { 'Content-Type': 'application/json' }],
+        [{ ...discovery, MediaSourceId: fixture.plain }, viewer],
+        [{ ...discovery, IsPlayback: true }, viewer],
+        [discovery, { ...viewer, 'X-AIOStreams-Purpose': 'download' }],
+      ] as const) {
+        expect(await post(requestBody, headers)).not.toHaveProperty(
+          'VenaryoDiscoveryRetryable'
+        );
+      }
       expect(listed.MediaSources.map((s: { Id: string }) => s.Id)).toEqual([
         fixture.plain,
         alias,

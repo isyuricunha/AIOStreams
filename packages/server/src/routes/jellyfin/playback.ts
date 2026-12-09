@@ -9,6 +9,7 @@ import {
   couldHaveSegments,
   programmeTarget,
   isMemoFresh,
+  isEmptyMemoReusable,
   offeredSources,
   playableSources,
   segmentsFor,
@@ -160,9 +161,6 @@ async function locate(
   };
 }
 
-/* A client retrying a failed play must not rerun the pipeline against an addon that is failing. */
-const EMPTY_MEMO_REUSE_MS = 30_000;
-
 async function ensureMemo(
   loc: Located,
   /* `current` reruns a memo past its reuse window, `force` any memo. */
@@ -180,7 +178,11 @@ async function ensureMemo(
   if (!rerun) {
     if (memo && playableSources(memo.sources).length) return memo;
     if (!resolvable) return null;
-    if (memo && Date.now() - memo.createdAt < EMPTY_MEMO_REUSE_MS) return memo;
+    if (
+      memo &&
+      isEmptyMemoReusable(memo, opts.current === true && !loc.requestedMsid)
+    )
+      return memo;
   }
   return resolvePlayback(loc.ctx, descriptor, {
     force: true,
@@ -366,6 +368,17 @@ async function playbackInfo(req: Request, res: Response) {
         all ? Infinity : maxVersionsFor(loc.ctx)
       )
     : [];
+  // Additive, authenticated listing-only observation. No provider identities,
+  // error bodies or retry advice are exposed to unaware/native clients.
+  const discoveryStatus =
+    req.jf &&
+    !playing &&
+    !loc.requestedMsid &&
+    bodyOf(req).VenaryoDiscoveryStatus === true &&
+    req.get('X-AIOStreams-Purpose') !== 'download' &&
+    memo?.retryableDiscovery === true
+      ? { VenaryoDiscoveryRetryable: true }
+      : {};
   const logSelection =
     playing &&
     req.jf?.apiKey === null &&
@@ -377,6 +390,7 @@ async function playbackInfo(req: Request, res: Response) {
       MediaSources: placeholderSources(req, loc.ctx, loc.itemId, true),
       PlaySessionId: memo?.psid ?? '',
       ErrorCode: 'NoCompatibleStream',
+      ...discoveryStatus,
     });
     return;
   }
@@ -447,7 +461,11 @@ async function playbackInfo(req: Request, res: Response) {
       playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
     }
   }
-  res.json({ MediaSources: sources, PlaySessionId: memo.psid });
+  res.json({
+    MediaSources: sources,
+    PlaySessionId: memo.psid,
+    ...discoveryStatus,
+  });
 }
 
 router.get('/Items/:itemId/PlaybackInfo', jfOptional(playbackInfo));

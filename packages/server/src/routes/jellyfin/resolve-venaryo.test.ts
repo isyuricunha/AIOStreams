@@ -264,6 +264,21 @@ describe('private Venaryo selected-source resolution', () => {
     expect(fixture.writeMore).not.toHaveBeenCalled();
   });
 
+  it('retains transient discovery evidence even when addon errors are hidden', async () => {
+    const ctx = context();
+    ctx.userData.hideErrors = true;
+    const engine = await ctx.engine();
+    const response = await engine.getStreams(movie.i, movie.t);
+    vi.spyOn(engine, 'getStreams').mockResolvedValue({
+      ...response,
+      retryableDiscovery: true,
+    });
+    ctx.engine = async () => engine;
+    const memo = await resolvePlayback(ctx, movie, { force: true, all: true });
+    expect(memo?.retryableDiscovery).toBe(true);
+    expect(memo?.sources.map((s) => s.msid)).toEqual([fixture.chosen]);
+  });
+
   it('bypasses the aggregate pipeline cache only for explicit refresh', async () => {
     for (const refresh of [false, true]) {
       const ctx = context();

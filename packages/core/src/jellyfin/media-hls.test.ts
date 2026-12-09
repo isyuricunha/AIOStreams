@@ -16,6 +16,8 @@ import {
 } from './media.js';
 import {
   allSourcesOf,
+  isMemoFresh,
+  isEmptyMemoReusable,
   rememberPlaybackMode,
   rememberedPlaybackMode,
   resolveByItem,
@@ -162,6 +164,37 @@ test('extra cached versions receive the memo playback mode without changing thei
     addonSubtitles: [],
     createdAt: Date.now(),
   };
+  await t.test(
+    'transient list freshness is separate from the issued session lifetime',
+    async () => {
+      const partial = {
+        ...memo,
+        psid: 'fixture-transient-list',
+        retryableDiscovery: true as const,
+        createdAt: Date.now() - 11_000,
+      };
+      assert.equal(isMemoFresh(partial), false);
+      assert.equal(isEmptyMemoReusable(partial, true), false);
+      assert.equal(isEmptyMemoReusable(partial), true);
+      assert.equal(
+        isMemoFresh({ ...partial, retryableDiscovery: undefined }),
+        true
+      );
+      assert.equal(isMemoFresh({ ...partial, createdAt: Date.now() }), true);
+      await writePlaybackMemo(partial, 'transient-fixture-scope');
+      const pointer = await resolveByPlaySession(partial.psid);
+      assert.equal(pointer?.scope, 'transient-fixture-scope');
+      assert.equal(pointer?.itemId, partial.itemId);
+      assert.deepEqual(
+        await resolveByItem(
+          partial.uuid,
+          'transient-fixture-scope',
+          partial.itemId
+        ),
+        partial
+      );
+    }
+  );
   await writeMoreSources(memo.psid, [extra]);
   assert.deepEqual(await allSourcesOf(memo), [
     main,

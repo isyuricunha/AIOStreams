@@ -89,6 +89,7 @@ export async function requestPlaybackInfo(
     addonSubtitles?: boolean;
     mediatedHeaders?: boolean;
     distinctHttpVersions?: boolean;
+    discoveryStatus?: boolean;
     signal?: AbortSignal;
   } = {}
 ): Promise<PlaybackInfoResponse> {
@@ -119,6 +120,9 @@ export async function requestPlaybackInfo(
             opts.distinctHttpVersions === true && {
               VenaryoDistinctHttpVersions: true,
             }),
+          ...(!opts.sourceId &&
+            opts.purpose !== 'download' &&
+            opts.discoveryStatus === true && { VenaryoDiscoveryStatus: true }),
           ...(support.headers && { EnableRequiredHttpHeaders: true }),
           ...(!support.headers &&
             opts.purpose !== 'download' &&
@@ -160,6 +164,7 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
   const { client, user } = useSession();
   const maxBitrate = useMaxBitrate();
   const distinctHttpVersions = useFeature('distinctHttpVersions');
+  const discoveryStatus = useFeature('discoveryStatus');
   return React.useCallback(
     (
       itemId: string,
@@ -177,10 +182,18 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
         ...opts,
         mediatedHeaders: headerMediation,
         distinctHttpVersions,
+        discoveryStatus,
         // Only playing a version takes the cap, which a list never shows.
         maxBitrate: opts.sourceId ? maxBitrate : undefined,
       }),
-    [client, user.Id, maxBitrate, headerMediation, distinctHttpVersions]
+    [
+      client,
+      user.Id,
+      maxBitrate,
+      headerMediation,
+      distinctHttpVersions,
+      discoveryStatus,
+    ]
   );
 }
 
@@ -199,6 +212,7 @@ export function usePlaybackInfoOptions() {
   const headerMediation = useBrowserHeaderMediation();
   const request = usePlaybackInfoRequest(headerMediation);
   const distinctHttpVersions = useFeature('distinctHttpVersions');
+  const discoveryStatus = useFeature('discoveryStatus');
   const key = useKey();
   const maxBitrate = useMaxBitrate();
   const [p2p] = useSetting(settings.p2p.enabled);
@@ -218,6 +232,9 @@ export function usePlaybackInfoOptions() {
             : []),
           ...(distinctHttpVersions && !sourceId && opts.purpose !== 'download'
             ? ['venaryo-distinct-http']
+            : []),
+          ...(discoveryStatus && !sourceId && opts.purpose !== 'download'
+            ? ['venaryo-discovery-status']
             : []),
           itemId,
           sourceId ?? null,
@@ -239,6 +256,7 @@ export function usePlaybackInfoOptions() {
       usenet,
       headerMediation,
       distinctHttpVersions,
+      discoveryStatus,
     ]
   );
 }
@@ -274,7 +292,10 @@ export function usePlaybackInfo(
     refetchOnMount: opts.listing
       ? (query) =>
           opts.preloaded &&
-          Date.now() - query.state.dataUpdatedAt < PRELOADED_MS
+          Date.now() - query.state.dataUpdatedAt <
+            (query.state.data?.VenaryoDiscoveryRetryable === true
+              ? 10_000
+              : PRELOADED_MS)
             ? false
             : 'always'
       : true,
@@ -320,6 +341,8 @@ export function useRefreshPlaybackInfo(itemId: string, purpose?: Purpose) {
   const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
   const options = usePlaybackInfoOptions();
   return useMutation({
+    // An explicit discovery retry is one request, not mutation retry fan-out.
+    retry: false,
     mutationFn: async () => {
       const key = options(itemId, undefined, { purpose }).queryKey;
       return { key, data: await request(itemId, { refresh: true, purpose }) };

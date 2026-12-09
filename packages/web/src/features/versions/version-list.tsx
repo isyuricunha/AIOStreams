@@ -31,6 +31,7 @@ import {
   useRefreshPlaybackInfo,
 } from '@/lib/jellyfin/playback-info';
 import { directUrl } from '@/lib/playback/stream';
+import { createEmptyDiscoveryRetry } from '@/lib/playback/discovery-retry';
 import {
   downloadable,
   useAddDownloads,
@@ -92,8 +93,12 @@ export function Versions({
   /** In a narrow sheet, however wide the screen. */
   compact: boolean;
 }) {
-  const { client } = useSession();
+  const { client, user } = useSession();
   const { item } = request;
+  const emptyRetry = React.useMemo(
+    () => createEmptyDiscoveryRetry(),
+    [client, user.Id, item.Id]
+  );
   const purpose = request.download ? 'download' : undefined;
   const [preloaded] = useSetting(settings.playback.preloadVersions);
   const info = usePlaybackInfo(
@@ -122,6 +127,18 @@ export function Versions({
       playableSources(info.data).filter((s) => !download || downloadable(s)),
     [info.data, download]
   );
+  const retryEmpty = refresh.mutate;
+  const canRecoverEmpty =
+    !request.playing &&
+    !purpose &&
+    !refreshing &&
+    !info.isError &&
+    !sources.length &&
+    info.data?.VenaryoDiscoveryRetryable === true;
+  React.useEffect(() => {
+    if (!canRecoverEmpty) return;
+    return emptyRetry(() => retryEmpty());
+  }, [canRecoverEmpty, emptyRetry, retryEmpty, info.dataUpdatedAt]);
   const texts = React.useMemo(
     () => new Map(sources.map((s) => [s, versionText(s)])),
     [sources]

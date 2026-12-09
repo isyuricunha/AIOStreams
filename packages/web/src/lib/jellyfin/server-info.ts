@@ -14,6 +14,7 @@ export type Feature =
   | 'dropped'
   | 'refreshVersions'
   | 'distinctHttpVersions'
+  | 'discoveryStatus'
   | 'versions'
   | 'genreRequired'
   | 'fillers'

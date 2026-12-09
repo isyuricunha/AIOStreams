@@ -1,6 +1,7 @@
 import type {
   BaseItemDto,
   MediaSourceInfo,
+  PlaybackInfoResponse as NativePlaybackInfoResponse,
   SessionInfoDto,
   UserDto,
 } from '@jellyfin/sdk/lib/generated-client/models';
@@ -14,13 +15,17 @@ export type {
   MediaSegmentDto,
   MediaSegmentDtoQueryResult,
   MediaStream,
-  PlaybackInfoResponse,
   QuickConnectResult,
   SearchHint,
   SearchHintResult,
   SessionInfoDto,
   UserDto,
 } from '@jellyfin/sdk/lib/generated-client/models';
+
+/** The optional observation is sent only to a negotiated version listing. */
+export type PlaybackInfoResponse = NativePlaybackInfoResponse & {
+  VenaryoDiscoveryRetryable?: true;
+};
 
 /** A media source with the parsed stream details this server adds. */
 export type SourceInfo = MediaSourceInfo & {

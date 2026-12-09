@@ -7,6 +7,7 @@ import type { UserData } from '../db/schemas.js';
 import type { MediaSourceRecord, MemoPointer, PlaybackMemo } from './types.js';
 import { withLivePlaybackMode } from './media.js';
 import { firstWriteOf } from './write-once.js';
+import { discoveryReuseSeconds } from '../main/discovery-retry.js';
 
 /*
  * Long because a client holds credential-less stream URLs for the length of
@@ -92,9 +93,24 @@ export async function rememberedPlaybackMode(
 
 /** Whether a memo's sources may be reused rather than resolved again. */
 export function isMemoFresh(memo: PlaybackMemo): boolean {
-  const ttl = appConfig.jellyfin.streamCacheTtl;
+  const ttl = discoveryReuseSeconds(
+    appConfig.jellyfin.streamCacheTtl,
+    memo.retryableDiscovery
+  );
   if (ttl <= 0) return false;
   return Date.now() - memo.createdAt < ttl * 1000;
+}
+
+/** Preserve the existing ordinary empty-result cooldown. A transient empty
+ * list can be looked up sooner, but only by a new listing, not media reads. */
+export function isEmptyMemoReusable(
+  memo: PlaybackMemo,
+  listing = false
+): boolean {
+  return (
+    Date.now() - memo.createdAt <
+    discoveryReuseSeconds(30, listing && memo.retryableDiscovery) * 1000
+  );
 }
 
 export function newPlaySessionId(): string {
