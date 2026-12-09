@@ -473,7 +473,8 @@ export function venaryoAudioOnlyRequest(
         ((observation.container === 'mkv' &&
           observation.format === 'matroska') ||
           (observation.container === 'mpegts' &&
-            observation.format === 'mpegts')) &&
+            observation.format === 'mpegts') ||
+          (observation.container === 'mp4' && observation.format === 'mov')) &&
         isHlsSurroundEncodeSource(audio, observation.format, audio.index))
     )
   )

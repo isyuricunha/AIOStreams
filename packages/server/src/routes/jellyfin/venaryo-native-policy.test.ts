@@ -550,6 +550,7 @@ describe('native Venaryo eligibility', () => {
       for (const [format, container] of [
         ['matroska', 'mkv'],
         ['mpegts', 'mpegts'],
+        ['mov', 'mp4'],
       ] as const) {
         const selected = {
           ...audio,
@@ -597,7 +598,7 @@ describe('native Venaryo eligibility', () => {
           ).toBeUndefined();
         expect(
           venaryoAudioOnlyRequest(
-            { ...source, container: 'mp4', format: 'mov' },
+            { ...source, container: 'mov', format: 'mov' },
             client
           )
         ).toBeUndefined();
@@ -637,6 +638,12 @@ describe('native Venaryo eligibility', () => {
       expect(
         venaryoAudioOnlyRequest(
           { ...source, format: 'mpegts', container: 'mpegts' },
+          client
+        )
+      ).toBeUndefined();
+      expect(
+        venaryoAudioOnlyRequest(
+          { ...source, format: 'mov', container: 'mp4' },
           client
         )
       ).toBeUndefined();
@@ -1320,6 +1327,13 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
         }))
       );
       surround.push(
+        ...(['ac3', 'eac3'] as const).map((codec) => ({
+          codec,
+          encoder: codec,
+          channels: 6,
+          suffix: 'mp4',
+          tagged: false,
+        })),
         {
           codec: 'dts',
           encoder: 'dca',
@@ -1389,6 +1403,7 @@ it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/ffprobe'))(
           ...(['dca', 'truehd'].includes(encoder) ? ['-strict', '-2'] : []),
           '-ac',
           String(channels),
+          ...(suffix === 'mp4' ? ['-movflags', '+faststart'] : []),
           path,
         ]);
         const reader = {

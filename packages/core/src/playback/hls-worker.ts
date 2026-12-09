@@ -83,7 +83,7 @@ export function isHlsSurroundEncodeSource(
     selectedIndex >= 0 &&
     selectedIndex < 256 &&
     source.index === selectedIndex &&
-    (format === 'matroska' || format === 'mpegts') &&
+    (format === 'matroska' || format === 'mpegts' || format === 'mov') &&
     (source.codec === 'ac3' ||
       source.codec === 'eac3' ||
       (format === 'matroska' &&

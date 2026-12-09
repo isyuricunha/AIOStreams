@@ -158,7 +158,16 @@ test('surround encoder evidence is limited to exact six-channel side layouts', (
   assert(
     !isHlsSurroundEncodeSource({ ...selected, codec: 'truehd' }, 'mpegts', 1)
   );
-  assert(!isHlsSurroundEncodeSource(selected, 'mov', 1));
+  assert(isHlsSurroundEncodeSource(selected, 'mov', 1));
+  assert(isHlsSurroundEncodeSource({ ...selected, codec: 'eac3' }, 'mov', 1));
+  for (const codec of ['dts', 'truehd', 'aac'])
+    assert(
+      !isHlsSurroundEncodeSource(
+        { ...selected, codec, profile: 'DTS' },
+        'mov',
+        1
+      )
+    );
   assert(!isHlsSurroundEncodeSource(selected, 'matroska', 2));
   for (const change of [
     { codec: 'aac' },
