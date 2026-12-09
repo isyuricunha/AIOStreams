@@ -234,7 +234,9 @@ export class Wrapper {
           forwardIp: this.addon.ip,
         });
         if (!res.ok) {
-          throw new Error(await failureOf(res));
+          throw Object.assign(new Error(await failureOf(res)), {
+            status: res.status,
+          });
         }
         const data = await res.json();
         const manifest = ManifestSchema.safeParse(data);
@@ -790,7 +792,9 @@ export class Wrapper {
       });
 
       if (!res.ok) {
-        throw new Error(await failureOf(res));
+        throw Object.assign(new Error(await failureOf(res)), {
+          status: res.status,
+        });
       }
 
       const data: unknown = await res.json();

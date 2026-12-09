@@ -25,7 +25,7 @@ GRANT = "cc" * 16
 SESSION = "00000000-0000-4000-8000-000000000111"
 OFFER = "00000000-0000-4000-8000-000000000222"
 SOURCES = {name: f"{i:02x}" * 16 for i, name in enumerate(
-    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad", "relay"), 1)}
+    ("native", "slow", "invalid", "switch", "next", "offline", "prepared", "named", "header", "headerbad", "relay", "retry"), 1)}
 NAMES = {v: k for k, v in SOURCES.items()}
 HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['prepared']}/{GRANT}"
 NAMED_HLS = f"/Videos/{ITEM}/Venaryo/{SOURCES['named']}/{GRANT}"
@@ -56,7 +56,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -73,6 +73,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
     header_failure_list = False
     header_growing = False
     growing_manifest_requests = 0
+    retry_named_requests = []
+    retry_media_requests = []
+    retry_permanent = False
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -90,6 +93,10 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
+            if case in ("retry", "retry-fresh"):
+                retry_media_requests.append(case)
+                if case == "retry" or retry_permanent:
+                    return web.Response(body=b"temporary failure", content_type="video/mp4")
             if case in ("header", "headerbad"):
                 header_media_requests.append(True)
                 raise web.HTTPForbidden()
@@ -106,6 +113,17 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
         if path.endswith("/PlaybackInfo"):
             requested = body.get("MediaSourceId") or req.query.get("MediaSourceId")
             sid = requested or SOURCES["native"]
+            if named_retry and sid == SOURCES["retry"]:
+                assert requested == sid and not body.get("Refresh") and not body.get("Fresh")
+                # The independent later-subtitle lookup is not a startup retry.
+                if body.get("SkipSubtitles") is True:
+                    retry_named_requests.append(sid)
+                path_name = "retry" if len(retry_named_requests) <= 1 else "retry-fresh"
+                return web.json_response({"PlaySessionId": f"retry-session-{len(retry_named_requests)}", "MediaSources": [{
+                    "Id": sid, "Name": "retry", "Type": "Default", "Protocol": "Http", "Container": "mp4",
+                    "SupportsDirectPlay": True, "SupportsTranscoding": False, "Path": origin + "/media/" + path_name,
+                    "MediaStreams": [], "VenaryoOfferId": "offer-" + sid, "RunTimeTicks": 40_000_000,
+                }]})
             if NAMES[sid] in ("header", "headerbad") or (header_failure_list and not requested):
                 header_list_requests.append(body.get("VenaryoMediatedHeaders"))
                 if body.get("VenaryoMediatedHeaders") is not True:
@@ -196,7 +214,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
         if path.endswith("/Items") and req.query.get("Ids"):
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
-            return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0"})
+            return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
+                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -248,6 +267,31 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
 
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
+
+            if named_retry:
+                page = await launch(play("retry") + "&start=1200")
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 1.3", timeout=20_000)
+                await poll(lambda: events("retry", event="started"))
+                assert len(retry_named_requests) == 2, retry_named_requests
+                assert "retry" in retry_media_requests and "retry-fresh" in retry_media_requests
+                assert await page.evaluate("document.querySelector('video').currentSrc.endsWith('/retry-fresh')")
+                assert len(events("retry", event="failed")) == 1
+                assert events("retry", event="started")[0]["PlaySessionId"] == "retry-session-2"
+                await page.close()
+                retry_permanent = True
+                retry_named_requests.clear()
+                retry_media_requests.clear()
+                reports.clear()
+                page = await launch(play("retry"))
+                await poll(lambda: len(events("retry", event="failed")) == 2, 20)
+                await asyncio.sleep(2)
+                assert len(retry_named_requests) == 2, retry_named_requests
+                assert not events("retry", event="started")
+                assert await page.get_by_text("Playback failed", exact=False).count() > 0
+                await page.close()
+                await browser.close()
+                print("Verified: one new named PlaybackInfo recovered transient startup failure with unchanged source and original seek; a persistent failure did not loop.")
+                return
 
             if optional_subtitle_off:
                 page = await launch(play("header"))
@@ -361,6 +405,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--optional-subtitle-off", action="store_true", help="Run the focused optional SubRip preference scenario only")
+    parser.add_argument("--named-retry", action="store_true", help="Run the focused transient startup retry scenario only")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -375,6 +420,6 @@ if __name__ == "__main__":
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off))
-    if not args.optional_subtitle_off:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry))
+    if not args.optional_subtitle_off and not args.named_retry:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

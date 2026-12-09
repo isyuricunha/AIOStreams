@@ -206,6 +206,12 @@ export interface PlayerOptions {
   onLiveFailed?: () => Promise<boolean>;
   /** Plays the next version from `positionMs`; false when there is nothing else to play. */
   onFailover?: (positionMs: number) => Promise<boolean>;
+  /** One fresh named descriptor for an ambiguous failure before first playback. */
+  onNamedStartupRetry?: (
+    positionMs: number,
+    signal: AbortSignal,
+    intent: () => { positionMs: number; paused: boolean }
+  ) => Promise<boolean>;
   /** Only for a verified explicit automatic Play and its existing scoped next candidate. */
   onAutomaticTerminalUnplayable?: (
     positionMs: number,

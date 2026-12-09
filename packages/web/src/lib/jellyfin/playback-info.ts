@@ -29,7 +29,7 @@ import type {
   SourceInfo,
 } from './types';
 import { useKey } from './queries';
-import { useServerInfo } from './server-info';
+import { useFeature, useServerInfo } from './server-info';
 
 /** The quality cap, where the user may have the server convert. */
 export function useMaxBitrate(): number | undefined {
@@ -88,6 +88,8 @@ export async function requestPlaybackInfo(
     maxBitrate?: number;
     addonSubtitles?: boolean;
     mediatedHeaders?: boolean;
+    distinctHttpVersions?: boolean;
+    signal?: AbortSignal;
   } = {}
 ): Promise<PlaybackInfoResponse> {
   const support = opts.support ?? playerSupport();
@@ -97,30 +99,40 @@ export async function requestPlaybackInfo(
       : {};
   const addonSubtitles = opts.addonSubtitles ?? opts.purpose === 'download';
   const ask = (extra?: object) =>
-    client.post<PlaybackInfoResponse>(
+    client.request<PlaybackInfoResponse>(
+      'POST',
       `/Items/${itemId}/PlaybackInfo`,
       {
-        ...extra,
-        UserId: userId,
-        DeviceProfile: opts.profile ?? deviceProfile(opts.maxBitrate),
-        ...(opts.maxBitrate && { MaxStreamingBitrate: opts.maxBitrate }),
-        ...(opts.sourceId
-          ? { MediaSourceId: opts.sourceId }
-          : !opts.kept && { Fresh: true }),
-        ...(!addonSubtitles && { SkipSubtitles: true }),
-        ...(opts.refresh && { Refresh: true }),
-        AllVersions: true,
-        ...(support.headers && { EnableRequiredHttpHeaders: true }),
-        ...(!support.headers &&
-          opts.purpose !== 'download' &&
-          !opts.support &&
-          opts.mediatedHeaders === true && { VenaryoMediatedHeaders: true }),
-        ...(support.youtube && { EnableYouTube: true }),
-        ...(support.torrent && { EnableTorrents: true }),
-        ...(support.usenet && { EnableUsenet: true }),
-      },
-      { userId, ...listed },
-      opts.purpose
+        body: {
+          ...extra,
+          UserId: userId,
+          DeviceProfile: opts.profile ?? deviceProfile(opts.maxBitrate),
+          ...(opts.maxBitrate && { MaxStreamingBitrate: opts.maxBitrate }),
+          ...(opts.sourceId
+            ? { MediaSourceId: opts.sourceId }
+            : !opts.kept && { Fresh: true }),
+          ...(!addonSubtitles && { SkipSubtitles: true }),
+          ...(opts.refresh && { Refresh: true }),
+          AllVersions: true,
+          ...(!opts.sourceId &&
+            opts.purpose !== 'download' &&
+            opts.distinctHttpVersions === true && {
+              VenaryoDistinctHttpVersions: true,
+            }),
+          ...(support.headers && { EnableRequiredHttpHeaders: true }),
+          ...(!support.headers &&
+            opts.purpose !== 'download' &&
+            !opts.support &&
+            opts.mediatedHeaders === true && { VenaryoMediatedHeaders: true }),
+          ...(support.youtube && { EnableYouTube: true }),
+          ...(support.torrent && { EnableTorrents: true }),
+          ...(support.usenet && { EnableUsenet: true }),
+        },
+        query: { userId, ...listed },
+        purpose: opts.purpose,
+        signal: opts.signal,
+        ...(opts.signal && { connectivity: false }),
+      }
     );
   let info = await ask();
   // A server that converts weighs a file by the sound named, else it can skip
@@ -147,6 +159,7 @@ function useBrowserHeaderMediation() {
 function usePlaybackInfoRequest(headerMediation: boolean) {
   const { client, user } = useSession();
   const maxBitrate = useMaxBitrate();
+  const distinctHttpVersions = useFeature('distinctHttpVersions');
   return React.useCallback(
     (
       itemId: string,
@@ -157,21 +170,35 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
         purpose?: Purpose;
         full?: boolean;
         addonSubtitles?: boolean;
+        signal?: AbortSignal;
       } = {}
     ) =>
       requestPlaybackInfo(client, user.Id!, itemId, {
         ...opts,
         mediatedHeaders: headerMediation,
+        distinctHttpVersions,
         // Only playing a version takes the cap, which a list never shows.
         maxBitrate: opts.sourceId ? maxBitrate : undefined,
       }),
-    [client, user.Id, maxBitrate, headerMediation]
+    [client, user.Id, maxBitrate, headerMediation, distinctHttpVersions]
+  );
+}
+
+/** A scoped startup retry bypasses the browser query cache, but names the
+ * version so the server does not fan out to every addon again. */
+export function useNamedStartupPlaybackInfo() {
+  const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
+  return React.useCallback(
+    (itemId: string, sourceId: string, signal: AbortSignal) =>
+      request(itemId, { sourceId, signal }),
+    [request]
   );
 }
 
 export function usePlaybackInfoOptions() {
   const headerMediation = useBrowserHeaderMediation();
   const request = usePlaybackInfoRequest(headerMediation);
+  const distinctHttpVersions = useFeature('distinctHttpVersions');
   const key = useKey();
   const maxBitrate = useMaxBitrate();
   const [p2p] = useSetting(settings.p2p.enabled);
@@ -189,6 +216,9 @@ export function usePlaybackInfoOptions() {
           ...(headerMediation && opts.purpose !== 'download'
             ? ['venaryo-mediated-headers']
             : []),
+          ...(distinctHttpVersions && !sourceId && opts.purpose !== 'download'
+            ? ['venaryo-distinct-http']
+            : []),
           itemId,
           sourceId ?? null,
           ...(opts.purpose ? [opts.purpose] : []),
@@ -201,7 +231,15 @@ export function usePlaybackInfoOptions() {
         queryFn: () => request(itemId, { sourceId, ...opts }),
         staleTime: 10 * 60_000,
       }),
-    [key, request, maxBitrate, p2p, usenet, headerMediation]
+    [
+      key,
+      request,
+      maxBitrate,
+      p2p,
+      usenet,
+      headerMediation,
+      distinctHttpVersions,
+    ]
   );
 }
 

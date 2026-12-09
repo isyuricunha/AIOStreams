@@ -230,7 +230,7 @@ class StreamFetcher {
           errorKind: error_kind,
         });
         logger.warn(
-          { addon: getAddonName(addon), err: errMsg, took },
+          { addon: getAddonName(addon), errorKind: error_kind, took },
           'addon fetch failed'
         );
         return {

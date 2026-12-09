@@ -17,6 +17,7 @@ import { useLatest } from '@/hooks/use-latest';
 import type { Chapter } from './chapters';
 import { useFailover } from './failover';
 import { createAutomaticTerminalFailover } from './automatic-terminal-failover';
+import { canRetryNamedStartup } from './named-startup-retry';
 import { useLiveRecovery } from './live-recovery';
 import {
   initialState,
@@ -162,7 +163,18 @@ export function usePlayer(
   const playhead = usePlayheadWriter(startMs);
   const hasStarted = React.useRef(false);
   const [automaticTerminal] = React.useState(createAutomaticTerminalFailover);
-  React.useEffect(() => () => automaticTerminal.cancel(), [automaticTerminal]);
+  const [namedStartup] = React.useState(() =>
+    createAutomaticTerminalFailover(8_000)
+  );
+  const pausedIntent = React.useRef(!!opts.startPaused);
+  const requestedPosition = React.useRef(startMs);
+  React.useEffect(
+    () => () => {
+      automaticTerminal.cancel();
+      namedStartup.cancel();
+    },
+    [automaticTerminal, namedStartup]
+  );
   const [tracks, setTracks] = React.useState<EngineTrack[]>([]);
   const [chapters, setChapters] = React.useState<Chapter[]>();
   const [subtitleText] = React.useState(() =>
@@ -243,6 +255,7 @@ export function usePlayer(
         if (!current()) return;
         mediaAccessBlocked.current = true;
         automaticTerminal.cancel();
+        namedStartup.cancel();
         patch({
           waiting: false,
           reconnecting: false,
@@ -368,6 +381,28 @@ export function usePlayer(
     next: (at) => latest.current.onFailover?.(at) ?? Promise.resolve(false),
   });
 
+  const retryNamedStartup = (
+    event: Extract<EngineEvent, { type: 'failed' | 'unplayable' }>,
+    onDecline: () => void
+  ) =>
+    namedStartup.offer({
+      allowed:
+        !liveSource &&
+        !hasStarted.current &&
+        !mediaAccessBlocked.current &&
+        settings.failover.enabled.read() &&
+        canRetryNamedStartup(event.diagnostic),
+      positionMs: requestedPosition.current,
+      next: latest.current.onNamedStartupRetry
+        ? (at, signal) =>
+            latest.current.onNamedStartupRetry!(at, signal, () => ({
+              positionMs: requestedPosition.current,
+              paused: pausedIntent.current,
+            }))
+        : undefined,
+      onDecline,
+    });
+
   handle.current = (event) => {
     if (mediaAccessBlocked.current && event.type !== 'closed') return;
     switch (event.type) {
@@ -384,6 +419,7 @@ export function usePlayer(
           startupReport.current = undefined;
           patch({ startupSlow: false });
           automaticTerminal.cancel();
+          namedStartup.cancel();
         }
         return patch(event.state);
       case 'position':
@@ -427,24 +463,29 @@ export function usePlayer(
         // Another engine's offer comes first for a source that never played here.
         if (recovery && (!event.retry || recovery.played))
           return recovery.dropped(`failed: ${event.error}`);
-        return failover.failed(event.error, event.retry);
+        const decline = () => failover.failed(event.error, event.retry);
+        if (!retryNamedStartup(event, decline)) decline();
+        return;
       }
       case 'unplayable': {
         if (!chain[engineAt.current + 1]) {
           if (event.diagnostic) startupReport.current?.failed(event.diagnostic);
           const onDecline = () => patch({ error: event.reason });
-          if (
-            !automaticTerminal.offer({
-              allowed:
-                !liveSource &&
-                !hasStarted.current &&
-                settings.failover.enabled.read(),
-              positionMs: latest.current.startMs,
-              next: latest.current.onAutomaticTerminalUnplayable,
-              onDecline,
-            })
-          )
-            onDecline();
+          const continueFailover = () => {
+            if (
+              !automaticTerminal.offer({
+                allowed:
+                  !liveSource &&
+                  !hasStarted.current &&
+                  settings.failover.enabled.read(),
+                positionMs: latest.current.startMs,
+                next: latest.current.onAutomaticTerminalUnplayable,
+                onDecline,
+              })
+            )
+              onDecline();
+          };
+          if (!retryNamedStartup(event, continueFailover)) continueFailover();
           return;
         }
         appLog(
@@ -561,6 +602,8 @@ export function usePlayer(
     setStatsPage(null);
     timing.clearRetimed();
     if (mediaAccessBlocked.current) restart();
+    requestedPosition.current = startMs;
+    pausedIntent.current = !!latest.current.startPaused;
     const file = latestFile.current(startMs);
     if (file.volume) patch(file.volume);
     carried.current = null;
@@ -685,9 +728,16 @@ export function usePlayer(
     subtitleText,
     subtitleLift: shownLift,
     thumbnails,
-    togglePlay: () => engine.setPaused(!live.current.paused),
-    setPaused: (paused) => engine.setPaused(paused),
+    togglePlay: () => {
+      pausedIntent.current = !live.current.paused;
+      engine.setPaused(pausedIntent.current);
+    },
+    setPaused: (paused) => {
+      pausedIntent.current = paused;
+      engine.setPaused(paused);
+    },
     seek: (ms, snapMs) => {
+      requestedPosition.current = ms;
       engine.seek(ms, snapMs);
       playhead.set({ positionMs: ms });
     },

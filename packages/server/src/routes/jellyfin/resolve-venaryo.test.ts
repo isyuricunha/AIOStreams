@@ -264,6 +264,21 @@ describe('private Venaryo selected-source resolution', () => {
     expect(fixture.writeMore).not.toHaveBeenCalled();
   });
 
+  it('bypasses the aggregate pipeline cache only for explicit refresh', async () => {
+    for (const refresh of [false, true]) {
+      const ctx = context();
+      const engine = await ctx.engine();
+      const getStreams = vi.spyOn(engine, 'getStreams');
+      ctx.engine = async () => engine;
+      await resolvePlayback(ctx, movie, { force: true, all: true, refresh });
+      expect(getStreams).toHaveBeenCalledExactlyOnceWith(
+        movie.i,
+        movie.t,
+        ...(refresh ? [false, { bypassPipelineCache: true }] : [])
+      );
+    }
+  });
+
   it('returns the native first version with exactly one private resolve and no shared pointers', async () => {
     const ctx = context();
     const engine = await ctx.engine();

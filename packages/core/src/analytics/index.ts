@@ -8,36 +8,18 @@ import { TaskManager } from '../tasks/index.js';
 const logger = createLogger('analytics');
 
 export type AnalyticsResource =
-  | 'stream'
-  | 'catalog'
-  | 'addon_catalog'
-  | 'meta'
-  | 'subtitle'
-  | 'manifest';
+  'stream' | 'catalog' | 'addon_catalog' | 'meta' | 'subtitle' | 'manifest';
 
 export type AnalyticsStatus = 'ok' | 'error' | 'empty';
 
 export type AnalyticsErrorStage =
-  | 'manifest'
-  | 'catalog'
-  | 'meta'
-  | 'stream'
-  | 'subtitle'
-  | 'addon_catalog';
+  'manifest' | 'catalog' | 'meta' | 'stream' | 'subtitle' | 'addon_catalog';
 
 export type AnalyticsErrorKind =
-  | 'timeout'
-  | 'http_4xx'
-  | 'http_5xx'
-  | 'network'
-  | 'parse'
-  | 'empty';
+  'timeout' | 'http_4xx' | 'http_5xx' | 'network' | 'parse' | 'empty';
 
 export type AnalyticsDisposition =
-  | 'merged'
-  | 'cut_off'
-  | 'not_started'
-  | 'error';
+  'merged' | 'cut_off' | 'not_started' | 'error';
 
 export type AnalyticsServiceBreakdown = Record<
   string,
@@ -193,7 +175,11 @@ export function classifyAddonError(
   if (typeof status === 'number') {
     if (status >= 500) kind = 'http_5xx';
     else if (status >= 400) kind = 'http_4xx';
-  } else if (msg.includes('timeout') || msg.includes('etimedout')) {
+  } else if (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('etimedout')
+  ) {
     kind = 'timeout';
   } else if (
     msg.includes('json') ||

@@ -244,7 +244,7 @@ export async function resolvePlayback(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor,
   /* `all` keeps the versions past the version limit too, for a while. */
-  opts: { force?: boolean; all?: boolean } = {}
+  opts: { force?: boolean; all?: boolean; refresh?: boolean } = {}
 ): Promise<PlaybackMemo | null> {
   const itemId = encodeItemId(d);
   const scope = ctx.scope();
@@ -259,7 +259,15 @@ export async function resolvePlayback(
   let resolved: PlaybackMemo | null = null;
   const run = async () => {
     ran = true;
-    resolved = await resolveUncached(ctx, d, itemId, scope, !!opts.all);
+    resolved = await resolveUncached(
+      ctx,
+      d,
+      itemId,
+      scope,
+      !!opts.all,
+      undefined,
+      opts.refresh === true
+    );
     return true;
   };
   const wait = appConfig.userLimits.timeouts.maxTimeout + 10_000;
@@ -274,7 +282,15 @@ export async function resolvePlayback(
   } catch (error) {
     if (ran) throw error;
     // The shared run failed or never reported back, so try it here.
-    return resolveUncached(ctx, d, itemId, scope, !!opts.all);
+    return resolveUncached(
+      ctx,
+      d,
+      itemId,
+      scope,
+      !!opts.all,
+      undefined,
+      opts.refresh === true
+    );
   }
   // The memo, not the lock, carries the result, so it is never published.
   return (await readPlaybackMemo(ctx, itemId, scope)) ?? null;
@@ -394,7 +410,8 @@ async function resolveUncached(
   /** Only legacy resolution supplies a scope and publishes its playback memo. */
   scope: string | undefined,
   everyVersion: boolean,
-  resolvedTarget?: PlayTarget
+  resolvedTarget?: PlayTarget,
+  refresh = false
 ): Promise<PlaybackMemo | null> {
   const target = resolvedTarget ?? (await playTargetFor(ctx, d));
   if (!target) return null;
@@ -424,7 +441,11 @@ async function resolveUncached(
   const ownPlayable = inline.filter((s) => isPlayable(s, FULL_SUPPORT));
   const streamsRes = ownPlayable.length
     ? undefined
-    : await engine.getStreams(target.videoId, target.type);
+    : refresh
+      ? await engine.getStreams(target.videoId, target.type, false, {
+          bypassPipelineCache: true,
+        })
+      : await engine.getStreams(target.videoId, target.type);
   const all = (
     ownPlayable.length ? inline : (streamsRes?.data?.streams ?? [])
   ) as ParsedStream[];

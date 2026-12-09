@@ -5,21 +5,20 @@ import { settings } from '@/lib/settings';
 import { appLog } from '@/lib/hosts/shell/bridge';
 import { useLatest } from '@/hooks/use-latest';
 import type { PlayerState } from './controller';
+import { createVersionFailureCache } from './version-failure-cache';
 
 /** Buffering this long while playing counts as the version failing. */
 const STALL_MS = 15_000;
 
-/** Versions that failed for this title, until one plays. */
-const failed = new Map<string, Set<string>>();
+/** Temporary observations for automatic selection only; manual choices are never blocked. */
+const failed = createVersionFailureCache();
 
 export function noteFailed(itemId: string, source: SourceInfo): void {
-  const set = failed.get(itemId) ?? new Set();
-  set.add(source.Id!);
-  failed.set(itemId, set);
+  if (source.Id) failed.note(itemId, source.Id);
 }
 
 export function noteStarted(itemId: string): void {
-  failed.delete(itemId);
+  failed.clear(itemId);
 }
 
 /** The versions after `source` in the list that haven't failed here, to fail over to. */
@@ -28,11 +27,10 @@ export function nextVersions(
   versions: SourceInfo[],
   source: SourceInfo
 ): SourceInfo[] {
-  const tried = failed.get(itemId);
   const at = versions.findIndex((v) => v.Id === source.Id);
   return versions
     .slice(at + 1)
-    .filter((v) => v.Id !== source.Id && !tried?.has(v.Id!));
+    .filter((v) => v.Id !== source.Id && !failed.has(itemId, v.Id!));
 }
 
 interface Retry {

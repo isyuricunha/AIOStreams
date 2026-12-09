@@ -22,6 +22,7 @@ import {
   useMaxBitrate,
   usePlaybackInfo,
   usePlaybackInfoOptions,
+  useNamedStartupPlaybackInfo,
   useSegments,
 } from '@/lib/jellyfin/playback-info';
 import { useRefreshAll } from '@/lib/jellyfin/watch-state';
@@ -69,6 +70,7 @@ import {
 } from '@/lib/playback/venaryo-automatic';
 import { useAutomaticVenaryoPlayback } from '@/lib/playback/venaryo-automatic-browser';
 import { beginStartupReport } from '@/lib/playback/startup-diagnostic';
+import { createNamedStartupRetry } from '@/lib/playback/named-startup-retry';
 import { playPreparedVenaryo } from '@/lib/playback/venaryo-automatic-engine';
 import { playsWithWebGpu } from '@/lib/playback/player-choice';
 import { webGpuEngine } from '@/lib/playback/webgpu';
@@ -180,6 +182,8 @@ interface PlayerProps {
   onVenaryoNativeRetry?: (startMs: number) => void;
   attemptedMediatedSourceId?: string;
   onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
+  onNamedStartupRetry?: PlayerOptions['onNamedStartupRetry'];
+  retryPaused?: boolean;
   /** A YouTube version's stream. */
   youTube?: string;
   /** A version the app's engine streams, where it serves it. */
@@ -263,7 +267,71 @@ export function PlayerPage({
     | 'onAutomaticTerminalUnplayable'
     | 'attemptedMediatedSourceId'
   > | null>(null);
-  const [restart, setRestart] = React.useState<{ at: number; n: number }>();
+  const [restart, setRestart] = React.useState<{
+    at: number;
+    n: number;
+    paused?: boolean;
+  }>();
+  const canRetryNamed = useFeature('refreshVersions');
+  const requestNamedRetry = useNamedStartupPlaybackInfo();
+  const [namedRetry] = React.useState(() =>
+    createNamedStartupRetry<SourceInfo>()
+  );
+  const latestNamedRetry = useLatest({
+    playing,
+    client,
+    itemId,
+    canRetryNamed,
+    requestNamedRetry,
+  });
+  const retryNamed: NonNullable<PlayerOptions['onNamedStartupRetry']> = async (
+    _at,
+    signal,
+    intent
+  ) => {
+    const here = latestNamedRetry.current;
+    const prior = here.playing;
+    const owner = playbackNow();
+    if (
+      !here.canRetryNamed ||
+      !owner ||
+      !prior?.source.Id ||
+      prior.venaryoPrepared ||
+      prior.launched ||
+      prior.local ||
+      prior.youTube ||
+      prior.engine ||
+      prior.source.IsInfiniteStream ||
+      prior.source.VenaryoRequiresMediation ||
+      prior.source.SupportsTranscoding
+    )
+      return false;
+    return namedRetry({
+      sourceId: prior.source.Id,
+      signal,
+      stillOwns: () =>
+        playbackNow() === owner &&
+        latestNamedRetry.current.playing === prior &&
+        latestNamedRetry.current.client === here.client &&
+        latestNamedRetry.current.itemId === here.itemId,
+      fetch: (signal) =>
+        here.requestNamedRetry(here.itemId, prior.source.Id!, signal),
+      accept: (source, playSessionId) => {
+        if (
+          source.IsInfiniteStream ||
+          source.Type === 'Placeholder' ||
+          source.VenaryoRequiresMediation ||
+          source.SupportsTranscoding
+        )
+          return false;
+        const { positionMs, paused } = intent();
+        if (!Number.isFinite(positionMs) || positionMs < 0) return false;
+        setPlaying({ ...prior, source, playSessionId });
+        setRestart((r) => ({ at: positionMs, n: (r?.n ?? 0) + 1, paused }));
+        return true;
+      },
+    });
+  };
   const [instead, setInstead] = React.useState<string>();
   const [autoPlay] = useSetting(settings.playback.autoPlayFirst);
   const selectedByUser =
@@ -539,6 +607,8 @@ export function PlayerPage({
                 ? onAutomaticTerminalUnplayable
                 : undefined
             }
+            onNamedStartupRetry={canRetryNamed ? retryNamed : undefined}
+            retryPaused={restart?.paused}
             onReload={reload}
           />
         </VersionPickerProvider>
@@ -1021,6 +1091,8 @@ function Player({
   onVenaryoNativeRetry,
   attemptedMediatedSourceId,
   onAutomaticTerminalUnplayable,
+  onNamedStartupRetry,
+  retryPaused,
   onCovered,
   playlist,
   mini,
@@ -1096,7 +1168,9 @@ function Player({
   const { connect } = ended;
   const playlistItemId = usePartyBinding(item.Id!);
   // What the party plays opens paused, until the party starts it.
-  const [startPaused] = React.useState(() => !!playlistItemId);
+  const [startPaused] = React.useState(
+    () => !!playlistItemId || retryPaused === true
+  );
   const inParty = !!useParty();
   const playForParty = usePlayForParty();
   const queued = usePartyNeighbours(playlistItemId);
@@ -1227,6 +1301,18 @@ function Player({
     onLiveFailed: playlistItemId ? undefined : nextLiveVersion,
     onFailover: playlistItemId ? undefined : nextVersion,
     onAutomaticTerminalUnplayable,
+    onNamedStartupRetry:
+      !playlistItemId &&
+      !hostPlayer &&
+      !launched &&
+      !venaryoPrepared &&
+      !engine &&
+      !local &&
+      !youTube &&
+      !source.VenaryoRequiresMediation &&
+      !source.SupportsTranscoding
+        ? onNamedStartupRetry
+        : undefined,
     stream: engine?.stream,
     thumbnails: engine || venaryoPrepared ? false : undefined,
     prefs,

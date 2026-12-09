@@ -48,6 +48,7 @@ import {
   resolvePlayback,
 } from './resolve.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
+import { distinctHttpVersions } from './venaryo-distinct-versions.js';
 import { advertisesVenaryoPlayback } from './venaryo-native.js';
 import {
   headerMediatedSource,
@@ -165,7 +166,12 @@ const EMPTY_MEMO_REUSE_MS = 30_000;
 async function ensureMemo(
   loc: Located,
   /* `current` reruns a memo past its reuse window, `force` any memo. */
-  opts: { current?: boolean; force?: boolean; all?: boolean } = {}
+  opts: {
+    current?: boolean;
+    force?: boolean;
+    all?: boolean;
+    refresh?: boolean;
+  } = {}
 ): Promise<PlaybackMemo | null> {
   const { memo, descriptor } = loc;
   const resolvable = descriptor.k === 'movie' || descriptor.k === 'episode';
@@ -176,7 +182,11 @@ async function ensureMemo(
     if (!resolvable) return null;
     if (memo && Date.now() - memo.createdAt < EMPTY_MEMO_REUSE_MS) return memo;
   }
-  return resolvePlayback(loc.ctx, descriptor, { force: true, all: opts.all });
+  return resolvePlayback(loc.ctx, descriptor, {
+    force: true,
+    all: opts.all,
+    refresh: opts.refresh,
+  });
 }
 
 /**
@@ -214,7 +224,11 @@ async function versionsFor(
 function listingOptions(req: Request, loc: Located) {
   if (!req.jf || loc.requestedMsid) return {};
   const body = bodyOf(req);
-  return { current: body.Fresh === true, force: body.Refresh === true };
+  return {
+    current: body.Fresh === true,
+    force: body.Refresh === true,
+    refresh: body.Refresh === true,
+  };
 }
 
 // These clients ask for PlaybackInfo only from their player, without IsPlayback.
@@ -327,12 +341,21 @@ async function playbackInfo(req: Request, res: Response) {
   }
   // Preserve the existing native order and avoid selecting an unproven
   // mediated source ahead of a version already offered to this client.
-  const candidates = mediated.size
+  const ordered = mediated.size
     ? [
         ...versions.filter((source) => source.needs !== 'headers'),
         ...mediated.keys(),
       ]
     : versions;
+  const playing = isPlaying(req, loc);
+  const candidates =
+    req.jf &&
+    !loc.requestedMsid &&
+    !playing &&
+    bodyOf(req).VenaryoDistinctHttpVersions === true &&
+    req.get('X-AIOStreams-Purpose') !== 'download'
+      ? distinctHttpVersions(ordered)
+      : ordered;
   const effectiveSupport = mediated.size
     ? { ...support, headers: true }
     : support;
@@ -343,7 +366,6 @@ async function playbackInfo(req: Request, res: Response) {
         all ? Infinity : maxVersionsFor(loc.ctx)
       )
     : [];
-  const playing = isPlaying(req, loc);
   const logSelection =
     playing &&
     req.jf?.apiKey === null &&

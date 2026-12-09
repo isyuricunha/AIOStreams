@@ -715,7 +715,8 @@ export async function getStreams(
   ctx: AIOStreamsContext,
   id: string,
   type: string,
-  preCaching: boolean = false
+  preCaching: boolean = false,
+  options?: { bypassPipelineCache?: boolean }
 ): Promise<StreamsResponse> {
   logger.debug({ type, id }, 'handling stream request');
   const statistics: { title: string; description: string; forced?: boolean }[] =
@@ -743,7 +744,12 @@ export async function getStreams(
     pipelineCacheKey = `${getSimpleTextHash(
       JSON.stringify(ctx.userData)
     )}:${type}:${id}`;
-    const cached = await pipelineResultCache.get(pipelineCacheKey);
+    // Explicit version refresh retries missing addons, while successful
+    // per-addon cache entries keep their normal TTL and distributed locks.
+    const cached =
+      options?.bypassPipelineCache === true
+        ? undefined
+        : await pipelineResultCache.get(pipelineCacheKey);
     if (cached !== undefined) {
       // The fetch pipeline that normally populates the context's backing fields
       // was skipped, so await the ones toFormatterContext()/toExpressionContext()

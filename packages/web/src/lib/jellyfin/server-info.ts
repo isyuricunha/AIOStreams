@@ -13,6 +13,7 @@ export type Feature =
   | 'playedUpTo'
   | 'dropped'
   | 'refreshVersions'
+  | 'distinctHttpVersions'
   | 'versions'
   | 'genreRequired'
   | 'fillers'

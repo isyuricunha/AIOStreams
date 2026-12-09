@@ -94,9 +94,10 @@ export class AIOStreams {
   public async getStreams(
     id: string,
     type: string,
-    preCaching: boolean = false
+    preCaching: boolean = false,
+    options?: { bypassPipelineCache?: boolean }
   ) {
-    return _getStreams(this.ctx, id, type, preCaching);
+    return _getStreams(this.ctx, id, type, preCaching, options);
   }
 
   public async getCatalog(type: string, id: string, extras?: string) {
