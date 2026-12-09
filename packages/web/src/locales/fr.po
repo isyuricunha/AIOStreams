@@ -761,6 +761,10 @@ msgstr "À 0 %, il n'y a aucun arrière-plan."
 msgid "Audio"
 msgstr "Audio"
 
+#: src/lib/playback/video.ts
+msgid "Audio decoding"
+msgstr ""
+
 #: src/app/settings/audio.tsx
 msgid "Audio description, narrating what is on screen"
 msgstr "Audiodescription, décrivant ce qui se passe à l'écran"
@@ -768,6 +772,10 @@ msgstr "Audiodescription, décrivant ce qui se passe à l'écran"
 #: src/app/settings/audio.tsx
 msgid "Audio languages"
 msgstr "Langues audio"
+
+#: src/lib/playback/video.ts
+msgid "Audio tracks exposed by renderer"
+msgstr ""
 
 #: src/app/settings/audio.tsx
 msgid "Audio types"
@@ -920,6 +928,10 @@ msgstr "Luminosité {percent} %"
 #: src/lib/input/keys.ts
 msgid "Browser Home"
 msgstr "Accueil navigateur"
+
+#: src/lib/playback/video.ts
+msgid "Browser renderer"
+msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Browser Search"
@@ -1541,6 +1553,14 @@ msgstr "Date inconnue"
 msgid "Day"
 msgstr "Délai"
 
+#: src/lib/playback/video.ts
+msgid "Decoded audio bytes"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Decoded data observed"
+msgstr ""
+
 #: src/app/settings/player.tsx
 #, fuzzy
 msgid "Decodes nearly any video, in software where the device has no decoder for it. Takes your mpv.conf, under mpv below."
@@ -1808,6 +1828,10 @@ msgstr "Abandonner la série"
 #: src/features/player/controls.tsx
 msgid "Drop to add subtitles"
 msgstr "Déposer pour ajouter des sous-titres"
+
+#: src/lib/playback/video.ts
+msgid "Dropped frames"
+msgstr ""
 
 #. An episode number, as in E04
 #: src/lib/format.ts
@@ -2903,11 +2927,19 @@ msgstr "Couper le son"
 msgid "Mute key"
 msgstr "Touche Muet"
 
+#: src/lib/playback/video.ts
+msgid "Muted"
+msgstr ""
+
 #: src/app/settings/_components/version-settings.tsx
 #: src/components/media/sort-picker.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Name"
 msgstr "Nom"
+
+#: src/lib/playback/video.ts
+msgid "Native media"
+msgstr ""
 
 #: src/app/settings/interface.tsx
 msgid "Navigation"
@@ -3025,6 +3057,10 @@ msgstr "Pas de canal {typed}"
 #: src/app/live-tv/page.tsx
 msgid "No channels in this group."
 msgstr "Pas de canaux dans ce groupe."
+
+#: src/lib/playback/video.ts
+msgid "No decoded data observed"
+msgstr ""
 
 #: src/app/item/_components/no-details.tsx
 #, fuzzy
@@ -3153,6 +3189,10 @@ msgstr "Vitesse normale"
 #, fuzzy
 msgid "Not aired yet"
 msgstr "Pas encore vérifié."
+
+#: src/lib/playback/video.ts
+msgid "Not available"
+msgstr ""
 
 #: src/lib/hosts/shell/index.ts
 msgid "Not checked yet."
@@ -3886,6 +3926,7 @@ msgstr "Lecture/Pause"
 #: src/app/settings/page.tsx
 #: src/lib/hosts/shell/exo-stats.ts
 #: src/lib/hosts/shell/player.ts
+#: src/lib/playback/video.ts
 #: src/lib/playback/webgpu.ts
 msgid "Playback"
 msgstr "Lecture"
@@ -4378,6 +4419,10 @@ msgstr "Réinitialiser l'historique"
 #: src/app/settings/theme.tsx
 msgid "Reset theme"
 msgstr "Réinitialiser le thème"
+
+#: src/lib/playback/video.ts
+msgid "Resolution"
+msgstr ""
 
 #: src/app/settings/player.tsx
 msgid "Restart"
@@ -6323,6 +6368,7 @@ msgid "Voice search failed"
 msgstr "Échec de la recherche vocale"
 
 #: src/features/player/volume.tsx
+#: src/lib/playback/video.ts
 msgid "Volume"
 msgstr "Volume"
 
@@ -6375,6 +6421,10 @@ msgstr "En attente de {names}"
 #: src/app/sign-in/page.tsx
 msgid "Waiting for approval…"
 msgstr "En attente d'approbation…"
+
+#: src/lib/playback/video.ts
+msgid "Waiting for media"
+msgstr ""
 
 #: src/lib/streams/index.ts
 #, fuzzy

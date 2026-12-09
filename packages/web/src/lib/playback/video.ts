@@ -1,4 +1,5 @@
 import { createProgressWatchdog } from './progress-watchdog.js';
+import { decodedAudioEvidence } from './browser-media-evidence.js';
 import {
   hlsDiagnostic,
   nativeDiagnostic,
@@ -805,6 +806,81 @@ export function videoEngine(
           listTracks();
           placeCues();
           setSubtitle(id);
+        },
+      },
+      stats: {
+        get pages() {
+          return [{ id: 'browser-playback', label: t`Playback` }];
+        },
+        read: async () => {
+          const el = video.current;
+          if (!el || !file) return [];
+          const ready = el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+          const decoded = decodedAudioEvidence(
+            ready,
+            (
+              el as HTMLVideoElement & {
+                webkitAudioDecodedByteCount?: number;
+              }
+            ).webkitAudioDecodedByteCount
+          );
+          const audio = hlsAudio?.audioTracks.length
+            ? hlsAudio.audioTracks.length
+            : audioTracksOf(el)?.length;
+          const quality = el.getVideoPlaybackQuality?.();
+          const audioStatus =
+            decoded.state === 'observed'
+              ? t`Decoded data observed`
+              : decoded.state === 'not-observed'
+                ? t`No decoded data observed`
+                : decoded.state === 'pending'
+                  ? t`Waiting for media`
+                  : t`Not available`;
+          return [
+            {
+              label: t`Browser renderer`,
+              value: hls ? 'HLS (MSE)' : t`Native media`,
+            },
+            ...(ready && el.videoWidth && el.videoHeight
+              ? [
+                  {
+                    label: t`Resolution`,
+                    value: `${el.videoWidth} × ${el.videoHeight}`,
+                  },
+                ]
+              : []),
+            ...(ready && quality
+              ? [
+                  {
+                    label: t`Dropped frames`,
+                    value: `${quality.droppedVideoFrames} / ${quality.totalVideoFrames}`,
+                  },
+                ]
+              : []),
+            {
+              label: t`Audio decoding`,
+              value: audioStatus,
+            },
+            ...(decoded.bytes !== undefined
+              ? [
+                  {
+                    label: t`Decoded audio bytes`,
+                    value: decoded.bytes.toLocaleString(),
+                  },
+                ]
+              : []),
+            {
+              label: t`Audio tracks exposed by renderer`,
+              value:
+                ready && audio !== undefined
+                  ? audio.toLocaleString()
+                  : t`Not available`,
+            },
+            {
+              label: t`Volume`,
+              value: el.muted ? t`Muted` : `${Math.round(el.volume * 100)}%`,
+            },
+          ];
         },
       },
       monitorsProgress: true,

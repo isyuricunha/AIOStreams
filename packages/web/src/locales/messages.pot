@@ -749,12 +749,20 @@ msgstr ""
 msgid "Audio"
 msgstr ""
 
+#: src/lib/playback/video.ts
+msgid "Audio decoding"
+msgstr ""
+
 #: src/app/settings/audio.tsx
 msgid "Audio description, narrating what is on screen"
 msgstr ""
 
 #: src/app/settings/audio.tsx
 msgid "Audio languages"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Audio tracks exposed by renderer"
 msgstr ""
 
 #: src/app/settings/audio.tsx
@@ -905,6 +913,10 @@ msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Browser Home"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Browser renderer"
 msgstr ""
 
 #: src/lib/input/keys.ts
@@ -1515,6 +1527,14 @@ msgstr ""
 msgid "Day"
 msgstr ""
 
+#: src/lib/playback/video.ts
+msgid "Decoded audio bytes"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Decoded data observed"
+msgstr ""
+
 #: src/app/settings/player.tsx
 msgid "Decodes nearly any video, in software where the device has no decoder for it. Takes your mpv.conf, under mpv below."
 msgstr ""
@@ -1777,6 +1797,10 @@ msgstr ""
 
 #: src/features/player/controls.tsx
 msgid "Drop to add subtitles"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Dropped frames"
 msgstr ""
 
 #. An episode number, as in E04
@@ -2851,10 +2875,18 @@ msgstr ""
 msgid "Mute key"
 msgstr ""
 
+#: src/lib/playback/video.ts
+msgid "Muted"
+msgstr ""
+
 #: src/app/settings/_components/version-settings.tsx
 #: src/components/media/sort-picker.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Name"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Native media"
 msgstr ""
 
 #: src/app/settings/interface.tsx
@@ -2969,6 +3001,10 @@ msgstr ""
 
 #: src/app/live-tv/page.tsx
 msgid "No channels in this group."
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "No decoded data observed"
 msgstr ""
 
 #: src/app/item/_components/no-details.tsx
@@ -3090,6 +3126,10 @@ msgstr ""
 
 #: src/features/versions/unaired-question.tsx
 msgid "Not aired yet"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Not available"
 msgstr ""
 
 #: src/lib/hosts/shell/index.ts
@@ -3808,6 +3848,7 @@ msgstr ""
 #: src/app/settings/page.tsx
 #: src/lib/hosts/shell/exo-stats.ts
 #: src/lib/hosts/shell/player.ts
+#: src/lib/playback/video.ts
 #: src/lib/playback/webgpu.ts
 msgid "Playback"
 msgstr ""
@@ -4290,6 +4331,10 @@ msgstr ""
 
 #: src/app/settings/theme.tsx
 msgid "Reset theme"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Resolution"
 msgstr ""
 
 #: src/app/settings/player.tsx
@@ -6194,6 +6239,7 @@ msgid "Voice search failed"
 msgstr ""
 
 #: src/features/player/volume.tsx
+#: src/lib/playback/video.ts
 msgid "Volume"
 msgstr ""
 
@@ -6244,6 +6290,10 @@ msgstr ""
 
 #: src/app/sign-in/page.tsx
 msgid "Waiting for approval…"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Waiting for media"
 msgstr ""
 
 #: src/lib/streams/index.ts

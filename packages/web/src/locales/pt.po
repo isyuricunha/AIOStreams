@@ -763,6 +763,10 @@ msgstr "A 0% não há fundo."
 msgid "Audio"
 msgstr "Áudio"
 
+#: src/lib/playback/video.ts
+msgid "Audio decoding"
+msgstr "Decodificação de áudio"
+
 #: src/app/settings/audio.tsx
 msgid "Audio description, narrating what is on screen"
 msgstr "Audiodescrição, que narra o que está no ecrã"
@@ -770,6 +774,10 @@ msgstr "Audiodescrição, que narra o que está no ecrã"
 #: src/app/settings/audio.tsx
 msgid "Audio languages"
 msgstr "Idiomas do áudio"
+
+#: src/lib/playback/video.ts
+msgid "Audio tracks exposed by renderer"
+msgstr "Faixas de áudio expostas pelo renderizador"
 
 #: src/app/settings/audio.tsx
 msgid "Audio types"
@@ -920,6 +928,10 @@ msgstr "Brilho {percent}%"
 #: src/lib/input/keys.ts
 msgid "Browser Home"
 msgstr "Página inicial do browser"
+
+#: src/lib/playback/video.ts
+msgid "Browser renderer"
+msgstr "Renderizador do navegador"
 
 #: src/lib/input/keys.ts
 msgid "Browser Search"
@@ -1539,6 +1551,14 @@ msgstr "Data desconhecida"
 msgid "Day"
 msgstr "Dia"
 
+#: src/lib/playback/video.ts
+msgid "Decoded audio bytes"
+msgstr "Bytes de áudio decodificados"
+
+#: src/lib/playback/video.ts
+msgid "Decoded data observed"
+msgstr "Dados decodificados observados"
+
 #: src/app/settings/player.tsx
 msgid "Decodes nearly any video, in software where the device has no decoder for it. Takes your mpv.conf, under mpv below."
 msgstr "Descodifica quase qualquer vídeo em software, quando o dispositivo não tem descodificador para ele. Usa o seu mpv.conf, na secção mpv mais abaixo."
@@ -1803,6 +1823,10 @@ msgstr "Abandonar série"
 #: src/features/player/controls.tsx
 msgid "Drop to add subtitles"
 msgstr "Largue aqui para adicionar legendas"
+
+#: src/lib/playback/video.ts
+msgid "Dropped frames"
+msgstr "Frames perdidos"
 
 #. An episode number, as in E04
 #: src/lib/format.ts
@@ -2897,11 +2921,19 @@ msgstr "Sem som"
 msgid "Mute key"
 msgstr "Tecla de silêncio"
 
+#: src/lib/playback/video.ts
+msgid "Muted"
+msgstr "Mudo"
+
 #: src/app/settings/_components/version-settings.tsx
 #: src/components/media/sort-picker.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Name"
 msgstr "Nome"
+
+#: src/lib/playback/video.ts
+msgid "Native media"
+msgstr "Mídia nativa"
 
 #: src/app/settings/interface.tsx
 msgid "Navigation"
@@ -3019,6 +3051,10 @@ msgstr ""
 #: src/app/live-tv/page.tsx
 msgid "No channels in this group."
 msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "No decoded data observed"
+msgstr "Nenhum dado decodificado observado"
 
 #: src/app/item/_components/no-details.tsx
 #, fuzzy
@@ -3147,6 +3183,10 @@ msgstr "Velocidade normal"
 #, fuzzy
 msgid "Not aired yet"
 msgstr "Ainda não verificado."
+
+#: src/lib/playback/video.ts
+msgid "Not available"
+msgstr "Indisponível"
 
 #: src/lib/hosts/shell/index.ts
 msgid "Not checked yet."
@@ -3877,6 +3917,7 @@ msgstr "Reproduzir/Pausar"
 #: src/app/settings/page.tsx
 #: src/lib/hosts/shell/exo-stats.ts
 #: src/lib/hosts/shell/player.ts
+#: src/lib/playback/video.ts
 #: src/lib/playback/webgpu.ts
 msgid "Playback"
 msgstr "Reprodução"
@@ -4364,6 +4405,10 @@ msgstr "Repor histórico"
 #: src/app/settings/theme.tsx
 msgid "Reset theme"
 msgstr "Repor tema"
+
+#: src/lib/playback/video.ts
+msgid "Resolution"
+msgstr "Resolução"
 
 #: src/app/settings/player.tsx
 msgid "Restart"
@@ -6309,6 +6354,7 @@ msgid "Voice search failed"
 msgstr "A pesquisa por voz falhou"
 
 #: src/features/player/volume.tsx
+#: src/lib/playback/video.ts
 msgid "Volume"
 msgstr "Volume"
 
@@ -6361,6 +6407,10 @@ msgstr "À espera de {names}"
 #: src/app/sign-in/page.tsx
 msgid "Waiting for approval…"
 msgstr "À espera de aprovação…"
+
+#: src/lib/playback/video.ts
+msgid "Waiting for media"
+msgstr "Aguardando mídia"
 
 #: src/lib/streams/index.ts
 #, fuzzy

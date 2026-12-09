@@ -761,6 +761,10 @@ msgstr "设为 0% 时不显示背景。"
 msgid "Audio"
 msgstr "音频"
 
+#: src/lib/playback/video.ts
+msgid "Audio decoding"
+msgstr ""
+
 #: src/app/settings/audio.tsx
 msgid "Audio description, narrating what is on screen"
 msgstr "音频描述，会讲述屏幕上显示的内容"
@@ -768,6 +772,10 @@ msgstr "音频描述，会讲述屏幕上显示的内容"
 #: src/app/settings/audio.tsx
 msgid "Audio languages"
 msgstr "音频语言"
+
+#: src/lib/playback/video.ts
+msgid "Audio tracks exposed by renderer"
+msgstr ""
 
 #: src/app/settings/audio.tsx
 msgid "Audio types"
@@ -920,6 +928,10 @@ msgstr "亮度 {percent}%"
 #: src/lib/input/keys.ts
 msgid "Browser Home"
 msgstr "浏览器主页"
+
+#: src/lib/playback/video.ts
+msgid "Browser renderer"
+msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Browser Search"
@@ -1540,6 +1552,14 @@ msgstr "日期未知"
 msgid "Day"
 msgstr "延迟"
 
+#: src/lib/playback/video.ts
+msgid "Decoded audio bytes"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Decoded data observed"
+msgstr ""
+
 #: src/app/settings/player.tsx
 #, fuzzy
 msgid "Decodes nearly any video, in software where the device has no decoder for it. Takes your mpv.conf, under mpv below."
@@ -1808,6 +1828,10 @@ msgstr "移除剧集"
 #: src/features/player/controls.tsx
 msgid "Drop to add subtitles"
 msgstr "拖放以添加字幕"
+
+#: src/lib/playback/video.ts
+msgid "Dropped frames"
+msgstr ""
 
 #. An episode number, as in E04
 #: src/lib/format.ts
@@ -2900,11 +2924,19 @@ msgstr "静音"
 msgid "Mute key"
 msgstr "静音键"
 
+#: src/lib/playback/video.ts
+msgid "Muted"
+msgstr ""
+
 #: src/app/settings/_components/version-settings.tsx
 #: src/components/media/sort-picker.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Name"
 msgstr "名称"
+
+#: src/lib/playback/video.ts
+msgid "Native media"
+msgstr ""
 
 #: src/app/settings/interface.tsx
 msgid "Navigation"
@@ -3021,6 +3053,10 @@ msgstr ""
 
 #: src/app/live-tv/page.tsx
 msgid "No channels in this group."
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "No decoded data observed"
 msgstr ""
 
 #: src/app/item/_components/no-details.tsx
@@ -3150,6 +3186,10 @@ msgstr "正常速度"
 #, fuzzy
 msgid "Not aired yet"
 msgstr "尚未检查。"
+
+#: src/lib/playback/video.ts
+msgid "Not available"
+msgstr ""
 
 #: src/lib/hosts/shell/index.ts
 msgid "Not checked yet."
@@ -3883,6 +3923,7 @@ msgstr "播放/暂停"
 #: src/app/settings/page.tsx
 #: src/lib/hosts/shell/exo-stats.ts
 #: src/lib/hosts/shell/player.ts
+#: src/lib/playback/video.ts
 #: src/lib/playback/webgpu.ts
 msgid "Playback"
 msgstr "播放"
@@ -4377,6 +4418,10 @@ msgstr "重置观看历史"
 #: src/app/settings/theme.tsx
 msgid "Reset theme"
 msgstr "重置主题"
+
+#: src/lib/playback/video.ts
+msgid "Resolution"
+msgstr ""
 
 #: src/app/settings/player.tsx
 msgid "Restart"
@@ -6326,6 +6371,7 @@ msgid "Voice search failed"
 msgstr "语音搜索失败"
 
 #: src/features/player/volume.tsx
+#: src/lib/playback/video.ts
 msgid "Volume"
 msgstr "音量"
 
@@ -6378,6 +6424,10 @@ msgstr "正在等待 {names}"
 #: src/app/sign-in/page.tsx
 msgid "Waiting for approval…"
 msgstr "正在等待批准…"
+
+#: src/lib/playback/video.ts
+msgid "Waiting for media"
+msgstr ""
 
 #: src/lib/streams/index.ts
 #, fuzzy

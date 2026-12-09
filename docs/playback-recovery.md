@@ -66,3 +66,35 @@ Do not infer that a silent remote MP4 contains no audio based only on a
 Chromium decoded-byte counter. Codec and track facts require bounded,
 authorized inspection of the actual representation. A positive decoded-byte
 count alone does not establish audible content or the intended language.
+
+## Browser playback evidence
+
+Open **Statistics → Playback** in the browser player to inspect the actual
+renderer, decoded resolution, dropped/total frames, audio decoding evidence,
+decoded audio bytes (when exposed), renderer-visible audio track count and
+volume/mute state. The browser does not inspect arbitrary provider URLs for
+this view or transmit the data to another server. Direct and relayed
+representations can both use the native renderer; the renderer label is not
+a claim about server delivery mode.
+
+Audio byte counts are optional browser-specific counters. Zero means no
+decoded audio data was observed, not that the file has no audio track. A
+positive count can include encoded silence. An unavailable counter is not
+a failed decode. A generic track inferred from an addon filename is not an
+observed media track. The view does not initiate recovery, change volume,
+or penalize providers from these observations.
+
+```sh
+python -B .github/scripts/test-venaryo-browser-startup.py --audio-evidence
+```
+
+This local fixture uses identical advertised audio metadata with three actual
+media representations: video-only, AAC carrying silence, and AAC carrying a
+tone. It verifies the rendered statistics, mute preservation and counter reset
+on an actual source switch.
+
+For provider failures, keep certificate validation, mixed-content rules,
+authentication and access checks intact. Browser navigation to an address is
+not equivalent to embedded playback; security warnings and failed credentials
+must remain distinct from missing media, unsupported codecs and absent audio.
+Never retain provider credentials or signed playback URLs in diagnostic logs.

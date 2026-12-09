@@ -759,6 +759,10 @@ msgstr "Pada 0%, latar belakang tidak ditampilkan."
 msgid "Audio"
 msgstr "Audio"
 
+#: src/lib/playback/video.ts
+msgid "Audio decoding"
+msgstr ""
+
 #: src/app/settings/audio.tsx
 msgid "Audio description, narrating what is on screen"
 msgstr "Deskripsi audio yang menarasikan tampilan di layar"
@@ -766,6 +770,10 @@ msgstr "Deskripsi audio yang menarasikan tampilan di layar"
 #: src/app/settings/audio.tsx
 msgid "Audio languages"
 msgstr "Bahasa audio"
+
+#: src/lib/playback/video.ts
+msgid "Audio tracks exposed by renderer"
+msgstr ""
 
 #: src/app/settings/audio.tsx
 msgid "Audio types"
@@ -917,6 +925,10 @@ msgstr "Kecerahan {percent}%"
 #: src/lib/input/keys.ts
 msgid "Browser Home"
 msgstr "Beranda browser"
+
+#: src/lib/playback/video.ts
+msgid "Browser renderer"
+msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Browser Search"
@@ -1533,6 +1545,14 @@ msgstr "Tanggal tidak diketahui"
 msgid "Day"
 msgstr "Hari"
 
+#: src/lib/playback/video.ts
+msgid "Decoded audio bytes"
+msgstr ""
+
+#: src/lib/playback/video.ts
+msgid "Decoded data observed"
+msgstr ""
+
 #: src/app/settings/player.tsx
 #, fuzzy
 msgid "Decodes nearly any video, in software where the device has no decoder for it. Takes your mpv.conf, under mpv below."
@@ -1799,6 +1819,10 @@ msgstr "Berhenti mengikuti serial"
 #: src/features/player/controls.tsx
 msgid "Drop to add subtitles"
 msgstr "Lepaskan untuk menambahkan subtitel"
+
+#: src/lib/playback/video.ts
+msgid "Dropped frames"
+msgstr ""
 
 #. An episode number, as in E04
 #: src/lib/format.ts
@@ -2885,11 +2909,19 @@ msgstr "Bisukan"
 msgid "Mute key"
 msgstr "Tombol bisukan"
 
+#: src/lib/playback/video.ts
+msgid "Muted"
+msgstr ""
+
 #: src/app/settings/_components/version-settings.tsx
 #: src/components/media/sort-picker.tsx
 #: src/features/playlists/playlists.tsx
 msgid "Name"
 msgstr "Nama"
+
+#: src/lib/playback/video.ts
+msgid "Native media"
+msgstr ""
 
 #: src/app/settings/interface.tsx
 msgid "Navigation"
@@ -3006,6 +3038,10 @@ msgstr "Tidak ada saluran {typed}"
 #: src/app/live-tv/page.tsx
 msgid "No channels in this group."
 msgstr "Tidak ada saluran dalam kelompok ini."
+
+#: src/lib/playback/video.ts
+msgid "No decoded data observed"
+msgstr ""
 
 #: src/app/item/_components/no-details.tsx
 msgid "No details for this title"
@@ -3131,6 +3167,10 @@ msgstr "Kecepatan normal"
 #: src/features/versions/unaired-question.tsx
 msgid "Not aired yet"
 msgstr "Belum tayang"
+
+#: src/lib/playback/video.ts
+msgid "Not available"
+msgstr ""
 
 #: src/lib/hosts/shell/index.ts
 msgid "Not checked yet."
@@ -3861,6 +3901,7 @@ msgstr "Putar/Jeda"
 #: src/app/settings/page.tsx
 #: src/lib/hosts/shell/exo-stats.ts
 #: src/lib/hosts/shell/player.ts
+#: src/lib/playback/video.ts
 #: src/lib/playback/webgpu.ts
 msgid "Playback"
 msgstr "Pemutaran"
@@ -4349,6 +4390,10 @@ msgstr "Atur ulang riwayat"
 #: src/app/settings/theme.tsx
 msgid "Reset theme"
 msgstr "Atur ulang tema"
+
+#: src/lib/playback/video.ts
+msgid "Resolution"
+msgstr ""
 
 #: src/app/settings/player.tsx
 msgid "Restart"
@@ -6291,6 +6336,7 @@ msgid "Voice search failed"
 msgstr "Pencarian suara gagal"
 
 #: src/features/player/volume.tsx
+#: src/lib/playback/video.ts
 msgid "Volume"
 msgstr "Volume"
 
@@ -6343,6 +6389,10 @@ msgstr "Menunggu {names}"
 #: src/app/sign-in/page.tsx
 msgid "Waiting for approval…"
 msgstr "Menunggu persetujuan…"
+
+#: src/lib/playback/video.ts
+msgid "Waiting for media"
+msgstr ""
 
 #: src/lib/streams/index.ts
 #, fuzzy
