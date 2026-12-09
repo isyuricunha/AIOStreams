@@ -1295,6 +1295,10 @@ msgstr ""
 msgid "Could not copy it"
 msgstr ""
 
+#: src/app/item/_components/actions.tsx
+msgid "Could not copy link"
+msgstr ""
+
 #: src/features/party/in-party.tsx
 msgid "Could not copy the code"
 msgstr ""
@@ -2565,6 +2569,10 @@ msgstr ""
 
 #: src/app/settings/_components/version-settings.tsx
 msgid "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
+msgstr ""
+
+#: src/app/item/_components/actions.tsx
+msgid "Link copied"
 msgstr ""
 
 #: src/app/settings/theme.tsx
@@ -4625,8 +4633,16 @@ msgstr ""
 msgid "Shadow"
 msgstr ""
 
+#: src/app/item/_components/actions.tsx
+msgid "Share"
+msgstr ""
+
 #: src/features/party/in-party.tsx
 msgid "Share the invite"
+msgstr ""
+
+#: src/app/item/_components/actions.tsx
+msgid "Share title"
 msgstr ""
 
 #: src/app/settings/player.tsx

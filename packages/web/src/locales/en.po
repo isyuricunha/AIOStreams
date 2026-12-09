@@ -1307,6 +1307,10 @@ msgstr "Could not connect: {message}"
 msgid "Could not copy it"
 msgstr "Could not copy it"
 
+#: src/app/item/_components/actions.tsx
+msgid "Could not copy link"
+msgstr ""
+
 #: src/features/party/in-party.tsx
 msgid "Could not copy the code"
 msgstr "Could not copy the code"
@@ -1413,6 +1417,10 @@ msgstr "Could not save that setting"
 #: src/features/party/not-in-party.tsx
 msgid "Could not start a party"
 msgstr "Could not start a party"
+
+#: src/lib/playback/use-player.ts
+msgid "Could not verify access to this video. Check your connection and try again."
+msgstr "Could not verify access to this video. Check your connection and try again."
 
 #: src/lib/party/follow.ts
 msgid "Couldn't open {title}."
@@ -2039,10 +2047,6 @@ msgstr "For a receiver on an optical or ARC link, which gets other surround form
 msgid "For clocks and times of day, such as the player's clock and the TV guide."
 msgstr "For clocks and times of day, such as the player's clock and the TV guide."
 
-#: src/app/settings/playback.tsx
-msgid "For the first version of a movie you start in this browser. If the server cannot prepare it, playback starts normally. Resuming or choosing a version still works the same way."
-msgstr ""
-
 #: src/lib/playback/controller.ts
 msgid "Forced"
 msgstr "Forced"
@@ -2582,6 +2586,10 @@ msgstr "Licenses"
 #: src/app/settings/_components/version-settings.tsx
 msgid "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
 msgstr "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
+
+#: src/app/item/_components/actions.tsx
+msgid "Link copied"
+msgstr ""
 
 #: src/app/settings/theme.tsx
 msgid "Liquid glass"
@@ -3939,10 +3947,6 @@ msgstr "Posters and grids"
 msgid "Posters, backdrops, logos and photos."
 msgstr "Posters, backdrops, logos and photos."
 
-#: src/app/settings/playback.tsx
-msgid "Prepare automatic playback on the server"
-msgstr ""
-
 #: src/app/settings/theme.tsx
 msgid "Presets"
 msgstr "Presets"
@@ -4660,9 +4664,17 @@ msgstr "Shaders"
 msgid "Shadow"
 msgstr "Shadow"
 
+#: src/app/item/_components/actions.tsx
+msgid "Share"
+msgstr ""
+
 #: src/features/party/in-party.tsx
 msgid "Share the invite"
 msgstr "Share the invite"
+
+#: src/app/item/_components/actions.tsx
+msgid "Share title"
+msgstr ""
 
 #: src/app/settings/player.tsx
 msgid "Sharpens the lines and cleans up the compression in anime as it plays, most of all in older and lower-resolution shows. It applies to titles marked as anime. With a keyboard, U in the player switches it for what's playing. Uses more power, and turns itself off for a video this device can't keep up with. HDR videos, and videos about as large as the screen, stay as they are."
@@ -4808,6 +4820,10 @@ msgstr "Sign in failed"
 msgid "Sign out"
 msgstr "Sign out"
 
+#: src/lib/playback/use-player.ts
+msgid "Sign out and sign in again to play this video."
+msgstr "Sign out and sign in again to play this video."
+
 #: src/app/servers/page.tsx
 msgid "Sign out of {targetName}?"
 msgstr "Sign out of {targetName}?"
@@ -4823,6 +4839,10 @@ msgstr "Sign out of this server?"
 #: src/app/servers/page.tsx
 msgid "Signed out"
 msgstr "Signed out"
+
+#: src/lib/jellyfin/session.tsx
+msgid "Signed out on this device. Server sign-out could not be confirmed."
+msgstr ""
 
 #: src/app/settings/subtitles.tsx
 #: src/lib/playback/controller.ts
@@ -5542,6 +5562,10 @@ msgstr "The same for episodes marked as a recap."
 msgid "the server could not convert this version"
 msgstr "the server could not convert this version"
 
+#: src/lib/playback/use-player.ts
+msgid "The server denied access to this video. Try another account or contact the server administrator."
+msgstr "The server denied access to this video. Try another account or contact the server administrator."
+
 #: src/app/sign-in/page.tsx
 msgid "The server is busy"
 msgstr "The server is busy"
@@ -5654,11 +5678,6 @@ msgstr "This app decodes Dolby and DTS audio itself, which loses Atmos."
 #: src/app/settings/player.tsx
 msgid "This browser"
 msgstr "This browser"
-
-#. Follows "Playback failed:"
-#: src/lib/playback/video.ts
-msgid "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
-msgstr "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
 
 #: src/lib/playback/shaders.ts
 msgid "This browser keeps no files for this site."
@@ -5788,6 +5807,11 @@ msgstr "This trailer didn't play: {failure}"
 #: src/app/trailer/page.tsx
 msgid "This trailer is gone."
 msgstr "This trailer is gone."
+
+#. Follows "Playback failed:"
+#: src/lib/playback/video.ts
+msgid "this version could not be played with the available playback methods. Try another version or player."
+msgstr ""
 
 #: src/app/player/page.tsx
 #, fuzzy
@@ -6610,15 +6634,3 @@ msgstr "Your watch history and totals."
 #: src/lib/playback/links.ts
 msgid "YouTube video"
 msgstr ""
-
-#: src/lib/playback/use-player.ts
-msgid "Could not verify access to this video. Check your connection and try again."
-msgstr "Could not verify access to this video. Check your connection and try again."
-
-#: src/lib/playback/use-player.ts
-msgid "Sign out and sign in again to play this video."
-msgstr "Sign out and sign in again to play this video."
-
-#: src/lib/playback/use-player.ts
-msgid "The server denied access to this video. Try another account or contact the server administrator."
-msgstr "The server denied access to this video. Try another account or contact the server administrator."

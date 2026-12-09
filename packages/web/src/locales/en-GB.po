@@ -1296,6 +1296,10 @@ msgstr "Could not connect: {message}"
 msgid "Could not copy it"
 msgstr "Could not copy it"
 
+#: src/app/item/_components/actions.tsx
+msgid "Could not copy link"
+msgstr "Could not copy link"
+
 #: src/features/party/in-party.tsx
 msgid "Could not copy the code"
 msgstr "Could not copy the code"
@@ -2567,6 +2571,10 @@ msgstr "Licences"
 #: src/app/settings/_components/version-settings.tsx
 msgid "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
 msgstr "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
+
+#: src/app/item/_components/actions.tsx
+msgid "Link copied"
+msgstr "Link copied"
 
 #: src/app/settings/theme.tsx
 msgid "Liquid glass"
@@ -4626,9 +4634,17 @@ msgstr "Shaders"
 msgid "Shadow"
 msgstr "Shadow"
 
+#: src/app/item/_components/actions.tsx
+msgid "Share"
+msgstr "Share"
+
 #: src/features/party/in-party.tsx
 msgid "Share the invite"
 msgstr "Share the invite"
+
+#: src/app/item/_components/actions.tsx
+msgid "Share title"
+msgstr "Share title"
 
 #: src/app/settings/player.tsx
 msgid "Sharpens the lines and cleans up the compression in anime as it plays, most of all in older and lower-resolution shows. It applies to titles marked as anime. With a keyboard, U in the player switches it for what's playing. Uses more power, and turns itself off for a video this device can't keep up with. HDR videos, and videos about as large as the screen, stay as they are."

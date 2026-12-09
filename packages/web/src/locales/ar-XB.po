@@ -558,6 +558,10 @@ msgstr ""
 msgid "Advanced"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "After saving, sign in again with your new PIN."
+msgstr ""
+
 #: src/lib/streams/index.ts
 msgid "Ahead"
 msgstr ""
@@ -998,6 +1002,10 @@ msgstr ""
 msgid "Change folder"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Change PIN"
+msgstr ""
+
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Change reactions"
 msgstr ""
@@ -1014,6 +1022,10 @@ msgstr ""
 
 #: src/features/party/in-party.tsx
 msgid "Change speed to catch up"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Change the PIN for the profile you're using."
 msgstr ""
 
 #: src/app/settings/_components/version-settings.tsx
@@ -1062,6 +1074,10 @@ msgstr ""
 
 #: src/app/settings/apps.tsx
 msgid "Check now"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Check your current PIN. If you tried several times, wait a bit and try again."
 msgstr ""
 
 #: src/app/settings/apps.tsx
@@ -1186,6 +1202,10 @@ msgstr ""
 msgid "Confirm"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Confirm new PIN"
+msgstr ""
+
 #: src/app/servers/page.tsx
 msgid "Connect"
 msgstr ""
@@ -1260,6 +1280,10 @@ msgstr ""
 msgid "Could not add to {name}"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Could not change your PIN. Try again."
+msgstr ""
+
 #: src/lib/hosts/shell/index.ts
 msgid "Could not check: {error}"
 msgstr ""
@@ -1270,6 +1294,10 @@ msgstr ""
 
 #: src/components/shell/crash-report.tsx
 msgid "Could not copy it"
+msgstr ""
+
+#: src/app/item/_components/actions.tsx
+msgid "Could not copy link"
 msgstr ""
 
 #: src/features/party/in-party.tsx
@@ -1379,6 +1407,10 @@ msgstr ""
 msgid "Could not start a party"
 msgstr ""
 
+#: src/lib/playback/use-player.ts
+msgid "Could not verify access to this video. Check your connection and try again."
+msgstr ""
+
 #: src/lib/party/follow.ts
 msgid "Couldn't open {title}."
 msgstr ""
@@ -1438,6 +1470,10 @@ msgstr ""
 
 #: src/lib/input/keys.ts
 msgid "Ctrl"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Current PIN"
 msgstr ""
 
 #: src/app/settings/subtitles.tsx
@@ -2536,6 +2572,10 @@ msgstr ""
 msgid "Link a pack someone shares, in this app's format or the one Fusion and Nuvio use. It stays up to date with its author's changes."
 msgstr ""
 
+#: src/app/item/_components/actions.tsx
+msgid "Link copied"
+msgstr ""
+
 #: src/app/settings/theme.tsx
 msgid "Liquid glass"
 msgstr ""
@@ -2836,6 +2876,10 @@ msgstr ""
 
 #: src/app/sign-in/page.tsx
 msgid "New code"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "New PIN"
 msgstr ""
 
 #: src/features/playlists/playlists.tsx
@@ -3604,6 +3648,10 @@ msgstr ""
 msgid "PIN"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "PIN changed. Sign in with your new PIN."
+msgstr ""
+
 #: src/app/sign-in/page.tsx
 msgid "PIN or password"
 msgstr ""
@@ -3945,6 +3993,10 @@ msgstr ""
 
 #: src/app/history/page.tsx
 msgid "Profile"
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Profile PIN"
 msgstr ""
 
 #: src/app/settings/_components/shortcut-settings.tsx
@@ -4350,6 +4402,10 @@ msgstr ""
 msgid "Save home and libraries"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Save PIN"
+msgstr ""
+
 #: src/components/shell/crash-report.tsx
 msgid "Save report"
 msgstr ""
@@ -4578,8 +4634,16 @@ msgstr ""
 msgid "Shadow"
 msgstr ""
 
+#: src/app/item/_components/actions.tsx
+msgid "Share"
+msgstr ""
+
 #: src/features/party/in-party.tsx
 msgid "Share the invite"
+msgstr ""
+
+#: src/app/item/_components/actions.tsx
+msgid "Share title"
 msgstr ""
 
 #: src/app/settings/player.tsx
@@ -4717,12 +4781,17 @@ msgid "Sign in"
 msgstr ""
 
 #: src/app/sign-in/page.tsx
+#: src/lib/jellyfin/config-session.ts
 msgid "Sign in failed"
 msgstr ""
 
 #: src/app/servers/page.tsx
 #: src/app/settings/account.tsx
 msgid "Sign out"
+msgstr ""
+
+#: src/lib/playback/use-player.ts
+msgid "Sign out and sign in again to play this video."
 msgstr ""
 
 #: src/app/servers/page.tsx
@@ -4739,6 +4808,10 @@ msgstr ""
 
 #: src/app/servers/page.tsx
 msgid "Signed out"
+msgstr ""
+
+#: src/lib/jellyfin/session.tsx
+msgid "Signed out on this device. Server sign-out could not be confirmed."
 msgstr ""
 
 #: src/app/settings/subtitles.tsx
@@ -5452,6 +5525,18 @@ msgstr ""
 msgid "the server could not convert this version"
 msgstr ""
 
+#: src/lib/playback/use-player.ts
+msgid "The server denied access to this video. Try another account or contact the server administrator."
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy"
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "The server is busy. Try again shortly."
+msgstr ""
+
 #. Follows "Playback failed:"
 #: src/lib/playback/use-player.ts
 msgid "the stream ended early"
@@ -5465,6 +5550,10 @@ msgstr ""
 #. Follows "Playback failed:"
 #: src/lib/playback/video.ts
 msgid "the stream stopped loading"
+msgstr ""
+
+#: src/app/player/page.tsx
+msgid "The stream stopped loading."
 msgstr ""
 
 #: src/lib/streams/index.ts
@@ -5549,11 +5638,6 @@ msgstr ""
 
 #: src/app/settings/player.tsx
 msgid "This browser"
-msgstr ""
-
-#. Follows "Playback failed:"
-#: src/lib/playback/video.ts
-msgid "this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app."
 msgstr ""
 
 #: src/lib/playback/shaders.ts
@@ -5652,8 +5736,16 @@ msgstr ""
 msgid "This server styles the app for everyone. Your own CSS applies on top of it."
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "This session ended. Sign in again to change your PIN."
+msgstr ""
+
 #: src/components/media/random-pick.tsx
 msgid "This show has no episodes to pick from yet."
+msgstr ""
+
+#: src/app/player/page.tsx
+msgid "This source is taking longer to start. You can keep waiting or choose another version."
 msgstr ""
 
 #: src/app/trailer/page.tsx
@@ -5670,6 +5762,11 @@ msgstr ""
 
 #: src/app/trailer/page.tsx
 msgid "This trailer is gone."
+msgstr ""
+
+#. Follows "Playback failed:"
+#: src/lib/playback/video.ts
+msgid "this version could not be played with the available playback methods. Try another version or player."
 msgstr ""
 
 #: src/app/player/page.tsx
@@ -5951,6 +6048,14 @@ msgstr ""
 msgid "Usage statistics"
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Use 4 to 12 digits."
+msgstr ""
+
+#: src/app/settings/account.tsx
+msgid "Use 6 to 12 digits."
+msgstr ""
+
 #: src/app/sign-in/page.tsx
 msgid "Use Quick Connect, or the configuration’s password."
 msgstr ""
@@ -5997,6 +6102,12 @@ msgstr ""
 
 #: src/app/sign-in/page.tsx
 msgid "UUID or alias"
+msgstr ""
+
+#. Application brand name. Keep the spelling unchanged.
+#. js-lingui-explicit-id
+#: src/lib/i18n.ts
+msgid "venaryo.brand"
 msgstr ""
 
 #: src/lib/downloads/index.ts
@@ -6452,8 +6563,16 @@ msgstr ""
 msgid "Your player plays in another app, which can't follow a party. Choose the app's own player in settings to watch along."
 msgstr ""
 
+#: src/app/settings/account.tsx
+msgid "Your profile changed. Sign in again and retry."
+msgstr ""
+
 #: src/app/item/_components/rating.tsx
 msgid "Your rating"
+msgstr ""
+
+#: src/app/sign-in/page.tsx
+msgid "Your sign-in is still saved. Try again shortly."
 msgstr ""
 
 #: src/app/settings/cache.tsx
