@@ -62,6 +62,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     reports = []
     ranked_kind = "Movie"
     ranked_capability = True
+    ranked_status = 503
     ranked_prepare = []
     ranked_reads = []
     unblock = asyncio.Event()
@@ -168,7 +169,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         if ranked_startup and path in ("/media/invalid", "/media/next"):
             ranked_reads.append(path)
             if path.endswith("/invalid"):
-                raise web.HTTPServiceUnavailable()
+                return web.Response(status=ranked_status, headers={"Cache-Control": "no-store"})
             return web.FileResponse(clip, headers={"Content-Type":"video/mp4"})
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
@@ -486,7 +487,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
             if ranked_startup:
-                for kind, capability in (("Episode", True), ("Movie", True), ("Movie", False)):
+                for kind, capability, status in (("Episode", True, 503), ("Movie", True, 404), ("Movie", False, 429)):
                     # Separate local preferences, history and cached title metadata
                     # for each case; the synthetic item ID is deliberately reused.
                     await context.close()
@@ -494,6 +495,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     await context.add_init_script(init_script)
                     ranked_kind = kind
                     ranked_capability = capability
+                    ranked_status = status
                     ranked_reads.clear()
                     ranked_prepare.clear()
                     reports.clear()
@@ -509,12 +511,13 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     assert "/media/invalid" in ranked_reads and "/media/next" in ranked_reads
                     assert ranked_prepare.count(True)==(1 if kind=="Movie" and capability else 0),ranked_prepare
                     assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["next"]]
-                    print("Verified ranked startup:",kind,"mediated capability",capability,"HTTP 503 then real decoded alternate",flush=True)
+                    print("Verified ranked startup:",kind,"mediated capability",capability,"HTTP",status,"then real decoded alternate",flush=True)
                     await page.close()
                 await context.close()
                 context = await browser.new_context()
                 await context.add_init_script(init_script)
                 ranked_reads.clear()
+                ranked_status = 503
                 page=await launch(play("invalid"))
                 await poll(lambda:"/media/invalid" in ranked_reads)
                 await page.wait_for_function("document.querySelector('video')?.error?.code === 4",timeout=10_000)

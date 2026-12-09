@@ -27,8 +27,8 @@ python -B .github/scripts/test-venaryo-browser-startup.py --ranked-startup
 ```
 
 The scenario uses synthetic MP4 media on a temporary HTTPS origin and an actual
-HTTP 503 response from the leading version. It verifies the playback report and
-decoded video frames from the alternate for an episode and a movie, including
+HTTP 503, 404 or 429 response from the leading version. It verifies the playback
+report and decoded video frames from the alternate for an episode and a movie, including
 when automatic mediated preparation is unavailable, and verifies that a named
 version does not silently switch. Each case gets an independent browser context.
 Run the script without the option for the existing broader playback regression.
