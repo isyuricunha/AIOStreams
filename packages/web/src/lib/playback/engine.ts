@@ -1,3 +1,4 @@
+import type { RecoveryPreferences } from './recovery-preferences.js';
 import type { StartupDiagnostic } from './startup-diagnostic.js';
 import { HEADER_PRESETS } from '@aiostreams/core/src/utils/http/header-presets';
 import type { SubtitleStyle, VideoFit } from '@/lib/settings';
@@ -45,6 +46,8 @@ export interface EngineFile {
   startMs: number;
   /** Opens without playing. */
   paused?: boolean;
+  /** Exact-source retry preferences, not a cross-version track mapping. */
+  recovery?: RecoveryPreferences;
   item: BaseItemDto;
   source: SourceInfo;
   prefs: PlaybackPrefs;

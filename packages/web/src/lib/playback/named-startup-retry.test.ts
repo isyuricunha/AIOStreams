@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   canRetryNamedStartup,
+  canRenewRunningSource,
   createNamedStartupRetry,
 } from './named-startup-retry.js';
 import type { StartupDiagnostic } from './startup-diagnostic.js';
@@ -93,5 +94,46 @@ test('missing, ambiguous, cancelled and superseded descriptors never change play
     };
     assert.equal(await retry(options), false);
     assert.equal(await retry(options), false);
+  }
+});
+
+test('running descriptor renewal recognizes transport failures but not sign-in, rate-limit or decode failures', () => {
+  for (const diagnostic of [
+    { reason: 'native-network' },
+    { reason: 'native-source-unusable' },
+    { reason: 'hls-network', httpStatus: 403 },
+    { reason: 'hls-network', httpStatus: 404 },
+    { reason: 'hls-network', httpStatus: 410 },
+    { reason: 'hls-network', httpStatus: 503 },
+  ] satisfies StartupDiagnostic[])
+    assert(canRenewRunningSource(diagnostic));
+  for (const diagnostic of [
+    { reason: 'native-decode' },
+    { reason: 'native-unknown' },
+    { reason: 'hls-media' },
+    { reason: 'hls-lease-renewal-failed' },
+    { reason: 'hls-network', httpStatus: 401 },
+    { reason: 'hls-network', httpStatus: 429 },
+  ] satisfies StartupDiagnostic[])
+    assert(!canRenewRunningSource(diagnostic));
+  assert(!canRenewRunningSource());
+});
+
+test('running renewal must be explicitly confirmed by the server', async () => {
+  for (const confirmed of [false, true]) {
+    const retry = createNamedStartupRetry<{ Id: string; Path: string }>();
+    const result = await retry({
+      sourceId: 'one',
+      signal: new AbortController().signal,
+      requireRenewed: true,
+      stillOwns: () => true,
+      fetch: async () => ({
+        MediaSources: [{ Id: 'one', Path: 'new' }],
+        PlaySessionId: 'existing',
+        ...(confirmed && { VenaryoSourceRenewed: true as const }),
+      }),
+      accept: () => true,
+    });
+    assert.equal(result, confirmed);
   }
 });

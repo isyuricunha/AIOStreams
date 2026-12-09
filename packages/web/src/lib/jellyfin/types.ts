@@ -25,6 +25,7 @@ export type {
 /** The optional observation is sent only to a negotiated version listing. */
 export type PlaybackInfoResponse = NativePlaybackInfoResponse & {
   VenaryoDiscoveryRetryable?: true;
+  VenaryoSourceRenewed?: true;
 };
 
 /** A media source with the parsed stream details this server adds. */

@@ -43,10 +43,19 @@ export function makeVenaryoNativeRetry(
   owner: VenaryoAutomaticIntent,
   sourceId: string,
   currentOwner: () => VenaryoAutomaticIntent | undefined,
-  retry: (id: string, startMs: number, paused: boolean) => void
+  retry: (
+    id: string,
+    startMs: number,
+    paused: boolean,
+    recovery?: import('./recovery-preferences.js').RecoveryPreferences
+  ) => void
 ) {
   let used = false;
-  return (startMs: number, paused = false): boolean => {
+  return (
+    startMs: number,
+    paused = false,
+    recovery?: import('./recovery-preferences.js').RecoveryPreferences
+  ): boolean => {
     if (
       used ||
       currentOwner() !== owner ||
@@ -55,7 +64,7 @@ export function makeVenaryoNativeRetry(
     )
       return false;
     used = true;
-    retry(sourceId, startMs, paused);
+    retry(sourceId, startMs, paused, recovery);
     return true;
   };
 }

@@ -330,6 +330,7 @@ describe('mediated-only browser listing and legacy delivery boundary', () => {
         url: 'https://provider.example.test/plain.mp4?ticket=fresh',
       });
       const renewed = await post(renewBody);
+      expect(renewed).toHaveProperty('VenaryoSourceRenewed', true);
       expect(renewed.MediaSources).toEqual([
         expect.objectContaining({
           Id: fixture.plain,
@@ -346,6 +347,8 @@ describe('mediated-only browser listing and legacy delivery boundary', () => {
       ] as const)
         await post(b, h);
       expect(fixture.renew).toHaveBeenCalledTimes(1);
+      const declined = await post(renewBody);
+      expect(declined).not.toHaveProperty('VenaryoSourceRenewed');
       const legacy = await post({ ...body, EnableRequiredHttpHeaders: true });
       expect(legacy.MediaSources[0]).toMatchObject({
         Id: fixture.protectedId,

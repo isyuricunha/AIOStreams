@@ -128,6 +128,60 @@ describe('scoped native source renewal', () => {
       )
     ).toBeUndefined();
   });
+  it('only renews an exact explicitly versioned signed HLS manifest without changing the processing allowlist', () => {
+    const signed = (signature: string, version: string | undefined = 'v1') => {
+      const url = new URL(
+        'https://fixture.s3.us-east-1.amazonaws.com/vod.m3u8'
+      );
+      if (version !== undefined) url.searchParams.set('versionId', version);
+      for (const [k, v] of Object.entries({
+        'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+        'X-Amz-Credential': 'TEST/20261208/us-east-1/s3/aws4_request',
+        'X-Amz-Date': '20261208T000000Z',
+        'X-Amz-Expires': '86400',
+        'X-Amz-SignedHeaders': 'host',
+        'X-Amz-Signature': signature.repeat(64),
+      }))
+        url.searchParams.set(k, v);
+      return record(url.href, {
+        container: 'm3u8',
+        filename: 'vod.m3u8',
+        videoHash: undefined,
+      });
+    };
+    const a = signed('a'),
+      b = signed('b');
+    expect(renewedSource(a, [b], origin, viewer)?.url).toBe(b.url);
+    expect(
+      renewedSource(a, [signed('b', 'v2')], origin, viewer)
+    ).toBeUndefined();
+    expect(renewalUrl(signed('a', 'null'), origin, viewer)).toBeUndefined();
+    expect(
+      renewalUrl(
+        { ...a, url: a.url.replace('versionId=v1&', '') },
+        origin,
+        viewer
+      )
+    ).toBeUndefined();
+    expect(
+      renewalUrl({ ...a, url: a.url + '&versionId=v2' }, origin, viewer)
+    ).toBeUndefined();
+    expect(renewalUrl({ ...a, live: true }, origin, viewer)).toBeUndefined();
+    expect(
+      renewalUrl(
+        { ...a, requestHeaders: { Authorization: 'fixture' } },
+        origin,
+        viewer
+      )
+    ).toBeUndefined();
+    expect(
+      renewalUrl(
+        { ...a, url: 'https://media.example.test/vod.m3u8?token=old' },
+        origin,
+        viewer
+      )
+    ).toBeUndefined();
+  });
   it('bounds simultaneous requests and cooldown even while a prior request is running', async () => {
     let time = 0;
     const budget = createRenewalBudget(() => time);

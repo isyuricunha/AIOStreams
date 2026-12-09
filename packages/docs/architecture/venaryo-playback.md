@@ -142,7 +142,7 @@ the [TanStack query cancellation contract](https://tanstack.com/query/latest/doc
 ### Scoped native descriptor renewal
 
 An eligible first-party HTTPS browser can negotiate `renewSource` and set
-`VenaryoRenewSource` only on its existing one-shot named startup retry.
+`VenaryoRenewSource` on a one-shot named startup or running transport retry.
 The native source must already belong to the authenticated playback memo.
 The server obtains the addon instance from internal source provenance, never
 from a client-supplied URL or addon identifier. A fresh lookup bypasses
@@ -167,20 +167,32 @@ OpenSubtitles-style video hash and positive byte size. These are identity
 hints, not cryptographic verification of media bytes or proof that a newly
 returned URL is playable. The implementation never signs, edits or guesses
 a provider credential. Ambiguity, changed content evidence, missing
-provenance, header-dependent media, live/playlist media or a failed
-refresh leave the normal retry path unchanged.
+provenance, header-dependent media, live media or a failed refresh leave
+the normal retry path unchanged. HLS renewal is limited to an explicitly
+versioned S3 SigV4 manifest locator with the same version ID and all other
+non-signing parameters. Arbitrary playlists, DASH, unversioned manifests,
+and changing or ambiguous locators are excluded. An immutable manifest
+does not prove segment availability; the browser must verify playback.
+The worker, relay and probe allowlists remain unchanged.
 
 After rechecking the original memo/session, the server projects the new
 provider URL only into that named browser response, retaining the original
 source ID, track metadata and session. It does not publish replacement
 legacy memo pointers or change other players. The browser's existing
-eight-second startup retry deadline and ownership checks still apply;
+eight-second retry deadline and ownership checks still apply;
 abandoning the client does not cancel shared native addon work. Per process,
 at most two renewal pipelines run at once; an account/config/title/addon
 combination has a thirty-second cooldown after completion, with at most
-256 tracked keys. Explicit access-denial diagnostics do not trigger the
-existing retry. This feature does not establish general URL renewal for
-every addon, header-mediated/HLS renewal, or during-playback recovery.
+256 tracked keys. A running finite browser source can request a fresh
+descriptor after an observed transport failure, including an HLS 403,
+404 or 410. These statuses do not prove expiry. Sign-in failures, rate
+limits, media decode errors and managed lease failures do not trigger
+this renewal. The server must explicitly confirm a successful replacement
+with `VenaryoSourceRenewed: true`, and the client must receive a different
+effective direct URL for the exact source. Otherwise the ordinary
+recovery path applies. The startup retry policy is unchanged. This does
+not establish universal renewal for opaque addon URLs or header-mediated
+sources, renew individual segment credentials, or bypass access controls.
 
 See the [S3 SigV4 query authentication contract](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-query-string-auth.html).
 The local synthetic HTTP addon regression exercises an actual cached
@@ -360,3 +372,34 @@ release. No production concurrency limit is changed. This synthetic
 benchmark does not establish sustained throughput for arbitrary content
 or networks. See [HTML media currentTime](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/currentTime)
 and the [hls.js API](https://hlsjs.video-dev.org/api-docs/hls.js.hls).
+
+### Exact-source recovery preferences
+
+Same-source browser reopen and authorized prepared-to-native or refreshed
+descriptor handoff carry playback rate, matching audio and subtitle
+identities and explicit subtitle-off intent. The renderer applies rate
+when it actually loads the replacement media, including asynchronously
+prepared HLS. A track is restored only when the identifier and matching
+observed metadata agree uniquely; ambiguous or absent tracks follow the
+normal language and forced-subtitle policy. A late matching server subtitle
+can be restored when it arrives. Unknown subtitle discovery is distinct
+from explicitly switching subtitles off. Local added subtitle files and
+retimed copies are not transferred as files to a new renderer. This is
+not a cross-provider or arbitrary cross-engine track mapping.
+
+Run `.github/scripts/test-venaryo-browser-startup.py --running-renewal`
+for a real Chromium HLS fragment-denial test with a simulated negotiated
+API. The first playlist initially advances normally; a later segment
+returns HTTP 403. The test requires a single renewed descriptor, a first
+actual playing report near the previous clock, the same source, resumed
+clock advancement, 1.25x rate and a restored selected external subtitle.
+The browser may prefetch an earlier segment without replaying from zero.
+`--prepared-recovery` additionally verifies rate in paused and playing
+prepared-to-native recovery. Unit tests cover unique matching track
+facts, explicit subtitle-off, delayed listings and rejection of
+unconfirmed renewals. Real multi-audio selection across different
+renderers, production addon expiry and long provider sessions remain
+separate validation requirements.
+
+See the [HTML media playback rate contract](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/playbackRate)
+and the [S3 presigned URL expiry behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html).

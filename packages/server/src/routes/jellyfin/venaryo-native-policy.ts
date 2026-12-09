@@ -22,7 +22,10 @@ export const VENARYO_PUBLIC_CREDENTIAL_SCOPE = 'public-direct';
 
 /** Only an already-resolved native HTTP source, never a URL submitted by a client. */
 export function publicVenaryoSource(
-  source: MediaSourceRecord
+  source: MediaSourceRecord,
+  // Only descriptor renewal may inspect a playlist locator; the byte
+  // processing, relay and probe lanes must never admit playlists here.
+  allowHlsLocator = false
 ): string | undefined {
   if (
     source.notice ||
@@ -55,7 +58,8 @@ export function publicVenaryoSource(
     url.username ||
     url.password ||
     url.hash ||
-    /\.(?:mpd|m3u8?)$/i.test(pathname)
+    /\.mpd$/i.test(pathname) ||
+    (!allowHlsLocator && /\.m3u8?$/i.test(pathname))
   )
     return undefined;
   return url.href;

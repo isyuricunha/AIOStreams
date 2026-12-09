@@ -58,6 +58,7 @@ import {
   leaveFullscreen,
   usePlayerFullscreen,
 } from '@/lib/playback/fullscreen';
+import type { RecoveryPreferences } from '@/lib/playback/recovery-preferences';
 import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory, StatsRow } from '@/lib/playback/engine';
 import { videoEngine } from '@/lib/playback/video';
@@ -183,11 +184,16 @@ interface PlayerProps {
   /** A scoped ready worker, never a native watch-reporting session ID. */
   venaryoPrepared?: AutomaticVenaryoHlsPlayback;
   onVenaryoDeclined?: () => void;
-  onVenaryoNativeRetry?: (startMs: number, paused: boolean) => void;
+  onVenaryoNativeRetry?: (
+    startMs: number,
+    paused: boolean,
+    recovery?: RecoveryPreferences
+  ) => void;
   attemptedMediatedSourceId?: string;
   onAutomaticTerminalUnplayable?: PlayerOptions['onAutomaticTerminalUnplayable'];
   onNamedStartupRetry?: PlayerOptions['onNamedStartupRetry'];
   retryPaused?: boolean;
+  retryRecovery?: RecoveryPreferences;
   allowPersistentStallFailover?: boolean;
   /** A YouTube version's stream. */
   youTube?: string;
@@ -276,8 +282,10 @@ export function PlayerPage({
     at: number;
     n: number;
     paused?: boolean;
+    recovery?: RecoveryPreferences;
   }>();
   const canRetryNamed = useFeature('refreshVersions');
+  const canRenewRunning = useFeature('renewSource');
   const requestNamedRetry = useNamedStartupPlaybackInfo();
   const [namedRetry] = React.useState(() =>
     createNamedStartupRetry<SourceInfo>()
@@ -287,6 +295,7 @@ export function PlayerPage({
     client,
     itemId,
     canRetryNamed,
+    canRenewRunning,
     requestNamedRetry,
   });
   const retryNamed: NonNullable<PlayerOptions['onNamedStartupRetry']> = async (
@@ -299,6 +308,7 @@ export function PlayerPage({
     const owner = playbackNow();
     if (
       !here.canRetryNamed ||
+      (intent().running && !here.canRenewRunning) ||
       !owner ||
       !prior?.source.Id ||
       prior.venaryoPrepared ||
@@ -313,6 +323,7 @@ export function PlayerPage({
       return false;
     return namedRetry({
       sourceId: prior.source.Id,
+      requireRenewed: intent().running,
       signal,
       stillOwns: () =>
         playbackNow() === owner &&
@@ -329,10 +340,24 @@ export function PlayerPage({
           source.SupportsTranscoding
         )
           return false;
-        const { positionMs, paused } = intent();
-        if (!Number.isFinite(positionMs) || positionMs < 0) return false;
+        const { positionMs, paused, running, recovery } = intent();
+        if (
+          !Number.isFinite(positionMs) ||
+          positionMs < 0 ||
+          (running &&
+            (!source.Path ||
+              source.Path === prior.source.Path ||
+              directUrl(here.client, here.itemId, source) ===
+                directUrl(here.client, here.itemId, prior.source)))
+        )
+          return false;
         setPlaying({ ...prior, source, playSessionId });
-        setRestart((r) => ({ at: positionMs, n: (r?.n ?? 0) + 1, paused }));
+        setRestart((r) => ({
+          at: positionMs,
+          n: (r?.n ?? 0) + 1,
+          paused,
+          recovery,
+        }));
         return true;
       },
     });
@@ -540,12 +565,17 @@ export function PlayerPage({
               venaryoAutomatic,
               prepared.sourceId,
               () => playbackNow()?.venaryoAutomatic,
-              (id, at, paused) => {
+              (id, at, paused, recovery) => {
                 // Stay in this player. Replacing the route could hand a stale
                 // retry to an unrelated manual play with identical parameters.
                 discard();
                 setInstead(id);
-                setRestart((r) => ({ at, n: (r?.n ?? 0) + 1, paused }));
+                setRestart((r) => ({
+                  at,
+                  n: (r?.n ?? 0) + 1,
+                  paused,
+                  recovery,
+                }));
                 setPlaying(null);
               }
             )
@@ -617,6 +647,7 @@ export function PlayerPage({
               !sourceId && !instead && !playlist && !mini && !restart
             }
             retryPaused={restart?.paused}
+            retryRecovery={restart?.recovery}
             onReload={reload}
           />
         </VersionPickerProvider>
@@ -1149,6 +1180,7 @@ function Player({
   onAutomaticTerminalUnplayable,
   onNamedStartupRetry,
   retryPaused,
+  retryRecovery,
   allowPersistentStallFailover,
   onCovered,
   playlist,
@@ -1171,7 +1203,8 @@ function Player({
           page(),
           venaryoPrepared,
           () => onVenaryoDeclined?.(),
-          (at, paused) => onVenaryoNativeRetry?.(at, paused),
+          (at, paused, recovery) =>
+            onVenaryoNativeRetry?.(at, paused, recovery),
           t`The stream stopped loading.`
         ),
       ];
@@ -1402,6 +1435,7 @@ function Player({
     subtitleStyle,
     launched,
     startPaused,
+    recovery: retryRecovery,
     chapters: fromServer.chapters,
     pictures: fromServer.pictures,
   });

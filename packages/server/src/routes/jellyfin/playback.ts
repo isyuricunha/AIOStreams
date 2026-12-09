@@ -504,6 +504,7 @@ async function playbackInfo(req: Request, res: Response) {
   response.send({
     MediaSources: sources,
     PlaySessionId: memo.psid,
+    ...(renewed && { VenaryoSourceRenewed: true }),
     ...discoveryStatus,
   });
 }

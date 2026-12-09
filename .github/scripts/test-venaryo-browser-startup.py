@@ -57,7 +57,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False, progress_watchdog=False, persistent_stall=False, prepared_recovery=False, managed_stall=False, prepared_stall=False, running_renewal=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -92,6 +92,11 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     prepared_native_requests = []
     prepared_renewals = []
     prepared_prepares = []
+    renewal_expire = asyncio.Event()
+    renewal_requests = []
+    renewal_manifest = []
+    renewal_denied = []
+    renewal_fresh_segments = []
     managed_releases = []
     managed_active = set()
     managed_manifest_reads = []
@@ -112,6 +117,29 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         if path.endswith("/stream"):
             sid = next((v for k, v in req.query.items() if k.lower() == "mediasourceid"), None)
             raise web.HTTPFound("/media/" + NAMES.get(sid, "native"))
+        if running_renewal and path == "/media/renewal/index.m3u8":
+            token = req.query.get("token")
+            assert token in ("old", "fresh")
+            renewal_manifest.append(token)
+            manifest = (clip.parent / "stall.m3u8").read_text()
+            manifest = "\n".join(line + "?token=" + token if line.endswith(".ts") else line
+                                  for line in manifest.splitlines()) + "\n"
+            return web.Response(text=manifest, content_type="application/vnd.apple.mpegurl",
+                                headers={"Cache-Control":"no-store"})
+        if running_renewal and path.startswith("/media/renewal/seg") and path.endswith(".ts"):
+            name = path.rsplit("/", 1)[-1]
+            assert name in {f"seg{i}.ts" for i in range(40)}
+            token = req.query.get("token")
+            assert token in ("old", "fresh")
+            if token == "old" and int(name[3:-3]) >= 5:
+                await renewal_expire.wait()
+                renewal_denied.append(name)
+                raise web.HTTPForbidden()
+            if token == "fresh":
+                renewal_fresh_segments.append(int(name[3:-3]))
+            return web.FileResponse(clip.parent / name, headers={"Content-Type":"video/mp2t","Cache-Control":"no-store"})
+        if running_renewal and path == "/media/renewal/fixture.vtt":
+            return web.Response(text="WEBVTT\n\n00:00:00.000 --> 00:00:39.000\nSynthetic selected subtitle\n", content_type="text/vtt")
         if progress_watchdog and path == "/media/stall/index.m3u8":
             stall_manifests.append(True)
             if len(stall_manifests) >= 2 and not persistent_stall:
@@ -200,6 +228,23 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     "IsRemote":True,"SupportsDirectPlay":True,"SupportsTranscoding":False,
                     "Path":origin+"/media/stall/index.m3u8","MediaStreams":[],"RunTimeTicks":400_000_000
                 }]})
+            if running_renewal and sid == SOURCES["retry"]:
+                fresh = body.get("VenaryoRenewSource") is True
+                if fresh:
+                    assert requested == sid and body.get("SkipSubtitles") is True
+                    renewal_requests.append(sid)
+                token = "fresh" if fresh else "old"
+                return web.json_response({"PlaySessionId": "renewal-fresh" if fresh else "renewal-old",
+                    **({"VenaryoSourceRenewed":True} if fresh else {}),
+                    "MediaSources":[{"Id":sid,"Name":"renewal","Type":"Default","Protocol":"Http","Container":"m3u8",
+                        "IsRemote":True,"SupportsDirectPlay":True,"SupportsTranscoding":False,
+                        "Path":origin+"/media/renewal/index.m3u8?token="+token,
+                        "RunTimeTicks":400_000_000,
+                        "MediaStreams":[{"Type":"Subtitle","Index":2,"Codec":"vtt","Language":"por","Title":"Fixture subtitle",
+                            "IsExternal":True,"DeliveryMethod":"External","DeliveryUrl":"/media/renewal/fixture.vtt",
+                            "IsDefault":False,"IsForced":False}],
+                        "DefaultSubtitleStreamIndex":-1,
+                        "VenaryoOfferId":"offer-"+sid}]})
             if named_retry and sid == SOURCES["retry"]:
                 assert requested == sid and not body.get("Refresh") and not body.get("Fresh")
                 # The independent later-subtitle lookup is not a startup retry.
@@ -360,7 +405,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if progress_watchdog else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1, "renewSource": 1}}} if (named_retry or running_renewal) else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {"aiostreams":{"features":{"versions":1}}} if progress_watchdog else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -476,6 +521,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
                     await page.locator('button[data-venaryo-automatic="ready"]').first.click(timeout=10_000)
                     await page.wait_for_function("document.querySelector('video')?.currentTime > 0.55", timeout=20_000)
+                    await page.keyboard.press("]")
+                    await page.wait_for_function("document.querySelector('video')?.playbackRate > 1")
+                    rate = await page.evaluate("document.querySelector('video').playbackRate")
                     if pause:
                         await page.locator('button[data-name="play"][aria-label="Pause"]:visible').first.click(force=True)
                         await page.wait_for_function("document.querySelector('video')?.paused")
@@ -504,6 +552,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     resumed = await page.evaluate("document.querySelector('video').currentTime")
                     assert at - .3 <= resumed < at + 1.5, (at, resumed)
                     assert len(prepared_releases) == 1 and prepared_renewals.count(True) == 1
+                    assert await page.evaluate("document.querySelector('video').playbackRate") == rate
                     def native_started():
                         return any(body.get("PlaySessionId") == "native-session"
                                    for body in events("prepared", kind=""))
@@ -661,6 +710,38 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     stall_release.set()
                     await browser.close()
                 return
+            if running_renewal:
+                page = await launch(play("retry"))
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 0.55", timeout=20_000)
+                await page.keyboard.press("]")
+                await page.wait_for_function("document.querySelector('video')?.playbackRate > 1")
+                rate = await page.evaluate("document.querySelector('video').playbackRate")
+                if not await page.evaluate("Array.from(document.querySelector('video').textTracks).some(t=>t.mode==='showing')"):
+                    await page.keyboard.press("c")
+                await page.wait_for_function("Array.from(document.querySelector('video').textTracks).some(t=>t.mode==='showing')")
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 3.2", timeout=10_000)
+                before = await page.evaluate("document.querySelector('video').currentTime")
+                renewal_expire.set()
+                await poll(lambda: bool(renewal_requests), 25)
+                await poll(lambda: "fresh" in renewal_manifest, 15)
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 5.5", timeout=20_000)
+                after = await page.evaluate("document.querySelector('video').currentTime")
+                assert renewal_requests == [SOURCES["retry"]] and renewal_denied and renewal_fresh_segments
+                # hls.js may prefetch the first segment on a new media element.
+                # The first actual playing report must remain near the failed clock,
+                # rather than waiting for a replay from zero to cross the threshold.
+                await poll(lambda: any(r.get("PlaySessionId") == "renewal-fresh" for r in events("retry", kind="")))
+                starts = [r["PositionTicks"]/10_000_000 for r in events("retry", kind="") if r.get("PlaySessionId") == "renewal-fresh"]
+                assert len(starts) == 1 and before-.4 <= starts[0] <= before+1.5, (before, starts)
+                assert any(segment >= 3 for segment in renewal_fresh_segments)
+                assert await page.evaluate("document.querySelector('video').playbackRate") == rate
+                await page.wait_for_function("Array.from(document.querySelector('video').textTracks).some(t=>t.mode==='showing')")
+                await page.wait_for_function("(at)=>document.querySelector('video')?.currentTime > at+2",arg=after,timeout=10_000)
+                assert len(renewal_requests)==1
+                print("Verified: genuine HLS fragment 403; exact new descriptor, rate",rate,"subtitle restored; before",round(before,2),"resumed",round(starts[0],2),"after",round(after,2),flush=True)
+                await page.close()
+                await browser.close()
+                return
             if named_retry:
                 page = await launch(play("retry") + "&start=1200")
                 await page.wait_for_function("document.querySelector('video')?.currentTime > 1.3", timeout=20_000)
@@ -807,6 +888,7 @@ if __name__ == "__main__":
     parser.add_argument("--prepared-recovery", action="store_true", help="Run active prepared HLS lease failure with paused and playing intent")
     parser.add_argument("--managed-stall", action="store_true", help="Run growing managed VOD stall and single-slot recovery")
     parser.add_argument("--prepared-stall", action="store_true", help="Run silent prepared VOD stall to same-source native recovery")
+    parser.add_argument("--running-renewal", action="store_true", help="Run exact HLS descriptor renewal during playback")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -820,7 +902,7 @@ if __name__ == "__main__":
             "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
-        if args.progress_watchdog or args.persistent_stall or args.managed_stall or args.prepared_stall:
+        if args.progress_watchdog or args.persistent_stall or args.managed_stall or args.prepared_stall or args.running_renewal:
             subprocess.run([
                 "ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",
                 "-t","40","-c:v","libx264","-g","12","-keyint_min","12","-sc_threshold","0",
@@ -830,6 +912,6 @@ if __name__ == "__main__":
         if args.persistent_stall or args.prepared_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress, args.progress_watchdog or args.persistent_stall, args.persistent_stall, args.prepared_recovery, args.managed_stall, args.prepared_stall, args.running_renewal))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress and not args.progress_watchdog and not args.persistent_stall and not args.prepared_recovery and not args.managed_stall and not args.prepared_stall and not args.running_renewal:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

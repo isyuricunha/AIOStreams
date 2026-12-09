@@ -597,6 +597,10 @@ export function videoEngine(
           stopFullscreen();
         };
         onFullscreen();
+        if (next.recovery) {
+          el.defaultPlaybackRate = next.recovery.rate;
+          el.playbackRate = next.recovery.rate;
+        }
         el.autoplay = !next.paused;
         if (next.paused) set({ paused: true });
         const playlist = linkType(next.url) === HLS;

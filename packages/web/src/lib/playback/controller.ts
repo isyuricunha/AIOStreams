@@ -215,11 +215,16 @@ export interface PlayerOptions {
     signal: AbortSignal,
     stillStalled: () => boolean
   ) => Promise<boolean>;
-  /** One fresh named descriptor for an ambiguous failure before first playback. */
+  /** One fresh exact named descriptor for startup or running transport failure. */
   onNamedStartupRetry?: (
     positionMs: number,
     signal: AbortSignal,
-    intent: () => { positionMs: number; paused: boolean }
+    intent: () => {
+      positionMs: number;
+      paused: boolean;
+      running: boolean;
+      recovery?: import('./recovery-preferences.js').RecoveryPreferences;
+    }
   ) => Promise<boolean>;
   /** Only for a verified explicit automatic Play and its existing scoped next candidate. */
   onAutomaticTerminalUnplayable?: (
@@ -229,6 +234,7 @@ export interface PlayerOptions {
   /** The engine in the app serving the file, whose stats get a page. */
   stream?: EngineStream;
   startPaused?: boolean;
+  recovery?: import('./recovery-preferences.js').RecoveryPreferences;
   fit?: VideoFit;
   /** Kept from the saved volume, which it leaves alone. */
   muted?: boolean;

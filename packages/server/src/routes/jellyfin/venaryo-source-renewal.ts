@@ -19,7 +19,7 @@ export function renewalUrl(
     Object.keys(source.requestHeaders ?? {}).length
   )
     return;
-  const value = publicVenaryoSource(source);
+  const value = publicVenaryoSource(source, true);
   if (
     !value ||
     !canUseResolvedPublicHttpSource(
@@ -33,9 +33,23 @@ export function renewalUrl(
   )
     return;
   const url = new URL(value);
-  return url.protocol === 'https:' && (s3Resource(url) || declaredFile(source))
-    ? url
-    : undefined;
+  if (url.protocol !== 'https:') return;
+  const playlist =
+    source.container === 'm3u8' ||
+    /\.m3u8?$/i.test(decodeURIComponent(url.pathname));
+  if (playlist) {
+    // An arbitrary changing playlist is not a file identity. Only accept an
+    // explicitly versioned S3 object signed for this exact locator. This
+    // refreshes a descriptor, not its segments or access permissions.
+    const version = url.searchParams.getAll('versionId');
+    return version.length === 1 &&
+      version[0] &&
+      version[0] !== 'null' &&
+      s3Resource(url)
+      ? url
+      : undefined;
+  }
+  return s3Resource(url) || declaredFile(source) ? url : undefined;
 }
 
 const signatureFields = new Set([
