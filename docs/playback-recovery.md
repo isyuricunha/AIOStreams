@@ -136,3 +136,24 @@ that no HTTP request reaches it, and exercises the existing no-grant public
 HTTP-to-HTTPS redirect lane with an isolated wire adapter. An actual remote
 provider may still require a corrected certificate or a trusted alternate
 source. These tests do not establish remote provider availability.
+
+## Resuming a previously playable episode
+
+A stored version identity is not proof that its current locator remains valid.
+The named startup retry performs one fresh, scoped PlaybackInfo request and,
+when the provider can confirm the same representation, accepts a renewed
+descriptor without changing the selected source or requested seek position.
+It does not refresh every addon or bypass provider authorization.
+
+Run the named retry regression:
+
+```sh
+python -B .github/scripts/test-venaryo-browser-startup.py --named-retry
+```
+
+The regression includes a previously playable episode whose local synthetic
+locator returns HTTP 403 on the next playback session. It verifies a new
+descriptor, unchanged source ID, and a playing report at the original resume
+position. Expiry is simulated between actual browser sessions, not by waiting
+hours. Persistent failures remain bounded. Real provider renewal still depends
+on the provider supplying enough evidence to identify the same representation.

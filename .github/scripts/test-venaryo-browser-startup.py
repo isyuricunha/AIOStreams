@@ -85,6 +85,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     retry_renewal_flags = []
     retry_media_requests = []
     retry_permanent = False
+    retry_expiry_case = False
+    retry_expired = False
+    retry_denied = []
     discovery_requests = []
     discovery_still_empty = False
     progress_release = asyncio.Event()
@@ -197,7 +200,11 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     return web.FileResponse(clip.parent / "alternate.mp4")
             if case in ("retry", "retry-fresh"):
                 retry_media_requests.append(case)
-                if case == "retry" or retry_permanent:
+                if retry_expiry_case and case == "retry":
+                    if retry_expired:
+                        retry_denied.append(True)
+                        raise web.HTTPForbidden()
+                elif case == "retry" or retry_permanent:
                     return web.Response(body=b"temporary failure", content_type="video/mp4")
             if case in ("header", "headerbad"):
                 header_media_requests.append(True)
@@ -307,7 +314,9 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     retry_named_requests.append(sid)
                     retry_renewal_flags.append(body.get("VenaryoRenewSource") is True)
                 path_name = "retry" if len(retry_named_requests) <= 1 else "retry-fresh"
-                return web.json_response({"PlaySessionId": f"retry-session-{len(retry_named_requests)}", "MediaSources": [{
+                return web.json_response({"PlaySessionId": f"retry-session-{len(retry_named_requests)}",
+                    **({"VenaryoSourceRenewed": True} if body.get("VenaryoRenewSource") is True and retry_expiry_case else {}),
+                    "MediaSources": [{
                     "Id": sid, "Name": "retry", "Type": "Default", "Protocol": "Http", "Container": "mp4",
                     "SupportsDirectPlay": True, "SupportsTranscoding": False, "Path": origin + "/media/" + path_name,
                     "MediaStreams": [], "VenaryoOfferId": "offer-" + sid, "RunTimeTicks": 40_000_000,
@@ -465,6 +474,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             dto = TITLE
             if ranked_startup:
                 dto = ({**TITLE,"Id":SERIES,"Type":"Series"} if req.query.get("Ids")==SERIES else {**TITLE,"Type":ranked_kind})
+            elif named_retry and retry_expiry_case:
+                dto = {**TITLE,"Type":"Episode","SeriesId":SERIES,"IndexNumber":1,"ParentIndexNumber":1}
             return web.json_response({"Items": [dto], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
@@ -974,6 +985,38 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 assert len(events("retry", event="failed")) == 1
                 assert events("retry", event="started")[0]["PlaySessionId"] == "retry-session-2"
                 await page.close()
+                # A previously working episode retains the same offered ID
+                # while its upstream locator expires between playback sessions.
+                retry_expiry_case = True
+                retry_named_requests.clear()
+                retry_renewal_flags.clear()
+                retry_media_requests.clear()
+                reports.clear()
+                await context.close()
+                context = await browser.new_context()
+                await context.add_init_script(init_script)
+                page = await launch(play("retry"))
+                await page.wait_for_function("document.querySelector('video')?.currentTime > 1", timeout=15000)
+                assert retry_named_requests == [SOURCES["retry"]]
+                assert await page.evaluate("document.querySelector('video').currentSrc.endsWith('/retry')")
+                at_ms = round(await page.evaluate("document.querySelector('video').currentTime") * 1000)
+                await page.close()
+                retry_expired = True
+                retry_named_requests.clear()
+                retry_renewal_flags.clear()
+                retry_media_requests.clear()
+                reports.clear()
+                page = await launch(play("retry") + "&start=" + str(at_ms))
+                await poll(lambda: bool(retry_denied),15)
+                await page.wait_for_function("(at)=>document.querySelector('video')?.currentSrc.endsWith('/retry-fresh') && document.querySelector('video').currentTime > at/1000+.25",arg=at_ms,timeout=20000)
+                await poll(lambda: any(r.get("PlaySessionId")=="retry-session-2" for r in events("retry",kind="")))
+                starts = [r["PositionTicks"]/10000 for r in events("retry",kind="") if r.get("PlaySessionId")=="retry-session-2"]
+                assert len(starts)==1 and at_ms-400 <= starts[0] <= at_ms+1500, (at_ms,starts)
+                assert retry_renewal_flags == [False, True]
+                assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["retry"]]
+                print("Verified previously playable episode: old descriptor returned real 403; same source renewed and resumed at",at_ms,"ms; start report",round(starts[0]),"ms.",flush=True)
+                await page.close()
+                retry_expiry_case = False
                 retry_permanent = True
                 retry_named_requests.clear()
                 retry_media_requests.clear()
