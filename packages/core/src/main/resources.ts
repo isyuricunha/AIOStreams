@@ -1,3 +1,4 @@
+import type { DiscoveryObserver } from './discovery-progress.js';
 import pLimit from 'p-limit';
 import {
   Cache,
@@ -723,7 +724,10 @@ export async function getStreams(
   id: string,
   type: string,
   preCaching: boolean = false,
-  options?: { bypassPipelineCache?: boolean }
+  options?: {
+    bypassPipelineCache?: boolean;
+    observeDiscovery?: DiscoveryObserver;
+  }
 ): Promise<StreamsResponse> {
   logger.debug({ type, id }, 'handling stream request');
   const statistics: { title: string; description: string; forced?: boolean }[] =
@@ -781,7 +785,11 @@ export async function getStreams(
     statistics: addonStatistics,
     dispositions,
     mediaInfoMs: fetcherMediaInfoMs,
-  } = await ctx.fetcher.fetch(supportedAddons, context);
+  } = await ctx.fetcher.fetch(
+    supportedAddons,
+    context,
+    options?.observeDiscovery
+  );
   const fetchMs = Date.now() - fetchStart;
   // Snapshot the observed outcomes before further asynchronous processing.
   const retryableDiscovery = hasRetryableDiscoveryFailure(

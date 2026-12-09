@@ -25,6 +25,7 @@ import {
 } from '@/lib/playback/venaryo-hls';
 import { canOfferGrowingVod } from '@/lib/playback/venaryo-hls-browser';
 import { useSession } from '@/lib/jellyfin/session';
+import { createDiscoveryTracker } from '@/lib/jellyfin/discovery-progress';
 import { party } from '@/lib/party/party';
 import {
   findVersion,
@@ -276,7 +277,10 @@ export function VersionPickerProvider({
       opts: { replace?: boolean; playlist?: string }
     ) => {
       const { queryClient, infoOptions, base } = latest.current;
-      const options = infoOptions(item.Id!);
+      const discovery = createDiscoveryTracker();
+      const options = infoOptions(item.Id!, undefined, {
+        observeDiscovery: discovery.observe,
+      });
       const soon =
         streamsItself(base) || !!queryClient.getQueryData(options.queryKey);
       const asked = queryClient.fetchQuery(options).catch(() => undefined);
@@ -293,9 +297,9 @@ export function VersionPickerProvider({
       if (quick !== null) {
         const only = onlyVersion(quick);
         if (only) return play(only.Id!);
-        return setRequest({ item, startMs, ...opts });
+        return setRequest({ item, startMs, ...opts, discovery });
       }
-      const listed: Request = { item, startMs, ...opts };
+      const listed: Request = { item, startMs, ...opts, discovery };
       setRequest(listed);
       const only = onlyVersion(await asked);
       if (only && shown.current === listed) {

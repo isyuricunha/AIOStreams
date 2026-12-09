@@ -1241,6 +1241,10 @@ msgstr "Utracono połączenie"
 msgid "Connections"
 msgstr "Utracono połączenie"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3449,6 +3453,10 @@ msgstr "Opcje zachowywane wewnętrznie przez aplikację."
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "Lub wpisz własne"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr ""
 
 #: src/lib/playback/quality.ts
 msgid "Original"

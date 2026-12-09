@@ -1247,6 +1247,10 @@ msgstr "Koneksi terputus"
 msgid "Connections"
 msgstr "Koneksi terputus"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3468,6 +3472,10 @@ msgstr "Opsi yang dikelola sendiri oleh aplikasi."
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "Atau ketik salah satu"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr ""
 
 #: src/lib/playback/quality.ts
 #, fuzzy

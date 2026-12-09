@@ -1233,6 +1233,10 @@ msgstr ""
 msgid "Connections"
 msgstr ""
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3428,6 +3432,10 @@ msgstr ""
 
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
+msgstr ""
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
 msgstr ""
 
 #: src/lib/playback/quality.ts

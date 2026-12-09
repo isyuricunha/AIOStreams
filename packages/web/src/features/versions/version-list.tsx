@@ -33,6 +33,10 @@ import {
 import { directUrl } from '@/lib/playback/stream';
 import { createEmptyDiscoveryRetry } from '@/lib/playback/discovery-retry';
 import {
+  createDiscoveryTracker,
+  type DiscoveryTracker,
+} from '@/lib/jellyfin/discovery-progress';
+import {
   downloadable,
   useAddDownloads,
   useMayDownload,
@@ -61,6 +65,7 @@ import { BadgeChip, useBadges } from './version-badges';
 export interface Request {
   item: BaseItemDto;
   startMs: number;
+  discovery?: DiscoveryTracker;
   /** From the player: the version playing, which a pick replaces. */
   playing?: string;
   replace?: boolean;
@@ -100,15 +105,37 @@ export function Versions({
     [client, user.Id, item.Id]
   );
   const purpose = request.download ? 'download' : undefined;
+  const discovery = React.useMemo(
+    () => request.discovery ?? createDiscoveryTracker(),
+    [request.discovery, client, user.Id, item.Id]
+  );
+  const progress = React.useSyncExternalStore(
+    discovery.subscribe,
+    discovery.getSnapshot
+  );
+  const { completed, total } = progress ?? { completed: 0, total: 0 };
+  const observeDiscovery = discovery.observe;
   const [preloaded] = useSetting(settings.playback.preloadVersions);
   const info = usePlaybackInfo(
     item.Id!,
     request.playing
       ? { kept: true }
-      : { listing: true, preloaded: preloaded && !purpose, purpose }
+      : {
+          listing: true,
+          preloaded: preloaded && !purpose,
+          purpose,
+          observeDiscovery,
+        }
   );
-  const refresh = useRefreshPlaybackInfo(item.Id!, purpose);
+  const refresh = useRefreshPlaybackInfo(
+    item.Id!,
+    purpose,
+    request.playing ? undefined : observeDiscovery
+  );
   const refreshing = info.isFetching || refresh.isPending;
+  React.useEffect(() => {
+    if (!refreshing) discovery.observe(undefined);
+  }, [refreshing, discovery]);
   const canRefresh = useFeature('refreshVersions');
   const play = usePlay();
   const queryClient = useQueryClient();
@@ -469,6 +496,21 @@ export function Versions({
           info.isLoading && 'overflow-hidden'
         )}
       >
+        {refreshing && progress && (
+          <p
+            role="status"
+            data-ui="discovery-progress"
+            className="px-1 py-2 text-sm text-[--muted]"
+          >
+            {progress.phase === 'fetching' ? (
+              <Trans>
+                Consulted {completed} of {total} addons
+              </Trans>
+            ) : (
+              <Trans>Organising versions</Trans>
+            )}
+          </p>
+        )}
         {/* A phone's picker fills the screen, so it takes more to fill it. */}
         {info.isLoading &&
           Array.from({ length: 10 }, (_, i) => (

@@ -109,3 +109,32 @@ The stream pipeline records an internal transient-discovery observation when an 
 The authenticated, unnamed, non-playing version listing can opt into `VenaryoDiscoveryStatus` when the server advertises `discoveryStatus`. A true `VenaryoDiscoveryRetryable` response is advisory and contains no provider identity or error details. Existing clients and downloads do not receive the additional field without negotiation. The first-party version picker does not reuse a transient preloaded result beyond ten seconds. When an empty transient list remains open, it schedules one explicit refresh after ten seconds, cancelling the timer on close, item/account change, or another request taking over. Persistent failures do not create a polling loop. Nonempty lists are not automatically replaced, and active playback is never restarted by this mechanism. A subsequent user-initiated listing can recover normally. This is bounded empty-list recovery, not streaming/progressive discovery or signed URL renewal.
 
 Tests cover expiry independently of session pointers, hidden addon errors, native response compatibility and retry cancellation. The built-web fixture `.github/scripts/test-venaryo-browser-startup.py --discovery-retry` exercises recovery and a persistent empty response in Chromium using local synthetic media.
+
+### Negotiated discovery progress
+
+The first-party version picker can negotiate `VenaryoDiscoveryProgress` on
+an authenticated, unnamed, non-playing POST PlaybackInfo request when
+`discoveryProgress` is advertised. During an actual stream pipeline run,
+the response can use newline-delimited JSON with advisory `progress`
+frames (phase, settled addon count and eligible addon count) followed by
+one `result` frame containing the ordinary complete PlaybackInfo response.
+A cache hit, inline stream list or coalesced request may return normal JSON
+without progress frames. Native clients, named playback and downloads keep
+the existing JSON contract. Frames contain no addon identities, URLs or
+provisional sources. Early exits may finish with fewer settled addons than
+the eligible count.
+
+The picker shares the observation with the Play action's existing request.
+Progress is not stored in the playback query cache. The response writer
+stops observations on disconnect, respects backpressure and bounds progress
+frames; the reader bounds response size and rejects incomplete final
+envelopes. Existing upstream request deadlines and lock/cache ownership
+remain unchanged. Abandoning a client observer is not cancellation of a
+shared server pipeline.
+
+This is discovery progress, not early playable source publication. Native
+global SEL filtering, ranking, limits, duplicate resolution and service
+wrapping require a complete candidate set; no provisional source is made
+playable before those checks. See the compiled browser regression
+`.github/scripts/test-venaryo-browser-startup.py --discovery-progress` and
+the [TanStack query cancellation contract](https://tanstack.com/query/latest/docs/framework/react/guides/query-cancellation).

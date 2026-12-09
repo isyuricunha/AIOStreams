@@ -1,3 +1,4 @@
+import type { DiscoveryProgress } from './discovery-progress';
 import React from 'react';
 import {
   queryOptions,
@@ -90,6 +91,7 @@ export async function requestPlaybackInfo(
     mediatedHeaders?: boolean;
     distinctHttpVersions?: boolean;
     discoveryStatus?: boolean;
+    observeDiscovery?: (progress: DiscoveryProgress) => void;
     signal?: AbortSignal;
   } = {}
 ): Promise<PlaybackInfoResponse> {
@@ -123,6 +125,10 @@ export async function requestPlaybackInfo(
           ...(!opts.sourceId &&
             opts.purpose !== 'download' &&
             opts.discoveryStatus === true && { VenaryoDiscoveryStatus: true }),
+          ...(!opts.sourceId &&
+            !opts.kept &&
+            opts.purpose !== 'download' &&
+            opts.observeDiscovery && { VenaryoDiscoveryProgress: true }),
           ...(support.headers && { EnableRequiredHttpHeaders: true }),
           ...(!support.headers &&
             opts.purpose !== 'download' &&
@@ -135,6 +141,7 @@ export async function requestPlaybackInfo(
         query: { userId, ...listed },
         purpose: opts.purpose,
         signal: opts.signal,
+        observeDiscovery: opts.observeDiscovery,
         ...(opts.signal && { connectivity: false }),
       }
     );
@@ -176,6 +183,7 @@ function usePlaybackInfoRequest(headerMediation: boolean) {
         full?: boolean;
         addonSubtitles?: boolean;
         signal?: AbortSignal;
+        observeDiscovery?: (progress: DiscoveryProgress) => void;
       } = {}
     ) =>
       requestPlaybackInfo(client, user.Id!, itemId, {
@@ -213,6 +221,7 @@ export function usePlaybackInfoOptions() {
   const request = usePlaybackInfoRequest(headerMediation);
   const distinctHttpVersions = useFeature('distinctHttpVersions');
   const discoveryStatus = useFeature('discoveryStatus');
+  const discoveryProgress = useFeature('discoveryProgress');
   const key = useKey();
   const maxBitrate = useMaxBitrate();
   const [p2p] = useSetting(settings.p2p.enabled);
@@ -221,7 +230,12 @@ export function usePlaybackInfoOptions() {
     (
       itemId: string,
       sourceId?: string,
-      opts: { purpose?: Purpose; full?: boolean; addonSubtitles?: boolean } = {}
+      opts: {
+        purpose?: Purpose;
+        full?: boolean;
+        addonSubtitles?: boolean;
+        observeDiscovery?: (progress: DiscoveryProgress) => void;
+      } = {}
     ) =>
       queryOptions({
         queryKey: [
@@ -245,7 +259,17 @@ export function usePlaybackInfoOptions() {
           ...(p2p ? ['p2p'] : []),
           ...(usenet ? ['usenet'] : []),
         ],
-        queryFn: () => request(itemId, { sourceId, ...opts }),
+        queryFn: (context) => {
+          const { observeDiscovery, ...rest } = opts;
+          return request(itemId, {
+            sourceId,
+            ...rest,
+            ...(discoveryProgress &&
+              !sourceId &&
+              !opts.purpose &&
+              observeDiscovery && { signal: context.signal, observeDiscovery }),
+          });
+        },
         staleTime: 10 * 60_000,
       }),
     [
@@ -257,6 +281,7 @@ export function usePlaybackInfoOptions() {
       headerMediation,
       distinctHttpVersions,
       discoveryStatus,
+      discoveryProgress,
     ]
   );
 }
@@ -279,12 +304,23 @@ export function usePlaybackInfo(
     sourceId?: string;
     enabled?: boolean;
     purpose?: Purpose;
+    observeDiscovery?: (progress: DiscoveryProgress) => void;
   } = {}
 ) {
   const options = usePlaybackInfoOptions();
   const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
+  const progress = useFeature('discoveryProgress');
   return useQuery({
     ...options(itemId, opts.sourceId, { purpose: opts.purpose }),
+    ...(progress &&
+      opts.listing &&
+      !opts.kept &&
+      !opts.sourceId &&
+      !opts.purpose &&
+      opts.observeDiscovery && {
+        queryFn: ({ signal }) =>
+          request(itemId, { signal, observeDiscovery: opts.observeDiscovery }),
+      }),
     ...(opts.kept && {
       queryFn: () => request(itemId, { kept: true, purpose: opts.purpose }),
       staleTime: Infinity,
@@ -336,16 +372,28 @@ export function useLaterSubtitles(
   }, [data, source]);
 }
 
-export function useRefreshPlaybackInfo(itemId: string, purpose?: Purpose) {
+export function useRefreshPlaybackInfo(
+  itemId: string,
+  purpose?: Purpose,
+  observeDiscovery?: (progress: DiscoveryProgress) => void
+) {
   const queryClient = useQueryClient();
   const request = usePlaybackInfoRequest(useBrowserHeaderMediation());
   const options = usePlaybackInfoOptions();
+  const progress = useFeature('discoveryProgress');
   return useMutation({
     // An explicit discovery retry is one request, not mutation retry fan-out.
     retry: false,
     mutationFn: async () => {
       const key = options(itemId, undefined, { purpose }).queryKey;
-      return { key, data: await request(itemId, { refresh: true, purpose }) };
+      return {
+        key,
+        data: await request(itemId, {
+          refresh: true,
+          purpose,
+          observeDiscovery: progress && !purpose ? observeDiscovery : undefined,
+        }),
+      };
     },
     onSuccess: ({ key, data }) => queryClient.setQueryData(key, data),
   });

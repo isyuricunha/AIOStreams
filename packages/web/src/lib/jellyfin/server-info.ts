@@ -15,6 +15,7 @@ export type Feature =
   | 'refreshVersions'
   | 'distinctHttpVersions'
   | 'discoveryStatus'
+  | 'discoveryProgress'
   | 'publicTitlePages'
   | 'versions'
   | 'genreRequired'

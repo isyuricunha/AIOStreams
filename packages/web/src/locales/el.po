@@ -1241,6 +1241,10 @@ msgstr "Η σύνδεση χάθηκε"
 msgid "Connections"
 msgstr "Η σύνδεση χάθηκε"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3449,6 +3453,10 @@ msgstr "Επιλογές που διαχειρίζεται η ίδια η εφα
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "Ή πληκτρολόγησε μία"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr ""
 
 #: src/lib/playback/quality.ts
 msgid "Original"

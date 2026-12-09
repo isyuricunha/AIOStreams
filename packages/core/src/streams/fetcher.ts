@@ -26,6 +26,10 @@ import {
 } from '../remuxdb/wrap.js';
 import { resolveStoredMediaInfo } from '../media-info/lookup.js';
 import { applyLiveSeeders } from '../torrent/integration/seeders.js';
+import {
+  createDiscoveryProgress,
+  type DiscoveryObserver,
+} from '../main/discovery-progress.js';
 
 /**
  * Per-addon outcome tracked through {@link StreamFetcher.fetch} and surfaced
@@ -69,7 +73,8 @@ class StreamFetcher {
 
   public async fetch(
     addons: Addon[],
-    context: StreamContext
+    context: StreamContext,
+    observe?: DiscoveryObserver
   ): Promise<{
     streams: ParsedStream[];
     errors: {
@@ -138,6 +143,9 @@ class StreamFetcher {
       }
       return true;
     });
+
+    const settledAddons = new Set<Addon>();
+    const progress = createDiscoveryProgress(new Set(addons).size, observe);
 
     // Helper function to fetch streams from an addon and log summary
     const fetchFromAddon = async (addon: Addon) => {
@@ -239,6 +247,11 @@ class StreamFetcher {
           timeTaken: 0,
           streams: [],
         };
+      } finally {
+        if (!settledAddons.has(addon)) {
+          settledAddons.add(addon);
+          progress.settled();
+        }
       }
     };
 
@@ -666,6 +679,7 @@ class StreamFetcher {
       allStatisticStreams.push(...result.statistics);
     }
 
+    progress.finish();
     logger.debug(
       {
         streams: allStreams.length,

@@ -50,6 +50,8 @@ import {
 } from './resolve.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
 import { distinctHttpVersions } from './venaryo-distinct-versions.js';
+import { discoveryResponse } from './venaryo-discovery-progress.js';
+import type { DiscoveryObserver } from '@aiostreams/core';
 import { advertisesVenaryoPlayback } from './venaryo-native.js';
 import {
   headerMediatedSource,
@@ -169,6 +171,7 @@ async function ensureMemo(
     force?: boolean;
     all?: boolean;
     refresh?: boolean;
+    observeDiscovery?: DiscoveryObserver;
   } = {}
 ): Promise<PlaybackMemo | null> {
   const { memo, descriptor } = loc;
@@ -188,6 +191,7 @@ async function ensureMemo(
     force: true,
     all: opts.all,
     refresh: opts.refresh,
+    ...(opts.observeDiscovery && { observeDiscovery: opts.observeDiscovery }),
   });
 }
 
@@ -197,14 +201,19 @@ async function ensureMemo(
  */
 async function versionsFor(
   req: Request,
-  loc: Located
+  loc: Located,
+  observeDiscovery?: DiscoveryObserver
 ): Promise<{
   memo: PlaybackMemo | null;
   sources: MediaSourceRecord[];
   all: boolean;
 }> {
   const all = bodyOf(req).AllVersions === true;
-  let memo = await ensureMemo(loc, { ...listingOptions(req, loc), all });
+  let memo = await ensureMemo(loc, {
+    ...listingOptions(req, loc),
+    all,
+    observeDiscovery,
+  });
   if (!memo || !all) return { memo, sources: memo?.sources ?? [], all };
   // A version the memo has plays without a new search.
   const named = loc.requestedMsid;
@@ -317,7 +326,22 @@ async function playbackInfo(req: Request, res: Response) {
   }
   const profile = bodyOf(req).DeviceProfile as DeviceProfile | undefined;
   const support = playSupportOf(req);
-  const { memo, sources: versions, all } = await versionsFor(req, loc);
+  const response = discoveryResponse(
+    res,
+    req.method === 'POST' &&
+      !!req.jf &&
+      req.jf.apiKey === null &&
+      !loc.requestedMsid &&
+      !isPlaying(req, loc) &&
+      (loc.descriptor.k === 'movie' || loc.descriptor.k === 'episode') &&
+      bodyOf(req).VenaryoDiscoveryProgress === true &&
+      req.get('X-AIOStreams-Purpose') !== 'download'
+  );
+  const {
+    memo,
+    sources: versions,
+    all,
+  } = await versionsFor(req, loc, response.observe);
   const mediated = new Map<MediaSourceRecord, string>();
   if (
     !support.headers &&
@@ -386,7 +410,7 @@ async function playbackInfo(req: Request, res: Response) {
   if (!memo || !offered.length) {
     if (logSelection)
       playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
-    res.json({
+    response.send({
       MediaSources: placeholderSources(req, loc.ctx, loc.itemId, true),
       PlaySessionId: memo?.psid ?? '',
       ErrorCode: 'NoCompatibleStream',
@@ -461,7 +485,7 @@ async function playbackInfo(req: Request, res: Response) {
       playbackLogs.attempt('direct', 'no-compatible-source')('unavailable');
     }
   }
-  res.json({
+  response.send({
     MediaSources: sources,
     PlaySessionId: memo.psid,
     ...discoveryStatus,

@@ -1252,6 +1252,10 @@ msgstr "连接已断开"
 msgid "Connections"
 msgstr "连接已断开"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3488,6 +3492,10 @@ msgstr "应用内部使用的选项。"
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "或手动输入"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr ""
 
 #: src/lib/playback/quality.ts
 #, fuzzy

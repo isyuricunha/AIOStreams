@@ -1,3 +1,4 @@
+import type { DiscoveryObserver } from '@aiostreams/core';
 import { matchesHeaderMediatedId } from './venaryo-native-policy.js';
 import {
   addonSubtitleTracks,
@@ -244,7 +245,12 @@ export async function resolvePlayback(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor,
   /* `all` keeps the versions past the version limit too, for a while. */
-  opts: { force?: boolean; all?: boolean; refresh?: boolean } = {}
+  opts: {
+    force?: boolean;
+    all?: boolean;
+    refresh?: boolean;
+    observeDiscovery?: DiscoveryObserver;
+  } = {}
 ): Promise<PlaybackMemo | null> {
   const itemId = encodeItemId(d);
   const scope = ctx.scope();
@@ -266,7 +272,8 @@ export async function resolvePlayback(
       scope,
       !!opts.all,
       undefined,
-      opts.refresh === true
+      opts.refresh === true,
+      opts.observeDiscovery
     );
     return true;
   };
@@ -289,7 +296,8 @@ export async function resolvePlayback(
       scope,
       !!opts.all,
       undefined,
-      opts.refresh === true
+      opts.refresh === true,
+      opts.observeDiscovery
     );
   }
   // The memo, not the lock, carries the result, so it is never published.
@@ -411,7 +419,8 @@ async function resolveUncached(
   scope: string | undefined,
   everyVersion: boolean,
   resolvedTarget?: PlayTarget,
-  refresh = false
+  refresh = false,
+  observeDiscovery?: DiscoveryObserver
 ): Promise<PlaybackMemo | null> {
   const target = resolvedTarget ?? (await playTargetFor(ctx, d));
   if (!target) return null;
@@ -441,9 +450,10 @@ async function resolveUncached(
   const ownPlayable = inline.filter((s) => isPlayable(s, FULL_SUPPORT));
   const streamsRes = ownPlayable.length
     ? undefined
-    : refresh
+    : refresh || observeDiscovery
       ? await engine.getStreams(target.videoId, target.type, false, {
-          bypassPipelineCache: true,
+          ...(refresh && { bypassPipelineCache: true }),
+          ...(observeDiscovery && { observeDiscovery }),
         })
       : await engine.getStreams(target.videoId, target.type);
   const all = (

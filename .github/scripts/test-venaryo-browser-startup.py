@@ -56,7 +56,7 @@ def synthetic_tls(tmp):
     return tls, base64.b64encode(hashlib.sha256(pubkey).digest()).decode("ascii")
 
 
-async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False):
+async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False, discovery_retry=False, discovery_progress=False):
     reports = []
     unblock = asyncio.Event()
     available = asyncio.Event()
@@ -78,6 +78,8 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
     retry_permanent = False
     discovery_requests = []
     discovery_still_empty = False
+    progress_release = asyncio.Event()
+    progress_requests = []
 
     async def http(req):
         nonlocal growing_manifest_requests
@@ -115,6 +117,27 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         if path.endswith("/PlaybackInfo"):
             requested = body.get("MediaSourceId") or req.query.get("MediaSourceId")
             sid = requested or SOURCES["native"]
+            if discovery_progress and not requested and body.get("VenaryoDiscoveryProgress") is True:
+                progress_requests.append(body)
+                response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+                await response.prepare(req)
+                import json
+                async def send(frame):
+                    await response.write((json.dumps(frame) + "\n").encode())
+                await send({"type":"progress","phase":"fetching","completed":1,"total":3})
+                await progress_release.wait()
+                await send({"type":"progress","phase":"processing","completed":3,"total":3})
+                await send({"type":"result","data":{"PlaySessionId":"native-session","MediaSources":[{
+                    "Id":SOURCES["native"],"Name":"native","Type":"Default","Protocol":"Http",
+                    "Container":"mp4","SupportsDirectPlay":True,"SupportsTranscoding":False,
+                    "Path":origin+"/media/native","MediaStreams":[]
+                },{
+                    "Id":SOURCES["next"],"Name":"next","Type":"Default","Protocol":"Http",
+                    "Container":"mp4","SupportsDirectPlay":True,"SupportsTranscoding":False,
+                    "Path":origin+"/media/next","MediaStreams":[]
+                }]}})
+                await response.write_eof()
+                return response
             if discovery_retry and not requested:
                 discovery_requests.append(dict(body))
                 if body.get("Refresh") is not True or discovery_still_empty:
@@ -223,7 +246,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             return web.json_response({"Items": [TITLE], "TotalRecordCount": 1})
         if path == "/System/Info/Public":
             return web.json_response({"Id": "server", "ServerName": "Fixture", "Version": "10.10.0",
-                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {})})
+                                      **({"aiostreams": {"features": {"refreshVersions": 1}}} if named_retry else {"aiostreams": {"features": {"refreshVersions": 1, "discoveryStatus": 1}}} if discovery_retry else {"aiostreams":{"features":{"refreshVersions":1,"discoveryProgress":1}}} if discovery_progress else {})})
         if path.startswith("/Sessions/Playing"):
             kind = path.removeprefix("/Sessions/Playing")
             reports.append((kind, body))
@@ -276,6 +299,27 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
             def play(case):
                 return f"#/play/{ITEM}?source={SOURCES[case]}"
 
+            if discovery_progress:
+                page = await context.new_page()
+                await page.add_init_script("localStorage.setItem('aiostreams-web-skip-versions', 'false')")
+                await page.goto(origin + "/jellyfin/web/#/item/" + ITEM, wait_until="domcontentloaded")
+                await page.locator('button[data-name="play"]').first.click(timeout=10_000)
+                indicator = page.locator('[data-ui="discovery-progress"]')
+                versions = page.locator('[data-ui="versions-list"]')
+                try:
+                    await indicator.wait_for(timeout=10_000)
+                    assert "1" in await indicator.inner_text() and "3" in await indicator.inner_text()
+                    assert await versions.get_by_text("native", exact=False).count() == 0
+                    assert len(progress_requests) == 1
+                finally:
+                    progress_release.set()
+                await versions.get_by_text("native", exact=False).first.wait_for(timeout=10_000)
+                await indicator.wait_for(state="hidden")
+                assert len(progress_requests) == 1
+                await page.close()
+                await browser.close()
+                print("Verified: actual compiled version picker rendered real progress before final sources, using a single request.")
+                return
             if discovery_retry:
                 page = await context.new_page()
                 await page.add_init_script("""(() => {
@@ -444,6 +488,7 @@ if __name__ == "__main__":
     parser.add_argument("--optional-subtitle-off", action="store_true", help="Run the focused optional SubRip preference scenario only")
     parser.add_argument("--named-retry", action="store_true", help="Run the focused transient startup retry scenario only")
     parser.add_argument("--discovery-retry", action="store_true", help="Run the focused empty version list recovery scenario")
+    parser.add_argument("--discovery-progress", action="store_true", help="Run negotiated version discovery progress scenario")
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
@@ -458,6 +503,6 @@ if __name__ == "__main__":
             "-hls_segment_filename", str(tmp / "header%d.ts"), str(tmp / "header.m3u8"),
         ], check=True)
         tls, pin = synthetic_tls(tmp)
-        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry))
-    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry:
+        asyncio.run(verify(clip, tls, pin, args.optional_subtitle_off, args.named_retry, args.discovery_retry, args.discovery_progress))
+    if not args.optional_subtitle_off and not args.named_retry and not args.discovery_retry and not args.discovery_progress:
         print("Verified: HTTPS original-byte relay advanced without conversion; header-dependent exact managed HLS advanced, resumed after EVENT growth and recovered to the next version without native source access; automatic HLS fallback and named lease failure were distinct; 35s source recovered; invalid media, source switch and optional outage behaved as expected.")

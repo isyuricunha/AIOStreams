@@ -1,4 +1,5 @@
-﻿import { config as appConfig } from '../config/index.js';
+import type { DiscoveryObserver } from './discovery-progress.js';
+import { config as appConfig } from '../config/index.js';
 import {
   Addon,
   Manifest,
@@ -95,7 +96,10 @@ export class AIOStreams {
     id: string,
     type: string,
     preCaching: boolean = false,
-    options?: { bypassPipelineCache?: boolean }
+    options?: {
+      bypassPipelineCache?: boolean;
+      observeDiscovery?: DiscoveryObserver;
+    }
   ) {
     return _getStreams(this.ctx, id, type, preCaching, options);
   }
@@ -242,3 +246,8 @@ export class AIOStreams {
     return disableAutoplay;
   }
 }
+
+export type {
+  DiscoveryObserver,
+  DiscoveryProgress,
+} from './discovery-progress.js';

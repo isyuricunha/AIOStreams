@@ -1252,6 +1252,10 @@ msgstr "Bağlantı kesildi"
 msgid "Connections"
 msgstr "Bağlantı kesildi"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr ""
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3487,6 +3491,10 @@ msgstr "Uygulamanın kendine ayırdığı seçenekler."
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "Veya bir adres yaz"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr ""
 
 #: src/lib/playback/quality.ts
 #, fuzzy

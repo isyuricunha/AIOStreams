@@ -1230,6 +1230,10 @@ msgstr "Connection lost"
 msgid "Connections"
 msgstr "Connections"
 
+#: src/features/versions/version-list.tsx
+msgid "Consulted {completed} of {total} addons"
+msgstr "Consulted {completed} of {total} addons"
+
 #: src/app.tsx
 #: src/app/sign-in/page.tsx
 msgid "Continue"
@@ -3426,6 +3430,10 @@ msgstr "Options the app keeps for itself."
 #: src/app/settings/_components/reaction-setting.tsx
 msgid "Or type one"
 msgstr "Or type one"
+
+#: src/features/versions/version-list.tsx
+msgid "Organising versions"
+msgstr "Organising versions"
 
 #: src/lib/playback/quality.ts
 msgid "Original"

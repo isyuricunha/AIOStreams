@@ -145,7 +145,16 @@ vi.mock('./items.js', () => ({
 }));
 vi.mock('./resolve.js', () => ({
   readPlaybackMemo: async () => fixture.memo,
-  resolvePlayback: async () => fixture.memo,
+  resolvePlayback: async (
+    _ctx: unknown,
+    _descriptor: unknown,
+    opts?: { observeDiscovery?: (p: object) => void }
+  ) => {
+    opts?.observeDiscovery?.({ phase: 'fetching', completed: 0, total: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    opts?.observeDiscovery?.({ phase: 'processing', completed: 1, total: 2 });
+    return fixture.memo;
+  },
   maxVersionsFor: () => 10,
   enrichSourceSubtitles: fixture.enrich,
   applyProbedMediaInfo: fixture.probe,
@@ -204,6 +213,42 @@ describe('mediated-only browser listing and legacy delivery boundary', () => {
       const body = { AllVersions: true, VenaryoMediatedHeaders: true };
       const listed = await post(body);
       expect(listed).not.toHaveProperty('VenaryoDiscoveryRetryable');
+      const progressBody = {
+        ...body,
+        Refresh: true,
+        VenaryoDiscoveryProgress: true,
+      };
+      const streamed = await fetch(
+        root + '/Items/' + fixture.item + '/PlaybackInfo',
+        {
+          method: 'POST',
+          headers: viewer,
+          body: JSON.stringify(progressBody),
+        }
+      );
+      expect(streamed.headers.get('content-type')).toContain(
+        'application/x-ndjson'
+      );
+      const frames = (await streamed.text())
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(frames.slice(0, -1)).toEqual([
+        { type: 'progress', phase: 'fetching', completed: 0, total: 2 },
+        { type: 'progress', phase: 'processing', completed: 1, total: 2 },
+      ]);
+      expect(frames.at(-1)).toEqual({ type: 'result', data: listed });
+      expect(JSON.stringify(frames)).not.toContain('fixture-private');
+      for (const [b, h] of [
+        [{ ...progressBody, IsPlayback: true }, viewer],
+        [{ ...progressBody, MediaSourceId: fixture.plain }, viewer],
+        [progressBody, { ...viewer, 'X-AIOStreams-Purpose': 'download' }],
+        [progressBody, { 'Content-Type': 'application/json' }],
+        [{ ...body, Refresh: true }, viewer],
+      ] as const) {
+        expect(await post(b, h)).toHaveProperty('MediaSources');
+      }
+
       const discovery = { ...body, VenaryoDiscoveryStatus: true };
       expect(await post(discovery)).toMatchObject({
         VenaryoDiscoveryRetryable: true,

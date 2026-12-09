@@ -1,3 +1,7 @@
+import {
+  readDiscoveryResponse,
+  type DiscoveryProgress,
+} from './discovery-progress';
 import { t } from '@lingui/core/macro';
 import { storage } from '@/lib/storage';
 import { currentHost } from '@/lib/hosts';
@@ -186,6 +190,7 @@ export class JellyfinClient {
       connectivity?: false;
       purpose?: Purpose;
       signal?: AbortSignal;
+      observeDiscovery?: (progress: DiscoveryProgress) => void;
     } = {}
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -226,6 +231,17 @@ export class JellyfinClient {
         Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined
       );
     }
+    if (
+      init.observeDiscovery &&
+      res.headers.get('content-type')?.split(';')[0].trim() ===
+        'application/x-ndjson'
+    )
+      return readDiscoveryResponse<T>(res, init.observeDiscovery).catch(
+        (error) => {
+          if (init.signal?.aborted) throw error;
+          throw new ConnectionError();
+        }
+      );
     const text = await res.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
