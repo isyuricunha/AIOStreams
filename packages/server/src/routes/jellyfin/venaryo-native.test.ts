@@ -509,19 +509,28 @@ describe('named Venaryo prepare diagnostics', () => {
     }
   );
 
-  it('logs the sanitized HTTP reason preserved by exact source probing', async () => {
-    const { prepare, lease } = configureNativeFixture([]);
-    const raw = new harness.exactError('input-read', 'changed');
-    lease.observe.mockRejectedValueOnce(raw);
-    await expect(prepare()).rejects.toBe(raw);
-    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        reason: 'mediated-http-changed',
-        result: 'failed',
-      }),
-      'Venaryo playback'
-    );
-  });
+  it.each([
+    'changed',
+    'tls-untrusted',
+    'tls-expired',
+    'tls-identity',
+    'tls-invalid',
+  ])(
+    'logs the sanitized HTTP reason preserved by exact source probing: %s',
+    async (reason) => {
+      const { prepare, lease } = configureNativeFixture([]);
+      const raw = new harness.exactError('input-read', reason);
+      lease.observe.mockRejectedValueOnce(raw);
+      await expect(prepare()).rejects.toBe(raw);
+      expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          reason: `mediated-http-${reason}`,
+          result: 'failed',
+        }),
+        'Venaryo playback'
+      );
+    }
+  );
 
   it.each([false, true])(
     'distinguishes failed probe from cancelled probe (cancelled: %s)',

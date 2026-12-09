@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool, type Dispatcher } from 'undici';
 import type { AuthorizedProbeTransport, HealthSource } from './health.js';
+import { tlsFailure, type TlsFailure } from './tls-evidence.js';
 
 /** Operator-owned configuration. Never construct a grant from a discovered source. */
 export interface HttpSourceGrant {
@@ -111,6 +112,7 @@ export class HttpSourceError extends Error {
       | 'error-document'
       | 'changed'
       | 'unsupported-media'
+      | TlsFailure
   ) {
     super(`HTTP media source: ${reason}`);
     this.name = 'HttpSourceError';
@@ -535,7 +537,7 @@ function safeError(
   if (signal.aborted) return new HttpSourceError('cancelled');
   return error instanceof HttpSourceError
     ? error
-    : new HttpSourceError('transport');
+    : new HttpSourceError(tlsFailure(error) ?? 'transport');
 }
 
 /** Internal test seam for the single outbound hop. Production always uses the pool below. */
@@ -1337,7 +1339,10 @@ export function createHttpSourceReader(
         return response;
       } catch (error) {
         release();
-        throw error;
+        const certificateFailure = tlsFailure(error);
+        throw certificateFailure
+          ? new HttpSourceError(certificateFailure)
+          : error;
       }
     }
   );

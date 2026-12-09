@@ -98,3 +98,33 @@ authentication and access checks intact. Browser navigation to an address is
 not equivalent to embedded playback; security warnings and failed credentials
 must remain distinct from missing media, unsupported codecs and absent audio.
 Never retain provider credentials or signed playback URLs in diagnostic logs.
+
+## Transport failures
+
+The resolved public HTTP lane accepts authorized native addon sources without
+a per-provider origin grant, subject to the existing public-address, port,
+header and redirect checks. HTTP-to-HTTPS upgrades retain the destination's
+own locator and strip source headers across origin boundaries. An HTTPS page
+cannot authorize a browser certificate exception for an embedded media element.
+
+The backend distinguishes known certificate verification failures using
+finite Node.js/OpenSSL error-code categories:
+
+- `tls-untrusted`: untrusted issuer or incomplete trust chain.
+- `tls-expired`: certificate validity interval failure (expired or not yet valid).
+- `tls-identity`: certificate identity mismatch.
+- `tls-invalid`: other recognized certificate validation failures.
+
+These are inconclusive health observations, not a provider-wide availability
+verdict, and are not negatively cached by the health engine. Named preparation
+logs the corresponding `mediated-http-tls-*` reason without peer addresses,
+certificate details, URLs or credentials. Unrecognized network errors remain
+generic transport errors. The reader still requires successful TLS validation;
+classification is not permission to send credentials to an unauthenticated
+peer or retry over plaintext.
+
+The transport test suite includes a real self-signed HTTPS fixture, verifies
+that no HTTP request reaches it, and exercises the existing no-grant public
+HTTP-to-HTTPS redirect lane with an isolated wire adapter. An actual remote
+provider may still require a corrected certificate or a trusted alternate
+source. These tests do not establish remote provider availability.

@@ -1,4 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { HttpSourceError } from './http-source.js';
+import type { TlsFailure } from './tls-evidence.js';
 
 /** Opaque scopes must change when the principal, upstream credentials, or outbound policy changes. */
 export interface HealthSource {
@@ -37,6 +39,7 @@ type Classification =
         | 'timeout'
         | 'busy'
         | 'transport'
+        | TlsFailure
         | 'http-status'
         | 'invalid-range'
         | 'unrecognized';
@@ -382,11 +385,17 @@ export class StreamHealthEngine {
         }
         finish(result);
       }
-    } catch {
+    } catch (error) {
+      const reason =
+        error instanceof HttpSourceError &&
+        (error.reason === 'tls-untrusted' ||
+          error.reason === 'tls-expired' ||
+          error.reason === 'tls-identity' ||
+          error.reason === 'tls-invalid')
+          ? error.reason
+          : 'transport';
       if (!controller.signal.aborted)
-        finish(
-          observed(started, { verdict: 'inconclusive', reason: 'transport' })
-        );
+        finish(observed(started, { verdict: 'inconclusive', reason }));
     } finally {
       clearTimeout(timer);
       // A transport ignoring its abort keeps its slot until it settles. Releasing

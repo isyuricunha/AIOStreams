@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { request } from 'undici';
 import { ExactSourceProber } from './exact-source-probe.js';
 import { HlsWorker } from './hls-worker.js';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1536,4 +1537,156 @@ test('idle upstream error releases the sole spool slot without another read', as
   } finally {
     await reader.closeSequentialReader();
   }
+});
+
+test('certificate failures remain inconclusive, sanitized and uncached', async () => {
+  for (const [code, expected] of [
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'tls-untrusted'],
+    ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'tls-untrusted'],
+    ['CERT_HAS_EXPIRED', 'tls-expired'],
+    ['CERT_NOT_YET_VALID', 'tls-expired'],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'tls-identity'],
+    ['CERT_REVOKED', 'tls-invalid'],
+    ['ECONNRESET', 'transport'],
+  ] as const) {
+    let attempts = 0;
+    const reader = createHttpSourceOperations([], resolvedOptions, async () => {
+      attempts++;
+      throw new Error('fixture private URL', {
+        cause: Object.assign(new Error('fixture certificate details'), {
+          code,
+        }),
+      });
+    });
+    const health = new StreamHealthEngine(reader.probeTransport);
+    for (let i = 0; i < 2; i++) {
+      const result = await health.probe(resolvedSource);
+      assert.equal(result.verdict, 'inconclusive');
+      assert.equal(result.reason, expected);
+      assert.doesNotMatch(
+        JSON.stringify(result),
+        /fixture private|certificate details/
+      );
+      // Let the completed health flight retire before the next probe.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(attempts, 2);
+    assert.deepEqual(
+      await reader.inspectProgressiveOpening(resolvedSource, {
+        signal: signal(),
+      }),
+      {
+        kind: 'inconclusive',
+        reason: expected,
+      }
+    );
+  }
+});
+
+test(
+  'real untrusted TLS handshake fails before sending HTTP data',
+  {
+    timeout: 15000,
+    skip:
+      spawnSync('openssl', ['version'], { stdio: 'ignore', timeout: 2000 })
+        .status !== 0,
+  },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'venaryo-tls-test-'));
+    let server: ReturnType<typeof createTlsServer> | undefined;
+    try {
+      const generated = spawnSync(
+        'openssl',
+        [
+          'req',
+          '-x509',
+          '-nodes',
+          '-newkey',
+          'rsa:2048',
+          '-days',
+          '1',
+          '-subj',
+          '/CN=localhost',
+          '-addext',
+          'subjectAltName=IP:127.0.0.1',
+          '-keyout',
+          join(dir, 'key.pem'),
+          '-out',
+          join(dir, 'cert.pem'),
+        ],
+        { stdio: 'ignore', timeout: 5000 }
+      );
+      assert.equal(generated.status, 0);
+      let requests = 0;
+      server = createTlsServer(
+        {
+          key: await readFile(join(dir, 'key.pem')),
+          cert: await readFile(join(dir, 'cert.pem')),
+        },
+        (_, res) => {
+          requests++;
+          res.end(media);
+        }
+      );
+      const listening = once(server, 'listening');
+      server.listen(0, '127.0.0.1');
+      await listening;
+      const addr = server.address();
+      assert(addr && typeof addr === 'object');
+      // Test-only local wire seam. The production destination guard remains intact.
+      const reader = createHttpSourceOperations(
+        [],
+        resolvedOptions,
+        async (_, url, headers, abort) => {
+          assert.equal(url.href, resolvedSource.url);
+          return request('https://127.0.0.1:' + addr.port + '/fixture', {
+            method: 'GET',
+            headers,
+            signal: abort,
+          });
+        }
+      );
+      const result = await reader.inspectProgressiveOpening(resolvedSource, {
+        signal: signal(),
+      });
+      assert.deepEqual(result, {
+        kind: 'inconclusive',
+        reason: 'tls-untrusted',
+      });
+      assert.equal(requests, 0);
+    } finally {
+      if (server) {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test('ordinary HTTP sources upgrade across a public HTTPS redirect without per-origin grants', async () => {
+  let calls = 0;
+  const reader = createHttpSourceOperations(
+    [],
+    resolvedOptions,
+    async (g, url, headers) => {
+      calls++;
+      assert.equal(g.origin.origin, url.origin);
+      assert.equal(headers.authorization, undefined);
+      assert.equal(headers.cookie, undefined);
+      if (calls === 1) {
+        assert.equal(url.protocol, 'http:');
+        return response(302, {
+          location: 'https://cdn.example/fixture?signature=synthetic',
+        });
+      }
+      assert.equal(url.href, 'https://cdn.example/fixture?signature=synthetic');
+      return partial(0, 4096);
+    }
+  );
+  await reader.openProgressiveReader(
+    { ...resolvedSource, url: 'http://unlisted.example/fixture' },
+    signal()
+  );
+  assert.equal(calls, 2);
 });
