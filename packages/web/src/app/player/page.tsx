@@ -70,6 +70,8 @@ import {
 import {
   makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
+  matchesAutomaticStartup,
+  stageVenaryoStartupAlternate,
   nativePlaybackLookup,
   type VenaryoAutomaticIntent,
 } from '@/lib/playback/venaryo-automatic';
@@ -367,9 +369,8 @@ export function PlayerPage({
   const selectedByUser =
     venaryoAutomatic?.viewer === client &&
     venaryoAutomatic?.itemId === itemId &&
-    !sourceId &&
+    matchesAutomaticStartup(venaryoAutomatic, sourceId, startMs) &&
     !playlist &&
-    startMs === 0 &&
     !instead &&
     !restart &&
     !local;
@@ -420,20 +421,35 @@ export function PlayerPage({
         );
       },
       async () => {
-        const { infoOptions, itemId, playing } = latestAutomatic.current;
+        const { infoOptions, itemId, playing, venaryoAutomatic } =
+          latestAutomatic.current;
         if (!playing) return;
         const info = await queryClient.fetchQuery(infoOptions(itemId));
         const ordered = playableSources(info);
         if (!ordered.some((entry) => entry.Id === playing.source.Id)) return;
         return (
-          nextVersions(itemId, ordered, playing.source)[0]?.Id ?? undefined
+          nextVersions(itemId, ordered, playing.source).find(
+            (entry) =>
+              !!entry.Id &&
+              !venaryoAutomatic?.alternate?.attempted.includes(entry.Id)
+          )?.Id ?? undefined
         );
       },
       (next, at) => {
-        const { itemId, playing } = latestAutomatic.current;
-        // The native named route consumes no automatic marker. No shared
-        // failure map writes: a browser failure wasn't a transport verdict.
-        if (!playing || next === playing.source.Id) return false;
+        const { itemId, playing, venaryoAutomatic } = latestAutomatic.current;
+        // Only the exact automatic action may hand off to another named
+        // source. No shared failure-map writes or manual source changes.
+        if (
+          !playing?.source.Id ||
+          !venaryoAutomatic ||
+          !stageVenaryoStartupAlternate(
+            venaryoAutomatic,
+            playing.source.Id,
+            next,
+            at
+          )
+        )
+          return false;
         playOn({ itemId, sourceId: next, startMs: at });
         return true;
       }

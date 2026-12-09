@@ -4,10 +4,18 @@ export interface VenaryoAutomaticIntent {
   readonly viewer: object;
   readonly prepareMediated: boolean;
   readonly expiresAt: number;
+  readonly startupUntil?: number;
+  readonly alternate?: {
+    readonly sourceId: string;
+    readonly startMs: number;
+    readonly attempted: readonly string[];
+  };
 }
 
 let pending: VenaryoAutomaticIntent | undefined;
 const HANDOFF_MS = 2_000;
+const STARTUP_BUDGET_MS = 90_000;
+const MAX_STARTUP_ALTERNATES = 2;
 
 export function stageVenaryoAutomaticIntent(
   itemId: string,
@@ -19,6 +27,7 @@ export function stageVenaryoAutomaticIntent(
     viewer,
     prepareMediated,
     expiresAt: performance.now() + HANDOFF_MS,
+    startupUntil: performance.now() + STARTUP_BUDGET_MS,
   };
 }
 
@@ -38,11 +47,56 @@ export function takeVenaryoAutomaticIntent({
   return previous?.itemId === itemId &&
     previous &&
     previous.expiresAt > performance.now() &&
-    !sourceId &&
-    startMs === 0 &&
+    matchesAutomaticStartup(previous, sourceId, startMs) &&
     !playlist
     ? previous
     : undefined;
+}
+
+/** Named alternates retain the in-memory action only through an exact handoff. */
+export function matchesAutomaticStartup(
+  owner: VenaryoAutomaticIntent,
+  sourceId?: string,
+  startMs?: number
+): boolean {
+  return owner.alternate
+    ? owner.alternate.sourceId === sourceId &&
+        owner.alternate.startMs === startMs
+    : !sourceId && startMs === 0;
+}
+
+export function stageVenaryoStartupAlternate(
+  owner: VenaryoAutomaticIntent,
+  failedId: string,
+  nextId: string,
+  startMs: number
+): boolean {
+  const attempted = owner.alternate?.attempted ?? [];
+  const now = performance.now();
+  if (
+    owner.startupUntil === undefined ||
+    now >= owner.startupUntil ||
+    attempted.length >= MAX_STARTUP_ALTERNATES ||
+    !failedId ||
+    !nextId ||
+    failedId === nextId ||
+    attempted.includes(nextId) ||
+    (owner.alternate && owner.alternate.sourceId !== failedId) ||
+    !Number.isFinite(startMs) ||
+    startMs < 0
+  )
+    return false;
+  pending = {
+    ...owner,
+    prepareMediated: false,
+    expiresAt: now + HANDOFF_MS,
+    alternate: {
+      sourceId: nextId,
+      startMs: Math.round(startMs),
+      attempted: [...attempted, failedId],
+    },
+  };
+  return true;
 }
 
 /**

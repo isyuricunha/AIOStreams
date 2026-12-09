@@ -2,7 +2,7 @@
 
 Automatic startup recovery and mediated preparation are independent. A fresh,
 unnamed **Play** action on a film or episode in the same-origin HTTPS web player
-can advance to one ordered alternate when the renderer chain reports a terminal
+can advance to two ordered alternates when the renderer chain reports a terminal
 startup failure. This is not an HTTP health verdict: it does not mark an addon
 globally unhealthy, reorder a shared stream list, or change saved preferences.
 
@@ -11,10 +11,14 @@ capability is unavailable or preparation is declined, the native startup
 recovery remains available. Explicitly selected sources, resumed sessions,
 playlists, live channels, external players and manually chosen quality do not
 acquire the new automatic startup intent. The existing playback and recovery
-paths remain in place. A replacement is named, and the automatic action is not
-passed on to it; the terminal-startup transition is bounded to one alternate.
-Recovery is subject to the user's failover setting and is abandoned if the
-action changes or its deadline expires.
+paths remain in place. A replacement is named, and only an exact, single-use
+in-memory handoff may carry the remaining automatic startup budget to that
+route. The action may try at most three distinct sources (initial plus two
+alternates), with a 90-second deadline for starting new alternate transitions.
+The deadline does not forcibly terminate media already opening or playing.
+The action cannot revisit a failed ID, restart automatic mediated preparation,
+or persist its authorization in a URL. Recovery is subject to the user's
+failover setting and is abandoned if the action changes or its deadline expires.
 
 ## Reproducing the regression
 
@@ -27,10 +31,14 @@ python -B .github/scripts/test-venaryo-browser-startup.py --ranked-startup
 ```
 
 The scenario uses synthetic MP4 media on a temporary HTTPS origin and an actual
-HTTP 503, 404 or 429 response from the leading version. It verifies the playback
-report and decoded video frames from the alternate for an episode and a movie, including
+HTTP 503, 404 or 429 response or a real untrusted TLS handshake from the leading
+version, followed by a second version returning HTTP 503. It verifies the playback
+report, decoded video frames and AAC bytes from the third version for an episode and a movie, including
 when automatic mediated preparation is unavailable, and verifies that a named
 version does not silently switch. Each case gets an independent browser context.
+The second HTTPS fixture presents a different certificate from the pinned main
+test server; Chromium rejects it before sending a media request. Recovery plays
+the healthy alternate, not the certificate-invalid source.
 Run the script without the option for the existing broader playback regression.
 
 A fixture pass does not establish the availability of any external addon,

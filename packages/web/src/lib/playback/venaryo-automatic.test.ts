@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import {
   makeVenaryoNativeRetry,
   makeVenaryoStartupTransition,
+  matchesAutomaticStartup,
+  stageVenaryoStartupAlternate,
   nativePlaybackLookup,
   stageVenaryoAutomaticIntent,
   takeVenaryoAutomaticIntent,
@@ -322,4 +324,73 @@ test('a prepared renderer fallback preserves its real error and does not classif
   b.lost.abort();
   assert.deepEqual(b.events, []);
   assert.equal(b.early, 0);
+});
+
+test('ranked startup can hand off twice, never revisit an earlier source or restart mediated preparation', () => {
+  stageVenaryoAutomaticIntent(selection.itemId, viewer);
+  const first = takeVenaryoAutomaticIntent(selection)!;
+  assert.equal(stageVenaryoStartupAlternate(first, 'first', 'second', 0), true);
+  const second = takeVenaryoAutomaticIntent({
+    ...selection,
+    sourceId: 'second',
+  })!;
+  assert.equal(second.prepareMediated, false);
+  assert.equal(matchesAutomaticStartup(second, 'second', 0), true);
+  assert.equal(
+    stageVenaryoStartupAlternate(second, 'second', 'first', 0),
+    false
+  );
+  assert.equal(
+    stageVenaryoStartupAlternate(second, 'second', 'third', 0),
+    true
+  );
+  const third = takeVenaryoAutomaticIntent({
+    ...selection,
+    sourceId: 'third',
+  })!;
+  assert.deepEqual(third.alternate?.attempted, ['first', 'second']);
+  assert.equal(
+    stageVenaryoStartupAlternate(third, 'third', 'fourth', 0),
+    false
+  );
+  assert.equal(
+    takeVenaryoAutomaticIntent({ ...selection, sourceId: 'fourth' }),
+    undefined
+  );
+});
+
+test('alternate handoff is single-use and bound to target, position, deadline and item', () => {
+  for (const mismatch of [
+    { sourceId: 'wrong' },
+    { startMs: 42 },
+    { itemId: 'wrong' },
+    { playlist: 'queue' },
+  ]) {
+    stageVenaryoAutomaticIntent(selection.itemId, viewer);
+    const initial = takeVenaryoAutomaticIntent(selection)!;
+    assert.equal(stageVenaryoStartupAlternate(initial, 'one', 'two', 0), true);
+    assert.equal(
+      takeVenaryoAutomaticIntent({
+        ...selection,
+        sourceId: 'two',
+        ...mismatch,
+      }),
+      undefined
+    );
+    assert.equal(
+      takeVenaryoAutomaticIntent({ ...selection, sourceId: 'two' }),
+      undefined
+    );
+  }
+  stageVenaryoAutomaticIntent(selection.itemId, viewer);
+  const initial = takeVenaryoAutomaticIntent(selection)!;
+  assert.equal(
+    stageVenaryoStartupAlternate(
+      { ...initial, startupUntil: -1 },
+      'one',
+      'two',
+      0
+    ),
+    false
+  );
 });

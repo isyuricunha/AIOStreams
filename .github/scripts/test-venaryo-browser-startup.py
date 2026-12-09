@@ -177,11 +177,18 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 raise web.HTTPNotFound()
             alternate_reads.append(name)
             return web.FileResponse(clip.parent / name, headers={"Content-Type": "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t", "Cache-Control": "no-store"})
-        if ranked_startup and path in ("/media/invalid", "/media/next"):
+        if ranked_startup and path in ("/media/invalid", "/media/slow", "/media/next"):
             ranked_reads.append(path)
             if path.endswith("/invalid"):
+                if ranked_status == 0:
+                    raise web.HTTPFound(untrusted_origin + "/media/untrusted")
                 return web.Response(status=ranked_status, headers={"Cache-Control": "no-store"})
-            return web.FileResponse(clip, headers={"Content-Type":"video/mp4"})
+            if path.endswith("/slow"):
+                return web.Response(status=503, headers={"Cache-Control": "no-store"})
+            return web.FileResponse(clip.parent / "ranked-av.mp4", headers={"Content-Type":"video/mp4"})
+        if ranked_startup and path == "/media/untrusted":
+            ranked_reads.append(path)
+            return web.FileResponse(clip)
         if path.startswith("/media/"):
             case = path.rsplit("/", 1)[-1]
             if (prepared_recovery or prepared_stall) and case == "prepared":
@@ -259,7 +266,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                             "Container":"mp4","IsRemote":True,"SupportsDirectPlay":True,
                             "SupportsTranscoding":False,"Path":origin+"/media/"+case,
                             "RunTimeTicks":40_000_000,"MediaStreams":[]}
-                cases = ["invalid","next"] if not requested else [NAMES[requested]]
+                cases = ["invalid","slow","next"] if not requested else [NAMES[requested]]
                 return web.json_response({"PlaySessionId":"ranked-session","MediaSources":[ranked_version(case) for case in cases]})
             if persistent_stall:
                 def version(case):
@@ -486,6 +493,14 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
         site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls)
         await site.start()
         origin = "https://127.0.0.1:" + str(runner.addresses[0][1])
+        untrusted_origin = ""
+        if ranked_startup:
+            untrusted_dir = clip.parent / "untrusted-tls"
+            untrusted_dir.mkdir()
+            untrusted_tls, _ = synthetic_tls(untrusted_dir)
+            untrusted_site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=untrusted_tls)
+            await untrusted_site.start()
+            untrusted_origin = "https://127.0.0.1:" + str(runner.addresses[1][1])
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(executable_path=os.environ.get("CHROME"),
                 args=["--autoplay-policy=no-user-gesture-required", "--ignore-certificate-errors-spki-list=" + pin])
@@ -620,7 +635,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 await browser.close()
                 return
             if ranked_startup:
-                for kind, capability, status in (("Episode", True, 503), ("Movie", True, 404), ("Movie", False, 429)):
+                for kind, capability, status in (("Episode", True, 503), ("Movie", True, 404), ("Movie", False, 429), ("Movie", False, 0)):
                     # Separate local preferences, history and cached title metadata
                     # for each case; the synthetic item ID is deliberately reused.
                     await context.close()
@@ -633,18 +648,23 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                     ranked_prepare.clear()
                     reports.clear()
                     page = await launch(f"#/item/{SERIES if kind=='Episode' else ITEM}")
+                    failed_requests = []
+                    page.on("requestfailed", lambda request: failed_requests.append(request.failure) if request.url.startswith(untrusted_origin + "/") else None)
                     availability = "ready" if capability else "native"
                     await page.locator(f'button[data-venaryo-automatic="{availability}"]').first.click(timeout=10_000)
                     try:
                         await poll(lambda: bool(events("next", "")), 15)
-                        await page.wait_for_function("Array.from(document.querySelectorAll('video')).some(v => v.currentTime > .3 && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 0)", timeout=8_000)
+                        await page.wait_for_function("Array.from(document.querySelectorAll('video')).some(v => v.currentTime > .3 && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 0 && v.webkitAudioDecodedByteCount > 0)", timeout=8_000)
                     except Exception:
                         print("Ranked fixture diagnostic:",kind,page.url,ranked_reads,ranked_prepare,[(k,b.get("MediaSourceId"),b.get("Event")) for k,b in reports],flush=True)
                         raise
-                    assert "/media/invalid" in ranked_reads and "/media/next" in ranked_reads
+                    assert all(path in ranked_reads for path in ("/media/invalid", "/media/slow", "/media/next")), ranked_reads
+                    if status == 0:
+                        assert "/media/untrusted" not in ranked_reads
+                        assert any("ERR_CERT_AUTHORITY_INVALID" in (reason or "") for reason in failed_requests), failed_requests
                     assert ranked_prepare.count(True)==(1 if kind=="Movie" and capability else 0),ranked_prepare
                     assert parse_qs(urlsplit(page.url).fragment.split("?",1)[1])["source"]==[SOURCES["next"]]
-                    print("Verified ranked startup:",kind,"mediated capability",capability,"HTTP",status,"then real decoded alternate",flush=True)
+                    print("Verified ranked startup:",kind,"mediated capability",capability,"first failure",status or "untrusted TLS","then HTTP 503, then decoded video and AAC",flush=True)
                     await page.close()
                 await context.close()
                 context = await browser.new_context()
@@ -655,7 +675,7 @@ async def verify(clip, tls, pin, optional_subtitle_off=False, named_retry=False,
                 await poll(lambda:"/media/invalid" in ranked_reads)
                 await page.wait_for_function("document.querySelector('video')?.error?.code === 4",timeout=10_000)
                 await asyncio.sleep(2)
-                assert "/media/next" not in ranked_reads
+                assert "/media/next" not in ranked_reads and "/media/slow" not in ranked_reads
                 await page.close()
                 await browser.close()
                 print("Verified explicit source stays named after terminal HTTP failure.",flush=True)
@@ -1115,6 +1135,13 @@ if __name__ == "__main__":
             ],check=True)
         if args.persistent_stall or args.prepared_stall:
             subprocess.run(["ffmpeg","-v","error","-i",str(tmp/"stall.m3u8"),"-c","copy","-movflags","+faststart",str(tmp/"alternate.mp4")],check=True)
+        if args.ranked_startup:
+            subprocess.run([
+                "ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x96:rate=12",
+                "-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","4",
+                "-c:v","libx264","-pix_fmt","yuv420p","-g","12","-c:a","aac","-b:a","96k",
+                "-movflags","+faststart",str(tmp/"ranked-av.mp4"),
+            ],check=True)
         if args.audio_evidence:
             for name, sound in (("absent",None),("quiet","anullsrc=channel_layout=stereo:sample_rate=48000"),("tone","sine=frequency=440:sample_rate=48000")):
                 audio_input=["-f","lavfi","-i",sound] if sound else []
