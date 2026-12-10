@@ -13,6 +13,7 @@ import {
   constants,
   createFormatter,
   createLogger,
+  getSimpleTextHash,
   DistributedLock,
   hasProgrammeVideos,
   isChannel,
@@ -518,6 +519,13 @@ async function resolveUncached(
       ? await engine.getStreams(target.videoId, target.type, false, {
           ...(refresh && { bypassPipelineCache: true }),
           ...(observeDiscovery && { observeDiscovery }),
+          ...(scope !== undefined &&
+            observeDiscovery &&
+            !refreshAddonInstanceId && {
+              discoveryRecoveryScope: getSimpleTextHash(
+                JSON.stringify([scope, ctx.profile.id ?? '', ctx.token])
+              ),
+            }),
           ...(refreshAddonInstanceId && { refreshAddonInstanceId }),
         })
       : await engine.getStreams(target.videoId, target.type);

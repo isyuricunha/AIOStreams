@@ -9,9 +9,12 @@ export function hasRetryableDiscoveryFailure(
   dispositions: Iterable<{
     disposition: string;
     errorKind?: AnalyticsErrorKind;
+    incomplete?: true;
   }>
 ): boolean {
   for (const result of dispositions) {
+    if (result.disposition === 'merged' && result.incomplete === true)
+      return true;
     if (
       result.disposition === 'error' &&
       (result.errorKind === 'timeout' ||
@@ -54,7 +57,12 @@ export function pipelineDiscoveryIdentity(
   eligibleAddonIds: readonly string[],
   incompleteManifest: boolean
 ): string {
-  return JSON.stringify([userData, eligibleAddonIds, incompleteManifest]);
+  return JSON.stringify([
+    'discovery-v2',
+    userData,
+    eligibleAddonIds,
+    incompleteManifest,
+  ]);
 }
 
 export function discoveryReuseSeconds(

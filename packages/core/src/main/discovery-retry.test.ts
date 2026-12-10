@@ -80,3 +80,20 @@ test('a recovered manifest misses the incomplete aggregate cache without changin
     pipelineDiscoveryIdentity({ presets: ['other'] }, ['a', 'b'], false)
   );
 });
+
+test('a merged partial response is retryable, not an intentional cutoff', () => {
+  assert.equal(
+    hasRetryableDiscoveryFailure([{ disposition: 'merged', incomplete: true }]),
+    true
+  );
+  assert.equal(
+    hasRetryableDiscoveryFailure([
+      { disposition: 'cut_off', incomplete: true },
+    ]),
+    false
+  );
+  assert.equal(
+    hasRetryableDiscoveryFailure([{ disposition: 'merged' }]),
+    false
+  );
+});

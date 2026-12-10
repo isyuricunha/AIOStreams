@@ -21,6 +21,7 @@ test('a named fresh addon request bypasses the stream cache and never accepts st
   let requests = 0;
   let generation = 'one';
   let failure = false;
+  let incomplete = false;
   const server = createServer((req, res) => {
     requests++;
     assert.equal(req.url, '/stream/movie/tt0000001.json');
@@ -32,6 +33,7 @@ test('a named fresh addon request bypasses the stream cache and never accepts st
     }
     res.end(
       JSON.stringify({
+        ...(incomplete && { venaryoDiscoveryIncomplete: true }),
         streams: [
           {
             name: 'Fixture',
@@ -79,6 +81,29 @@ test('a named fresh addon request bypasses the stream cache and never accepts st
   assert.equal(requests, 3);
   assert.match((await get())[0].url!, /ticket=two$/);
   assert.equal(requests, 3);
+
+  failure = false;
+  generation = 'partial';
+  incomplete = true;
+  const partial = await wrapper.getStreamsWithDiscovery(
+    'movie',
+    'tt0000001',
+    true
+  );
+  assert.equal(partial.incomplete, true);
+  assert.match(partial.streams[0].url!, /ticket=partial$/);
+  // An incomplete response must not replace a previously complete cache entry.
+  assert.match((await get())[0].url!, /ticket=two$/);
+  incomplete = false;
+  generation = 'recovered';
+  const recovered = await wrapper.getStreamsWithDiscovery(
+    'movie',
+    'tt0000001',
+    true
+  );
+  assert.equal(recovered.incomplete, undefined);
+  assert.match(recovered.streams[0].url!, /ticket=recovered$/);
+  assert.match((await get())[0].url!, /ticket=recovered$/);
 
   const locks = DistributedLock.getInstance();
   const key = 'fixture-completed-refresh';

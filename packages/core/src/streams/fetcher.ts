@@ -4,8 +4,11 @@ import {
   createLogger,
   getAddonName,
   getTimeTakenSincePoint,
+  getSimpleTextHash,
 } from '../utils/index.js';
 import { Wrapper } from '../main/wrapper.js';
+import { createDiscoveryRecovery } from '../main/discovery-recovery.js';
+import { hasRetryableDiscoveryFailure } from '../main/discovery-retry.js';
 import {
   ExitConditionEvaluator,
   GroupConditionEvaluator,
@@ -49,11 +52,18 @@ export interface AddonDispositionInfo {
   latencyMs: number;
   status: AnalyticsStatus;
   errorKind?: AnalyticsErrorKind;
+  incomplete?: true;
 }
 
 export type AddonDispositionMap = Map<string, AddonDispositionInfo>;
 
 const logger = createLogger('fetcher');
+type ReusableAddonResult = {
+  streams: ParsedStream[];
+  outcome: AddonDispositionInfo;
+  statistic: { title: string; description: string };
+};
+const recovery = createDiscoveryRecovery<[string, ReusableAddonResult][]>();
 
 class StreamFetcher {
   private userData: UserData;
@@ -75,7 +85,8 @@ class StreamFetcher {
     addons: Addon[],
     context: StreamContext,
     observe?: DiscoveryObserver,
-    refreshAddonInstanceId?: string
+    refreshAddonInstanceId?: string,
+    recoveryScope?: { key: string; retry: boolean }
   ): Promise<{
     streams: ParsedStream[];
     errors: {
@@ -145,19 +156,62 @@ class StreamFetcher {
       return true;
     });
 
+    // Group/exit semantics depend on actual timing and must not be replayed.
+    const parallel =
+      !this.userData.dynamicAddonFetching?.enabled &&
+      !(
+        this.userData.groups?.groupings?.length &&
+        this.userData.groups.enabled !== false
+      );
+    const recoveryKey =
+      parallel && recoveryScope && !refreshAddonInstanceId
+        ? getSimpleTextHash(JSON.stringify([recoveryScope.key, addons]))
+        : undefined;
+    const reuse = new Map(
+      recoveryKey && recoveryScope?.retry
+        ? (recovery.take(recoveryKey) ?? [])
+        : []
+    );
+    const addonKey = (addon: Addon) =>
+      JSON.stringify([addon.instanceId, addon.manifestUrl]);
+    const startedAddons = new Set<string>();
+    const commitOutcomes = (outcomes: AddonDispositionInfo[]) => {
+      for (const outcome of outcomes)
+        dispositions.set(outcome.addon.manifestUrl, outcome);
+    };
     const settledAddons = new Set<Addon>();
     const progress = createDiscoveryProgress(new Set(addons).size, observe);
 
     // Helper function to fetch streams from an addon and log summary
     const fetchFromAddon = async (addon: Addon) => {
       const start = Date.now();
+      startedAddons.add(addon.manifestUrl);
 
       try {
-        const streams = await new Wrapper(addon).getStreams(
+        const cached = reuse.get(addonKey(addon));
+        if (cached)
+          return {
+            success: true as const,
+            streams: cached.streams,
+            errors: [],
+            statistic: {
+              ...cached.statistic,
+              description: cached.statistic.description.replace(
+                /Successfully fetched streams\./,
+                'Reused a recent complete response for bounded recovery.'
+              ),
+            },
+            timeTaken: 0,
+            outcome: { ...cached.outcome, addon, latencyMs: 0 },
+          };
+        const { streams, incomplete } = await new Wrapper(
+          addon
+        ).getStreamsWithDiscovery(
           type,
           id,
-          refreshAddonInstanceId !== undefined &&
-            refreshAddonInstanceId === addon.instanceId
+          reuse.size > 0 ||
+            (refreshAddonInstanceId !== undefined &&
+              refreshAddonInstanceId === addon.instanceId)
         );
         const errorStreams = streams.filter(
           (s) => s.type === constants.ERROR_STREAM_TYPE
@@ -176,16 +230,15 @@ class StreamFetcher {
             : usableStreams.length === 0
               ? 'empty'
               : 'ok';
-        // Mark as merged optimistically — the dynamic path will downgrade to
-        // `cut_off` for addons that completed after the exit condition fired
-        // (their results are discarded from `finalStreams`).
-        dispositions.set(addon.manifestUrl, {
+        // Publish only when the processed group is actually accepted.
+        const outcome: AddonDispositionInfo = {
           addon,
           disposition: 'merged',
           rawCount: usableStreams.length,
           latencyMs,
           status,
-        });
+          ...(incomplete && { incomplete }),
+        };
 
         if (errorStreams.length > 0) {
           logger.warn(
@@ -226,6 +279,7 @@ class StreamFetcher {
           errors: addonErrors,
           statistic: statisticStream,
           timeTaken: latencyMs,
+          outcome,
         };
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : String(error);
@@ -235,14 +289,14 @@ class StreamFetcher {
         };
         const { error_kind } = classifyAddonError('stream', error);
         const took = Date.now() - start;
-        dispositions.set(addon.manifestUrl, {
+        const outcome: AddonDispositionInfo = {
           addon,
           disposition: 'error',
           rawCount: 0,
           latencyMs: took,
           status: 'error',
           errorKind: error_kind,
-        });
+        };
         logger.warn(
           { addon: getAddonName(addon), errorKind: error_kind, took },
           'addon fetch failed'
@@ -252,6 +306,7 @@ class StreamFetcher {
           errors: [addonErrors],
           timeTaken: 0,
           streams: [],
+          outcome,
         };
       } finally {
         if (!settledAddons.has(addon)) {
@@ -266,6 +321,28 @@ class StreamFetcher {
       const groupStart = Date.now();
       const results = await Promise.all(addons.map(fetchFromAddon));
 
+      const outcomes = results.map((r) => r.outcome);
+      if (recoveryKey) {
+        // Keep only complete raw responses, before filters mutate the streams.
+        // One recovery consumes the snapshot; it never refreshes its lifetime.
+        if (!recoveryScope?.retry && hasRetryableDiscoveryFailure(outcomes)) {
+          const reusable: [string, ReusableAddonResult][] = [];
+          for (const r of results) {
+            if (r.success && !r.errors.length && !r.outcome.incomplete) {
+              reusable.push([
+                addonKey(r.outcome.addon),
+                {
+                  streams: r.streams,
+                  outcome: r.outcome,
+                  statistic: r.statistic,
+                },
+              ]);
+            }
+          }
+          if (reusable.length) recovery.remember(recoveryKey, reusable);
+          else recovery.forget(recoveryKey);
+        } else if (!recoveryScope?.retry) recovery.forget(recoveryKey);
+      }
       const groupStreams = results.flatMap((r) => r.streams);
       const groupErrors = results.flatMap((r) => r.errors);
       const groupStatistics = results
@@ -300,6 +377,7 @@ class StreamFetcher {
         'group fetch complete'
       );
       return {
+        outcomes,
         totalTime: Date.now() - groupStart,
         streams: filteredStreams,
         statistics: groupStatistics,
@@ -376,15 +454,6 @@ class StreamFetcher {
           if (resolved) return;
           resolved = true;
           timeouts.forEach(clearTimeout);
-          // Any addon whose disposition is still `not_started` at this point
-          // never returned a result before we tripped the exit condition;
-          // tag it as cut_off. (Addons that did complete before exit are
-          // already `merged`/`error` in the map; we leave those alone.)
-          for (const [key, info] of dispositions) {
-            if (info.disposition === 'not_started') {
-              dispositions.set(key, { ...info, disposition: 'cut_off' });
-            }
-          }
           logger.debug(
             { queried: queriedAddons.length, stillFetching },
             'exit condition met, returning results'
@@ -468,6 +537,7 @@ class StreamFetcher {
                 queriedAddons.push(addon.name);
               }
 
+              commitOutcomes(result.outcomes);
               allStreams.push(...result.streams);
               allErrors.push(...result.errors);
               if (result.statistics) {
@@ -484,6 +554,15 @@ class StreamFetcher {
                 },
                 'unhandled error fetching from addon'
               );
+              commitOutcomes([
+                {
+                  addon,
+                  disposition: 'error',
+                  rawCount: 0,
+                  latencyMs: 0,
+                  status: 'error',
+                },
+              ]);
               allErrors.push({
                 title: `[❌] ${getAddonName(addon)}`,
                 description:
@@ -553,6 +632,7 @@ class StreamFetcher {
 
         const mergeGroupResult = (groupResult: GroupResult | undefined) => {
           if (!groupResult) return;
+          commitOutcomes(groupResult.outcomes);
           allStreams.push(...groupResult.streams);
           allErrors.push(...groupResult.errors);
           allStatisticStreams.push(...groupResult.statistics);
@@ -669,6 +749,7 @@ class StreamFetcher {
 
           const groupResult = await fetchAndProcessAddons(groupAddons);
 
+          commitOutcomes(groupResult.outcomes);
           allStreams.push(...groupResult.streams);
           allErrors.push(...groupResult.errors);
           allStatisticStreams.push(...groupResult.statistics);
@@ -680,11 +761,19 @@ class StreamFetcher {
     } else {
       // If no groups configured, fetch from all addons in parallel
       const result = await fetchAndProcessAddons(addons);
+      commitOutcomes(result.outcomes);
       allStreams.push(...result.streams);
       allErrors.push(...result.errors);
       allStatisticStreams.push(...result.statistics);
     }
 
+    // Only started-but-unaccepted work is an intentional cutoff. Late promises
+    // cannot mutate the returned map or create a transient recovery signal.
+    for (const [key, info] of dispositions) {
+      if (info.disposition === 'not_started' && startedAddons.has(key)) {
+        dispositions.set(key, { ...info, disposition: 'cut_off' });
+      }
+    }
     progress.finish();
     logger.debug(
       {

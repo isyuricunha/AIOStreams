@@ -156,6 +156,7 @@ export function Versions({
   );
   const retryEmpty = refresh.mutate;
   const canRecoverEmpty =
+    canRefresh &&
     !request.playing &&
     !purpose &&
     !refreshing &&

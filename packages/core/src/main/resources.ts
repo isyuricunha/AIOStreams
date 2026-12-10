@@ -730,6 +730,7 @@ export async function getStreams(
     bypassPipelineCache?: boolean;
     observeDiscovery?: DiscoveryObserver;
     refreshAddonInstanceId?: string;
+    discoveryRecoveryScope?: string;
   }
 ): Promise<StreamsResponse> {
   logger.debug({ type, id }, 'handling stream request');
@@ -800,7 +801,24 @@ export async function getStreams(
     supportedAddons,
     context,
     options?.observeDiscovery,
-    options?.refreshAddonInstanceId
+    options?.refreshAddonInstanceId,
+    !preCaching &&
+      ctx.userData.uuid &&
+      options?.observeDiscovery &&
+      options.discoveryRecoveryScope &&
+      !options.refreshAddonInstanceId
+      ? {
+          key: getSimpleTextHash(
+            JSON.stringify([
+              options.discoveryRecoveryScope,
+              ctx.userData,
+              type,
+              id,
+            ])
+          ),
+          retry: options.bypassPipelineCache === true,
+        }
+      : undefined
   );
   const fetchMs = Date.now() - fetchStart;
   // Snapshot the observed outcomes before further asynchronous processing.

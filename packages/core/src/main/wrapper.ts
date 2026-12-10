@@ -96,7 +96,8 @@ const addonCatalogCache = Cache.getInstance<string, AddonCatalog[]>(
   'addon_catalog',
   () => appConfig.resources.cache.addonCatalog.maxSize
 );
-const streamsCache = Cache.getInstance<string, ParsedStream[]>(
+type StreamDiscoveryResponse = { streams: Stream[]; incomplete?: true };
+const streamsCache = Cache.getInstance<string, StreamDiscoveryResponse>(
   'streams',
   () => appConfig.resources.cache.stream.maxSize
 );
@@ -386,40 +387,48 @@ export class Wrapper {
     id: string,
     fresh = false
   ): Promise<ParsedStream[]> {
-    const validator = (data: any): Stream[] => {
-      return this.validateArray(data.streams, StreamSchema, 'streams');
-    };
+    return (await this.getStreamsWithDiscovery(type, id, fresh)).streams;
+  }
 
+  async getStreamsWithDiscovery(
+    type: string,
+    id: string,
+    fresh = false
+  ): Promise<{ streams: ParsedStream[]; incomplete?: true }> {
+    const validator = (data: any): StreamDiscoveryResponse => ({
+      streams: this.validateArray(data.streams, StreamSchema, 'streams'),
+      ...(data.venaryoDiscoveryIncomplete === true && {
+        incomplete: true as const,
+      }),
+    });
+    // Version the internal cache representation, leaving legacy entries to expire.
     const cacheKey =
-      this.preset.getCacheKey({
+      'discovery-v1:' +
+      (this.preset.getCacheKey({
         resource: 'stream',
         type,
         id,
         options: this.addon.preset.options,
         headers: this.addon.headers,
-      }) || this.buildResourceUrl('stream', type, id);
+      }) || this.buildResourceUrl('stream', type, id));
     const streamTtl = resolveTtl(
       appConfig.resources.cache.stream.ttl,
       this.addon.preset.type,
       this.manifestUrl
     );
-    const streams = await this.makeResourceRequest(
+    const response = await this.makeResourceRequest(
       'stream',
       { type, id },
       this.addon.timeout,
       validator,
       streamTtl != -1 ? streamsCache : undefined,
       streamTtl,
-      this.preset.getCacheKey({
-        resource: 'stream',
-        type,
-        id,
-        headers: this.addon.headers,
-        options: this.addon.preset.options,
-      }),
+      cacheKey,
       undefined,
-      fresh
+      fresh,
+      (data) => data.incomplete !== true && data.streams.length > 0
     );
+    const streams = response.streams;
     const start = Date.now();
     const parser = new (this.preset.getParser())(this.addon);
     let invalidateCache: boolean = false;
@@ -438,7 +447,10 @@ export class Wrapper {
         },
         'parsed streams'
       );
-      return parsedStreams as ParsedStream[];
+      return {
+        streams: parsedStreams as ParsedStream[],
+        ...(response.incomplete && { incomplete: true as const }),
+      };
     } catch (error) {
       invalidateCache = true;
       throw error;
@@ -798,7 +810,8 @@ export class Wrapper {
     cacheTtl: number,
     cacheKey?: string,
     hit?: { fromCache: boolean },
-    strictFresh = false
+    strictFresh = false,
+    shouldCacheResponse?: (data: T) => boolean
   ) {
     const { type, id, extras } = params;
     const url = this.buildResourceUrl(resource, type, id, extras);
@@ -848,8 +861,10 @@ export class Wrapper {
         cacher,
         cacheKey: effectiveCacheKey,
         cacheTtl,
-        shouldCache: (data: T) =>
-          resource !== 'stream' || (Array.isArray(data) && data.length > 0),
+        shouldCache:
+          shouldCacheResponse ??
+          ((data: T) =>
+            resource !== 'stream' || (Array.isArray(data) && data.length > 0)),
         hit,
         ...(strictFresh && { bypassCache: true, strictFresh: true }),
       });
