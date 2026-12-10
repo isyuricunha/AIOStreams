@@ -5,6 +5,7 @@ import type {
   UserData,
 } from '../db/index.js';
 import type { Preset } from '../db/schemas.js';
+import type { AnalyticsErrorKind } from '../analytics/index.js';
 import type Proxifier from '../streams/proxifier.js';
 import type StreamLimiter from '../streams/limiter.js';
 import type {
@@ -82,5 +83,10 @@ export interface AIOStreamsContext {
   sorter: Sorter;
   precomputer: Precomputer;
   streamContext: StreamContext | null;
-  addonInitialisationErrors: { addon: Addon | Preset; error: string }[];
+  addonInitialisationErrors: {
+    addon: Addon | Preset;
+    error: string;
+    /** Present only for a failed manifest request, not configuration policy. */
+    manifestErrorKind?: AnalyticsErrorKind;
+  }[];
 }

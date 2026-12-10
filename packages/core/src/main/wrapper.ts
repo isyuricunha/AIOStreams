@@ -51,6 +51,10 @@ import {
   type AnalyticsErrorStage,
 } from '../analytics/index.js';
 import { z } from 'zod';
+import {
+  discoveryReuseSeconds,
+  hasRetryableDiscoveryFailure,
+} from './discovery-retry.js';
 
 const logger = createLogger('wrappers');
 
@@ -97,10 +101,11 @@ const streamsCache = Cache.getInstance<string, ParsedStream[]>(
   () => appConfig.resources.cache.stream.maxSize
 );
 // Remembers manifests that failed, so a dead addon is not re-fetched on every request.
-const manifestFailureCache = Cache.getInstance<string, string>(
-  'manifest_failure',
-  () => appConfig.resources.cache.manifest.maxSize
-);
+type ManifestFailure = { message: string; status?: number };
+const manifestFailureCache = Cache.getInstance<
+  string,
+  ManifestFailure | string
+>('manifest_failure', () => appConfig.resources.cache.manifest.maxSize);
 
 let backgroundInFlight = 0;
 
@@ -265,8 +270,11 @@ export class Wrapper {
         if (error instanceof PossibleRecursiveRequestError) {
           throw error;
         }
-        throw new Error(
-          `Failed to fetch manifest for ${this.getAddonName(this.addon)}: ${error.message}`
+        throw Object.assign(
+          new Error(
+            `Failed to fetch manifest for ${this.getAddonName(this.addon)}: ${error.message}`
+          ),
+          { status: error.status ?? error.statusCode }
         );
       }
     };
@@ -293,8 +301,21 @@ export class Wrapper {
     const failureTtl = appConfig.resources.cache.manifest.failureTtl;
     const recordFailure = async (error: unknown) => {
       if (failureTtl > 0 && !(error instanceof PossibleRecursiveRequestError)) {
+        const retryable = hasRetryableDiscoveryFailure([
+          {
+            disposition: 'error',
+            errorKind: classifyAddonError('manifest', error).error_kind,
+          },
+        ]);
         await manifestFailureCache
-          .set(cacheKey, (error as Error).message, failureTtl)
+          .set(
+            cacheKey,
+            {
+              message: error instanceof Error ? error.message : String(error),
+              status: (error as { status?: number })?.status,
+            },
+            discoveryReuseSeconds(failureTtl, retryable)
+          )
           .catch(() => undefined);
       }
     };
@@ -303,7 +324,12 @@ export class Wrapper {
       if (failureTtl > 0 && !options?.bypassCache) {
         const failure = await manifestFailureCache.get(cacheKey);
         if (failure) {
-          throw new Error(failure);
+          // Legacy persistent entries may still contain only the message.
+          throw typeof failure === 'string'
+            ? new Error(failure)
+            : Object.assign(new Error(failure.message), {
+                status: failure.status,
+              });
         }
       }
       try {

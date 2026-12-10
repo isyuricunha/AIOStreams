@@ -58,6 +58,8 @@ import type { AddonDispositionMap } from '../streams/fetcher.js';
 import {
   discoveryReuseSeconds,
   hasRetryableDiscoveryFailure,
+  hasRetryableManifestFailure,
+  pipelineDiscoveryIdentity,
 } from './discovery-retry.js';
 
 const logger = createLogger('core');
@@ -735,6 +737,9 @@ export async function getStreams(
     [];
 
   const supportedAddons = getAddonsForResource(ctx, 'stream', type, id);
+  const incompleteManifest = hasRetryableManifestFailure(
+    ctx.addonInitialisationErrors
+  );
 
   logger.debug(
     {
@@ -750,12 +755,16 @@ export async function getStreams(
   const pipelineTtl = appConfig.resources.cache.pipeline.ttl;
   const usePipelineCache =
     !preCaching && pipelineTtl > 0 && !options?.refreshAddonInstanceId;
-  // Hash the full userData: it captures everything the pipeline output depends
-  // on
+  // Include the eligible addon set: a recovered manifest must not reuse a
+  // pipeline response generated while that addon was unavailable.
   let pipelineCacheKey = '';
   if (usePipelineCache) {
     pipelineCacheKey = `${getSimpleTextHash(
-      JSON.stringify(ctx.userData)
+      pipelineDiscoveryIdentity(
+        ctx.userData,
+        supportedAddons.map((addon) => addon.instanceId ?? addon.manifestUrl),
+        incompleteManifest
+      )
     )}:${type}:${id}`;
     // Explicit version refresh retries missing addons, while successful
     // per-addon cache entries keep their normal TTL and distributed locks.
@@ -795,9 +804,8 @@ export async function getStreams(
   );
   const fetchMs = Date.now() - fetchStart;
   // Snapshot the observed outcomes before further asynchronous processing.
-  const retryableDiscovery = hasRetryableDiscoveryFailure(
-    dispositions.values()
-  );
+  const retryableDiscovery =
+    incompleteManifest || hasRetryableDiscoveryFailure(dispositions.values());
 
   if (
     ctx.userData.statistics?.enabled &&

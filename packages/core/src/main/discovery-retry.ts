@@ -23,6 +23,40 @@ export function hasRetryableDiscoveryFailure(
   return false;
 }
 
+/** A manifest failure can prevent an addon from reaching the stream fetcher. */
+export function hasRetryableManifestFailure(
+  failures: Iterable<{
+    addon: { resources?: readonly string[] } | object;
+    manifestErrorKind?: AnalyticsErrorKind;
+  }>
+): boolean {
+  for (const { addon, manifestErrorKind } of failures) {
+    if (!manifestErrorKind) continue;
+    if (
+      'resources' in addon &&
+      addon.resources?.length &&
+      !addon.resources.includes('stream')
+    )
+      continue;
+    if (
+      hasRetryableDiscoveryFailure([
+        { disposition: 'error', errorKind: manifestErrorKind },
+      ])
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Cache identity follows the actual eligible addon set, not just configuration. */
+export function pipelineDiscoveryIdentity(
+  userData: unknown,
+  eligibleAddonIds: readonly string[],
+  incompleteManifest: boolean
+): string {
+  return JSON.stringify([userData, eligibleAddonIds, incompleteManifest]);
+}
+
 export function discoveryReuseSeconds(
   ttl: number,
   retryable?: boolean

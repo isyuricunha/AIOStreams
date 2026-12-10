@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   discoveryReuseSeconds,
   hasRetryableDiscoveryFailure,
+  hasRetryableManifestFailure,
+  pipelineDiscoveryIdentity,
 } from './discovery-retry.js';
 
 test('transient discovery failure shortens cache reuse but never raises its TTL', () => {
@@ -33,4 +35,48 @@ test('empty, intentional cutoffs, refusal, parse failures and unknown failures d
   ] as const) {
     assert.equal(hasRetryableDiscoveryFailure([outcome]), false);
   }
+});
+
+test('transient manifest failures mark discovery incomplete before stream fetching', () => {
+  for (const manifestErrorKind of ['timeout', 'network', 'http_5xx'] as const) {
+    assert.equal(
+      hasRetryableManifestFailure([{ addon: {}, manifestErrorKind }]),
+      true
+    );
+    assert.equal(
+      hasRetryableManifestFailure([
+        { addon: { resources: ['stream'] }, manifestErrorKind },
+      ]),
+      true
+    );
+    assert.equal(
+      hasRetryableManifestFailure([
+        { addon: { resources: ['catalog'] }, manifestErrorKind },
+      ]),
+      false
+    );
+  }
+  for (const manifestErrorKind of ['http_4xx', 'parse', undefined] as const) {
+    assert.equal(
+      hasRetryableManifestFailure([{ addon: {}, manifestErrorKind }]),
+      false
+    );
+  }
+});
+
+test('a recovered manifest misses the incomplete aggregate cache without changing account scope', () => {
+  const config = { presets: ['a', 'b'] };
+  const incomplete = pipelineDiscoveryIdentity(config, ['a'], true);
+  const recovered = pipelineDiscoveryIdentity(config, ['a', 'b'], false);
+  assert.notEqual(incomplete, recovered);
+  assert.notEqual(incomplete, pipelineDiscoveryIdentity(config, ['a'], false));
+  assert.equal(recovered, pipelineDiscoveryIdentity(config, ['a', 'b'], false));
+  assert.notEqual(
+    recovered,
+    pipelineDiscoveryIdentity(config, ['b', 'a'], false)
+  );
+  assert.notEqual(
+    recovered,
+    pipelineDiscoveryIdentity({ presets: ['other'] }, ['a', 'b'], false)
+  );
 });

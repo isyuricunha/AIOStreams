@@ -4,6 +4,7 @@
   getSimpleTextHash,
   maskSensitiveInfo,
   requiresOnlyGenre,
+  PossibleRecursiveRequestError,
 } from '../utils/index.js';
 import { config as appConfig } from '../config/index.js';
 import { constants } from '../utils/index.js';
@@ -14,6 +15,7 @@ import { createProxy } from '../proxy/index.js';
 import { getAddonName } from '../utils/general.js';
 import type { Addon, Resource, UserData } from '../db/index.js';
 import type { AIOStreamsContext } from './types.js';
+import { classifyAddonError } from '../analytics/index.js';
 
 const logger = createLogger('core');
 
@@ -236,8 +238,10 @@ export async function fetchManifests(ctx: AIOStreamsContext): Promise<void> {
   ctx.manifests = Object.fromEntries(
     await Promise.all(
       ctx.addons.map(async (addon) => {
+        let manifestRequested = false;
         try {
           validateAddon(ctx, addon);
+          manifestRequested = true;
           return [
             addon.instanceId,
             await new Wrapper(addon).getManifest({
@@ -252,6 +256,11 @@ export async function fetchManifests(ctx: AIOStreamsContext): Promise<void> {
             ctx.addonInitialisationErrors.push({
               addon: addon,
               error: error.message,
+              ...(manifestRequested &&
+                !(error instanceof PossibleRecursiveRequestError) && {
+                  manifestErrorKind: classifyAddonError('manifest', error)
+                    .error_kind,
+                }),
             });
             logger.error(
               { err: error.message },
