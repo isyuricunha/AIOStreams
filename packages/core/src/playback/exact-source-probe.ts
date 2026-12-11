@@ -102,7 +102,9 @@ type ProbeFailure =
 export class ExactSourceProbeError extends Error {
   constructor(
     readonly code: ProbeFailure,
-    readonly httpReason?: HttpSourceError['reason']
+    readonly httpReason?: HttpSourceError['reason'],
+    readonly httpPolicyDetail?: HttpSourceError['policyDetail'],
+    readonly httpStatus?: number
   ) {
     super(`Exact source probe: ${code}`);
     this.name = 'ExactSourceProbeError';
@@ -217,7 +219,11 @@ class InputBudget {
             ? error
             : new ExactSourceProbeError(
                 'input-read',
-                error instanceof HttpSourceError ? error.reason : undefined
+                error instanceof HttpSourceError ? error.reason : undefined,
+                error instanceof HttpSourceError
+                  ? error.policyDetail
+                  : undefined,
+                error instanceof HttpSourceError ? error.httpStatus : undefined
               )
         );
       throw failure(this.job.signal);
@@ -765,9 +771,15 @@ export class ExactSourceProber {
       return observation(result, media, input.reader.size);
     } catch (error) {
       if (controller.signal.aborted) throw failure(controller.signal);
-      throw error instanceof ExactSourceProbeError
-        ? error
-        : new ExactSourceProbeError('inconclusive');
+      if (error instanceof ExactSourceProbeError) throw error;
+      if (error instanceof HttpSourceError)
+        throw new ExactSourceProbeError(
+          'input-read',
+          error.reason,
+          error.policyDetail,
+          error.httpStatus
+        );
+      throw new ExactSourceProbeError('inconclusive');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancelled);

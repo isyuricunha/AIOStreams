@@ -97,6 +97,7 @@ export function venaryoHlsFallback(
           emit({
             type: 'failed',
             error: attempt.unsupported.reason,
+            ...(diagnostic && { diagnostic }),
           });
       } else if (attempt.originalFailure) {
         emit(
@@ -165,7 +166,11 @@ export function venaryoHlsFallback(
           release(attempt);
           // No native renderer can open a redacted source. Let the normal
           // version-failover controller handle a failed mediated attempt.
-          emit({ type: 'failed', error: unsupported.reason });
+          emit({
+            type: 'failed',
+            error: unsupported.reason,
+            diagnostic: { reason: 'mediated-prepare-unavailable' },
+          });
         } else {
           attempt.phase = 'original';
           emit(attempt.originalFailure ?? handoff(attempt, unsupported));

@@ -22,7 +22,9 @@ const harness = vi.hoisted(() => ({
   exactError: class extends Error {
     constructor(
       readonly code: string,
-      readonly httpReason?: string
+      readonly httpReason?: string,
+      readonly httpPolicyDetail?: string,
+      readonly httpStatus?: number
     ) {
       super('fixture probe error');
     }
@@ -33,7 +35,11 @@ const harness = vi.hoisted(() => ({
     }
   },
   httpError: class extends Error {
-    constructor(readonly reason: string) {
+    constructor(
+      readonly reason: string,
+      readonly policyDetail?: string,
+      readonly httpStatus?: number
+    ) {
       super('fixture sensitive URL');
     }
   },
@@ -391,6 +397,45 @@ function configureNativeFixture(modes: string[]) {
 }
 
 describe('named Venaryo prepare diagnostics', () => {
+  it('reports the exact probe stage and safe policy evidence', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    const error = new harness.exactError(
+      'input-read',
+      'not-authorized',
+      'dns-nonpublic'
+    );
+    lease.observe.mockRejectedValueOnce(error);
+    await expect(prepare()).rejects.toBe(error);
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        reason: 'mediated-http-not-authorized',
+        stage: 'probe',
+        probeCode: 'input-read',
+        policyDetail: 'dns-nonpublic',
+        result: 'failed',
+      }),
+      'Venaryo playback'
+    );
+  });
+
+  it('reports an actually observed upstream HTTP status without exposing the error message', async () => {
+    const { prepare, lease } = configureNativeFixture([]);
+    const error = new harness.httpError('access-denied', undefined, 403);
+    lease.observe.mockRejectedValueOnce(error);
+    await expect(prepare()).rejects.toBe(error);
+    expect(harness.playbackLog).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        reason: 'mediated-http-access-denied',
+        stage: 'probe',
+        httpStatus: 403,
+      }),
+      'Venaryo playback'
+    );
+    expect(JSON.stringify(harness.playbackLog.mock.calls)).not.toContain(
+      'fixture sensitive URL'
+    );
+  });
+
   it('chooses relay or conversion from one exact observation, retaining relay-only refusal', async () => {
     const { prepare, lease } = configureNativeFixture([]);
     harness.directPlan.mockReturnValueOnce('mp4');
@@ -484,6 +529,8 @@ describe('named Venaryo prepare diagnostics', () => {
       expect.objectContaining({
         mode: 'unknown',
         reason: 'mediated-no-plan',
+        stage: 'plan',
+        planDetail: 'software-plan-unavailable',
         result: 'unavailable',
         source: expect.stringMatching(/^[0-9a-f]{16}$/),
       }),

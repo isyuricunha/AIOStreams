@@ -126,6 +126,7 @@ export {
   createHttpSourceReader,
   canUseResolvedPublicHttpSource,
   HttpSourceError,
+  type HttpSourcePolicyDetail,
   type ProgressiveHttpReader,
   type SequentialHttpReader,
 } from './playback/http-source.js';

@@ -11,6 +11,8 @@ import {
   ExactSourceProber,
 } from './exact-source-probe.js';
 
+import { HttpSourceError } from './http-source.js';
+
 const ffprobe = '/usr/bin/ffprobe';
 const ffmpeg = '/usr/bin/ffmpeg';
 const available = [ffprobe, ffmpeg].every(
@@ -686,3 +688,27 @@ test('keeps unknown metadata missing and maps only positive stream side-data fac
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test(
+  'preserves typed HTTP evidence from the first protected probe read',
+  { skip: !available },
+  async () => {
+    const probe = new ExactSourceProber({ ffprobePath: ffprobe });
+    const original = new HttpSourceError('not-authorized', 'dns-nonpublic');
+    await assert.rejects(
+      probe.probe({
+        size: 8192,
+        async open() {
+          throw original;
+        },
+      }),
+      (error: unknown) => {
+        assert(error instanceof ExactSourceProbeError);
+        assert.equal(error.code, 'input-read');
+        assert.equal(error.httpReason, original.reason);
+        assert.equal(error.httpPolicyDetail, original.policyDetail);
+        return true;
+      }
+    );
+  }
+);

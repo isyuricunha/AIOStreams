@@ -48,6 +48,7 @@ import {
   VENARYO_PUBLIC_CREDENTIAL_SCOPE,
 } from './venaryo-native-policy.js';
 import { playbackLogs } from './venaryo-playback-log-runtime.js';
+import type { PrepareStage, PlanDetail } from './venaryo-playback-logs.js';
 
 interface Mounted {
   readonly origin: string;
@@ -160,10 +161,15 @@ export function initializeVenaryoPlayback(): void {
         return undefined;
       const { itemId, sourceId } = request.target;
       let logSource: { sourceId: string; addon?: string } | undefined;
+      let stage: PrepareStage = 'resolve';
       function unavailable(
-        reason: 'mediated-source-unavailable' | 'mediated-no-plan'
+        reason: 'mediated-source-unavailable' | 'mediated-no-plan',
+        planDetail?: PlanDetail
       ) {
-        playbackLogs.attempt('unknown', reason, logSource)('unavailable');
+        playbackLogs.attempt('unknown', reason, logSource, {
+          stage,
+          planDetail,
+        })('unavailable');
         return undefined;
       }
       try {
@@ -193,6 +199,7 @@ export function initializeVenaryoPlayback(): void {
         )
           return unavailable('mediated-source-unavailable');
         const verifiedSource = logSource;
+        stage = 'open';
         const lease = await runtime.openSource(
           {
             principalScope: snapshot.userId,
@@ -205,7 +212,9 @@ export function initializeVenaryoPlayback(): void {
             ? ([privateMediaActor(snapshot, revision)] as const)
             : [])
         );
+        stage = 'probe';
         const observed = await lease.observe(signal);
+        stage = 'plan';
         // Browser counters request a repair; only the exact server observation
         // can authorize it. Never discard alternate tracks, embedded subtitles,
         // or attachments to repair an otherwise running video.
@@ -217,7 +226,7 @@ export function initializeVenaryoPlayback(): void {
               (track) => track.type !== 'video' && track.type !== 'audio'
             ))
         )
-          return unavailable('mediated-no-plan');
+          return unavailable('mediated-no-plan', 'audio-repair-tracks');
         const measuredTicks = Math.round(
           observed.durationSeconds * 1000 * TICKS_PER_MS
         );
@@ -249,7 +258,7 @@ export function initializeVenaryoPlayback(): void {
             };
           }
           if (request.directRelay === true)
-            return unavailable('mediated-no-plan');
+            return unavailable('mediated-no-plan', 'relay-incompatible');
         }
         // The browser has already rejected native delivery of this exact source.
         // Only remove the advertised relay capability; retain every other limit.
@@ -305,7 +314,8 @@ export function initializeVenaryoPlayback(): void {
             mode === 'audio-only'
               ? venaryoAudioOnlyPlan(eligible, candidate)
               : venaryoVideoEncodePlan(mode, eligible, candidate);
-          if (!plan) return unavailable('mediated-no-plan');
+          if (!plan)
+            return unavailable('mediated-no-plan', 'software-plan-unavailable');
           return {
             target: request.target,
             container: 'mpegts',
@@ -324,7 +334,7 @@ export function initializeVenaryoPlayback(): void {
               ),
           };
         }
-        return unavailable('mediated-no-plan');
+        return unavailable('mediated-no-plan', 'no-compatible-plan');
       } catch (error) {
         const httpReason =
           error instanceof HttpSourceError
@@ -336,7 +346,8 @@ export function initializeVenaryoPlayback(): void {
           playbackLogs.attempt(
             'unknown',
             'mediated-prepare-cancelled',
-            logSource
+            logSource,
+            { stage }
           )('cancelled');
         else
           playbackLogs.attempt(
@@ -353,7 +364,23 @@ export function initializeVenaryoPlayback(): void {
                       error.code === 'timeout'
                     ? 'mediated-probe-timeout'
                     : 'mediated-prepare-error',
-            logSource
+            logSource,
+            {
+              stage,
+              policyDetail:
+                error instanceof HttpSourceError
+                  ? error.policyDetail
+                  : error instanceof ExactSourceProbeError
+                    ? error.httpPolicyDetail
+                    : undefined,
+              probeCode:
+                error instanceof ExactSourceProbeError ? error.code : undefined,
+              httpStatus:
+                error instanceof HttpSourceError ||
+                error instanceof ExactSourceProbeError
+                  ? error.httpStatus
+                  : undefined,
+            }
           )('failed');
         throw error;
       }

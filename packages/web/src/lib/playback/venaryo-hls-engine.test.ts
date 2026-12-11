@@ -198,7 +198,11 @@ test('a running remux lease failure releases media and invokes native failover w
   assert.deepEqual(h.events, [
     start,
     position,
-    { type: 'failed', error: unsupported.reason },
+    {
+      type: 'failed',
+      error: unsupported.reason,
+      diagnostic: { reason: 'hls-lease-renewal-failed' },
+    },
   ]);
   assert.equal(h.preparations, 1);
   assert.equal(h.released, 1);
@@ -301,6 +305,32 @@ test('mediated-only preparation failure never opens the native source', async ()
   assert.deepEqual(h.loads, []);
   assert.equal(h.events.length, 1);
   assert.equal(h.events[0].type, 'failed');
+  assert.deepEqual(h.events[0].diagnostic, {
+    reason: 'mediated-prepare-unavailable',
+  });
+});
+
+test('a running converted renderer preserves the terminal diagnostic without opening another source', async () => {
+  const h = harness();
+  h.engine.load(file);
+  h.send(unsupported);
+  h.lease.resolve(h.converted);
+  await tick();
+  h.send(start);
+  h.send({
+    ...unsupported,
+    diagnostic: { reason: 'hls-network', httpStatus: 503 },
+  });
+  assert.deepEqual(h.events, [
+    start,
+    {
+      type: 'failed',
+      error: unsupported.reason,
+      diagnostic: { reason: 'hls-network', httpStatus: 503 },
+    },
+  ]);
+  assert.equal(h.preparations, 1);
+  assert.equal(h.released, 1);
 });
 
 test('closing a mediated-only preparation aborts it and releases a late result', async () => {
@@ -388,7 +418,11 @@ test('a running proxy lease failure invokes native position-aware recovery', asy
   assert.deepEqual(h.events, [
     start,
     position,
-    { type: 'failed', error: unsupported.reason },
+    {
+      type: 'failed',
+      error: unsupported.reason,
+      diagnostic: { reason: 'hls-lease-renewal-failed' },
+    },
   ]);
   assert.equal(h.preparations, 1);
   assert.equal(h.released, 1);

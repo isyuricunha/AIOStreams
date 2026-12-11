@@ -8,7 +8,8 @@ export interface StartupDiagnostic {
     | 'hls-network'
     | 'hls-media'
     | 'hls-other'
-    | 'hls-lease-renewal-failed';
+    | 'hls-lease-renewal-failed'
+    | 'mediated-prepare-unavailable';
   httpStatus?: number;
 }
 

@@ -103,6 +103,31 @@ export interface HttpSourceReader {
   close(): Promise<void>;
 }
 
+/** Stable, non-sensitive evidence. These codes describe policy decisions,
+ * not upstream content availability or permission to relax a policy. */
+export type HttpSourcePolicyDetail =
+  | 'invalid-url'
+  | 'unsafe-url'
+  | 'dns-host-mismatch'
+  | 'dns-resolution-failed'
+  | 'dns-nonpublic'
+  | 'dns-family-unavailable'
+  | 'public-scope-invalid'
+  | 'public-origin-excluded'
+  | 'public-port-disallowed'
+  | 'public-address-nonpublic'
+  | 'header-count'
+  | 'header-disallowed'
+  | 'header-duplicate'
+  | 'header-invalid'
+  | 'grant-missing'
+  | 'redirect-disabled'
+  | 'redirect-location-missing'
+  | 'redirect-limit'
+  | 'redirect-origin-disallowed'
+  | 'redirect-downgrade'
+  | 'sequential-not-public';
+
 export class HttpSourceError extends Error {
   constructor(
     readonly reason:
@@ -121,7 +146,9 @@ export class HttpSourceError extends Error {
       | 'error-document'
       | 'changed'
       | 'unsupported-media'
-      | TlsFailure
+      | TlsFailure,
+    readonly policyDetail?: HttpSourcePolicyDetail,
+    readonly httpStatus?: number
   ) {
     super(`HTTP media source: ${reason}`);
     this.name = 'HttpSourceError';
@@ -226,12 +253,12 @@ function limit(
 
 function mediaUrl(value: string, base?: URL): URL {
   if (typeof value !== 'string' || value.length === 0 || value.length > 16384)
-    throw new HttpSourceError('not-authorized');
+    throw new HttpSourceError('not-authorized', 'invalid-url');
   let url: URL;
   try {
     url = new URL(value, base);
   } catch {
-    throw new HttpSourceError('not-authorized');
+    throw new HttpSourceError('not-authorized', 'invalid-url');
   }
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (
@@ -242,7 +269,7 @@ function mediaUrl(value: string, base?: URL): URL {
     host === 'localhost' ||
     host.endsWith('.localhost')
   )
-    throw new HttpSourceError('not-authorized');
+    throw new HttpSourceError('not-authorized', 'unsafe-url');
   return url;
 }
 
@@ -255,25 +282,24 @@ function sameWireHost(a: string, b: string): boolean {
 
 function restrictedLookup(origin: URL, pinned?: LookupAddress): LookupFunction {
   return (hostname, options, resolve) => {
-    const refuse = () => resolve(new HttpSourceError('not-authorized'), '', 0);
-    if (!sameWireHost(hostname, origin.hostname)) return refuse();
+    const refuse = (detail: HttpSourcePolicyDetail) =>
+      resolve(new HttpSourceError('not-authorized', detail), '', 0);
+    if (!sameWireHost(hostname, origin.hostname))
+      return refuse('dns-host-mismatch');
     const deliver = (addresses: LookupAddress[]) => {
       const compatible = options.family
         ? addresses.filter((a) => a.family === options.family)
         : addresses;
-      if (!compatible.length) return refuse();
+      if (!compatible.length) return refuse('dns-family-unavailable');
       if (options.all) resolve(null, compatible);
       else resolve(null, compatible[0].address, compatible[0].family);
     };
     if (pinned) return deliver([pinned]);
     // Check every result in the lookup consumed by the socket, not a separate preflight DNS query.
     lookup(hostname, { all: true }, (error, addresses) => {
-      if (
-        error ||
-        !addresses.length ||
-        addresses.some((a) => !isPublicAddress(a.address))
-      )
-        return refuse();
+      if (error || !addresses.length) return refuse('dns-resolution-failed');
+      if (addresses.some((a) => !isPublicAddress(a.address)))
+        return refuse('dns-nonpublic');
       deliver(addresses);
     });
   };
@@ -375,7 +401,9 @@ function publicStatusError(status: number): HttpSourceError {
         ? 'missing'
         : status === 412
           ? 'changed'
-          : 'http-status'
+          : 'http-status',
+    undefined,
+    status
   );
 }
 
@@ -500,13 +528,18 @@ function resolvedPublicGrant(
   if (
     source.credentialScope !== 'public-direct' ||
     !source.principalScope ||
-    source.principalScope.length > 256 ||
-    url.hostname.replace(/\.$/, '') ===
-      new URL(excludedOrigin).hostname.replace(/\.$/, '') ||
-    url.port ||
-    (isIP(address) !== 0 && !isPublicAddress(address))
+    source.principalScope.length > 256
   )
-    throw new HttpSourceError('not-authorized');
+    throw new HttpSourceError('not-authorized', 'public-scope-invalid');
+  if (
+    url.hostname.replace(/\.$/, '') ===
+    new URL(excludedOrigin).hostname.replace(/\.$/, '')
+  )
+    throw new HttpSourceError('not-authorized', 'public-origin-excluded');
+  if (url.port)
+    throw new HttpSourceError('not-authorized', 'public-port-disallowed');
+  if (isIP(address) !== 0 && !isPublicAddress(address))
+    throw new HttpSourceError('not-authorized', 'public-address-nonpublic');
   // The socket's restrictedLookup rejects all non-public DNS answers.
   return {
     origin: new URL(url.origin),
@@ -524,17 +557,19 @@ function validatedHeaders(
   const headers: Record<string, string> = Object.create(null);
   const supplied = Object.entries(source.headers ?? {});
   if (supplied.length > HEADER_ALLOWLIST.size)
-    throw new HttpSourceError('not-authorized');
+    throw new HttpSourceError('not-authorized', 'header-count');
   for (const [key, value] of supplied) {
     const name = key.toLowerCase();
+    if (!grant.headers.has(name))
+      throw new HttpSourceError('not-authorized', 'header-disallowed');
+    if (headers[name] !== undefined)
+      throw new HttpSourceError('not-authorized', 'header-duplicate');
     if (
-      !grant.headers.has(name) ||
-      headers[name] !== undefined ||
       typeof value !== 'string' ||
       value.length > 8192 ||
       /[\x00-\x1f\x7f\u0100-\uffff]/.test(value)
     )
-      throw new HttpSourceError('not-authorized');
+      throw new HttpSourceError('not-authorized', 'header-invalid');
     headers[name] = value;
   }
   return headers;
@@ -565,9 +600,15 @@ function safeError(
 ): HttpSourceError {
   if (deadline.aborted) return new HttpSourceError('timeout');
   if (signal.aborted) return new HttpSourceError('cancelled');
-  return error instanceof HttpSourceError
-    ? error
-    : new HttpSourceError(tlsFailure(error) ?? 'transport');
+  // Undici/socket wrappers may carry our restricted-lookup error as a cause.
+  // Inspect only typed, bounded causes; never surface a transport message.
+  let cause = error;
+  for (let depth = 0; depth < 4; depth++) {
+    if (cause instanceof HttpSourceError) return cause;
+    if (!(cause instanceof Error)) break;
+    cause = cause.cause;
+  }
+  return new HttpSourceError(tlsFailure(error) ?? 'transport');
 }
 
 /** Internal test seam for the single outbound hop. Production always uses the pool below. */
@@ -625,7 +666,7 @@ export function createHttpSourceOperations(
               g.credentialScope === source.credentialScope &&
               g.origin.origin === url.origin
           );
-    if (!grant) throw new HttpSourceError('not-authorized');
+    if (!grant) throw new HttpSourceError('not-authorized', 'grant-missing');
     const headers = validatedHeaders(source, grant);
     return { grant, url, headers };
   }
@@ -686,16 +727,24 @@ export function createHttpSourceOperations(
         return { response, finalUrl: current.href };
       discard(response.body);
       const location = singleHeader(response, 'location');
-      if (options.rejectRedirects || !location || hop >= 2)
-        throw new HttpSourceError('not-authorized');
+      if (options.rejectRedirects)
+        throw new HttpSourceError('not-authorized', 'redirect-disabled');
+      if (!location)
+        throw new HttpSourceError(
+          'not-authorized',
+          'redirect-location-missing'
+        );
+      if (hop >= 2)
+        throw new HttpSourceError('not-authorized', 'redirect-limit');
       const next = mediaUrl(location, current);
       if (next.origin !== grant.origin.origin) {
-        if (
-          !grant.resolvedPublic ||
-          !options.resolvedPublic ||
-          (current.protocol === 'https:' && next.protocol !== 'https:')
-        )
-          throw new HttpSourceError('not-authorized');
+        if (!grant.resolvedPublic || !options.resolvedPublic)
+          throw new HttpSourceError(
+            'not-authorized',
+            'redirect-origin-disallowed'
+          );
+        if (current.protocol === 'https:' && next.protocol !== 'https:')
+          throw new HttpSourceError('not-authorized', 'redirect-downgrade');
         grant = resolvePublic(
           {
             principalScope: grant.principalScope,
@@ -944,7 +993,7 @@ export function createHttpSourceOperations(
   ): Promise<SequentialHttpReader> {
     const authorized = authorize(source);
     if (!authorized.grant.resolvedPublic)
-      throw new HttpSourceError('not-authorized');
+      throw new HttpSourceError('not-authorized', 'sequential-not-public');
     if (signal.aborted) throw new HttpSourceError('cancelled');
     if (closeSequential || active >= maxConcurrent)
       throw new HttpSourceError('busy');

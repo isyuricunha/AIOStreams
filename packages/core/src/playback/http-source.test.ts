@@ -2029,3 +2029,104 @@ test(
     }
   }
 );
+
+test('policy evidence distinguishes the precise rejected boundary without exposing the URL or headers', async () => {
+  const publicSource: HealthSource = {
+    principalScope: 'fixture',
+    credentialScope: 'public-direct',
+    url: 'https://media.example/video.mp4?token=synthetic-secret',
+  };
+  const options = {
+    resolvedPublic: { excludedOrigin: 'https://player.example' },
+  };
+  let sends = 0;
+  const reader = createHttpSourceOperations([], options, async () => {
+    sends++;
+    return partial(0, 4096);
+  });
+  const rejected = [
+    [
+      { ...publicSource, url: 'https://media.example:8443/video.mp4' },
+      'public-port-disallowed',
+    ],
+    [
+      { ...publicSource, url: 'http://127.0.0.1/video.mp4' },
+      'public-address-nonpublic',
+    ],
+    [
+      { ...publicSource, url: 'https://player.example/video.mp4' },
+      'public-origin-excluded',
+    ],
+    [
+      { ...publicSource, url: 'https://user:pass@media.example/video.mp4' },
+      'unsafe-url',
+    ],
+    [
+      { ...publicSource, headers: { 'X-Secret': 'synthetic-secret' } },
+      'header-disallowed',
+    ],
+    [
+      {
+        ...publicSource,
+        headers: { 'User-Agent': 'one', 'user-agent': 'two' },
+      },
+      'header-duplicate',
+    ],
+    [
+      { ...publicSource, headers: { Referer: 'invalid\nvalue' } },
+      'header-invalid',
+    ],
+  ] as const;
+  for (const [candidate, detail] of rejected) {
+    await assert.rejects(
+      reader.openProgressiveReader(candidate, signal()),
+      (error: unknown) => {
+        assert(error instanceof HttpSourceError);
+        assert.equal(error.reason, 'not-authorized');
+        assert.equal(error.policyDetail, detail);
+        assert.doesNotMatch(
+          JSON.stringify(error),
+          /synthetic-secret|media\.example|invalid.*value/
+        );
+        return true;
+      }
+    );
+  }
+  assert.equal(sends, 0);
+  const redirect = (location?: string, rejectRedirects = false) =>
+    createHttpSourceOperations([], { ...options, rejectRedirects }, async () =>
+      response(302, location ? { location } : {})
+    );
+  for (const [transport, detail] of [
+    [redirect('http://media.example/video.mp4'), 'redirect-downgrade'],
+    [redirect(undefined), 'redirect-location-missing'],
+    [redirect('/another', true), 'redirect-disabled'],
+    [redirect('/another'), 'redirect-limit'],
+  ] as const) {
+    await assert.rejects(
+      transport.openProgressiveReader(publicSource, signal()),
+      (error: unknown) =>
+        error instanceof HttpSourceError && error.policyDetail === detail
+    );
+  }
+  const wrapped = createHttpSourceOperations([], options, async () => {
+    throw new Error('socket wrapper secret', {
+      cause: new HttpSourceError('not-authorized', 'dns-nonpublic'),
+    });
+  });
+  await assert.rejects(
+    wrapped.openProgressiveReader(publicSource, signal()),
+    (error: unknown) =>
+      error instanceof HttpSourceError && error.policyDetail === 'dns-nonpublic'
+  );
+  const denied = createHttpSourceOperations([], options, async () =>
+    response(403)
+  );
+  await assert.rejects(
+    denied.openProgressiveReader(publicSource, signal()),
+    (error: unknown) =>
+      error instanceof HttpSourceError &&
+      error.reason === 'access-denied' &&
+      error.httpStatus === 403
+  );
+});

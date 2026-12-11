@@ -1,3 +1,7 @@
+import type {
+  HttpSourcePolicyDetail,
+  ExactSourceProbeError,
+} from '@aiostreams/core';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 const CLIENT_REASONS = [
@@ -9,6 +13,7 @@ const CLIENT_REASONS = [
   'hls-media',
   'hls-other',
   'hls-lease-renewal-failed',
+  'mediated-prepare-unavailable',
 ] as const;
 type ClientReason = (typeof CLIENT_REASONS)[number];
 
@@ -68,6 +73,83 @@ export type PlaybackResult =
   | 'client-reported-failure'
   | 'client-renderer-fallback';
 
+export type PrepareStage = 'resolve' | 'open' | 'probe' | 'plan';
+export type PlanDetail =
+  | 'audio-repair-tracks'
+  | 'relay-incompatible'
+  | 'software-plan-unavailable'
+  | 'no-compatible-plan';
+export interface PrepareEvidence {
+  stage: PrepareStage;
+  policyDetail?: HttpSourcePolicyDetail;
+  probeCode?: ExactSourceProbeError['code'];
+  planDetail?: PlanDetail;
+  httpStatus?: number;
+}
+
+const PREPARE_STAGES = new Set(['resolve', 'open', 'probe', 'plan']);
+const POLICY_DETAILS = new Set([
+  'invalid-url',
+  'unsafe-url',
+  'dns-host-mismatch',
+  'dns-resolution-failed',
+  'dns-nonpublic',
+  'dns-family-unavailable',
+  'public-scope-invalid',
+  'public-origin-excluded',
+  'public-port-disallowed',
+  'public-address-nonpublic',
+  'header-count',
+  'header-disallowed',
+  'header-duplicate',
+  'header-invalid',
+  'grant-missing',
+  'redirect-disabled',
+  'redirect-location-missing',
+  'redirect-limit',
+  'redirect-origin-disallowed',
+  'redirect-downgrade',
+  'sequential-not-public',
+]);
+const PROBE_CODES = new Set([
+  'invalid-options',
+  'invalid-source',
+  'busy',
+  'unsupported-media',
+  'inconclusive',
+  'input-read',
+  'input-limit',
+  'input-cleanup-timeout',
+  'output-limit',
+  'backend-unavailable',
+  'backend-failed',
+  'cancelled',
+  'timeout',
+]);
+const PLAN_DETAILS = new Set([
+  'audio-repair-tracks',
+  'relay-incompatible',
+  'software-plan-unavailable',
+  'no-compatible-plan',
+]);
+
+// Explicit projection even for server-owned evidence; do not spread arbitrary
+// error properties, headers, messages, URLs or client-supplied values.
+function prepareFields(evidence?: PrepareEvidence) {
+  if (!evidence || !PREPARE_STAGES.has(evidence.stage)) return {};
+  const { stage, policyDetail, probeCode, planDetail, httpStatus } = evidence;
+  return {
+    stage,
+    ...(policyDetail && POLICY_DETAILS.has(policyDetail) && { policyDetail }),
+    ...(probeCode && PROBE_CODES.has(probeCode) && { probeCode }),
+    ...(planDetail && PLAN_DETAILS.has(planDetail) && { planDetail }),
+    ...(typeof httpStatus === 'number' &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 400 &&
+      httpStatus <= 599 && { httpStatus }),
+  };
+}
+
 export interface PlaybackLog {
   event: 'playback_attempt';
   attemptId: string;
@@ -79,6 +161,10 @@ export interface PlaybackLog {
   workerCode?: string;
   selectionId?: string;
   httpStatus?: number;
+  stage?: PrepareStage;
+  policyDetail?: HttpSourcePolicyDetail;
+  probeCode?: ExactSourceProbeError['code'];
+  planDetail?: PlanDetail;
 }
 
 interface SourceRef {
@@ -191,7 +277,8 @@ export function createPlaybackLogs(
     mode: PlaybackMode,
     reason: PlaybackReason,
     labels: ReturnType<typeof sourceLabels>,
-    selectionId?: string
+    selectionId?: string,
+    evidence?: PrepareEvidence
   ) {
     const base = {
       event: 'playback_attempt' as const,
@@ -200,6 +287,7 @@ export function createPlaybackLogs(
       ...labels,
       mode,
       reason,
+      ...prepareFields(evidence),
     };
     return {
       id: base.attemptId,
@@ -247,9 +335,11 @@ export function createPlaybackLogs(
   function attempt(
     mode: PlaybackMode,
     reason: PlaybackReason,
-    source?: SourceRef
+    source?: SourceRef,
+    evidence?: PrepareEvidence
   ) {
-    return makeAttempt(mode, reason, sourceLabels(source)).log;
+    return makeAttempt(mode, reason, sourceLabels(source), undefined, evidence)
+      .log;
   }
 
   // Match a report only to an exact recent offer or redirect for this viewer.

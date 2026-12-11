@@ -33,6 +33,30 @@ function recorder(
 }
 
 describe('server playback logs', () => {
+  it('allowlists server preparation evidence and rejects arbitrary diagnostics', () => {
+    const { records, log } = recorder();
+    log.attempt('unknown', 'mediated-http-not-authorized', source, {
+      stage: 'open',
+      policyDetail: 'redirect-limit',
+    })('failed');
+    log.attempt('unknown', 'mediated-prepare-error', source, {
+      stage: 'probe',
+      policyDetail: secret,
+      probeCode: secret,
+      planDetail: secret,
+      httpStatus: 999,
+      url: secret,
+    } as unknown as Parameters<typeof log.attempt>[3])('failed');
+    expect(records[0]).toMatchObject({
+      stage: 'open',
+      policyDetail: 'redirect-limit',
+    });
+    expect(records[1]).toMatchObject({ stage: 'probe' });
+    expect(records[1]).not.toHaveProperty('policyDetail');
+    expect(records[1]).not.toHaveProperty('httpStatus');
+    expect(JSON.stringify(records)).not.toContain(secret);
+  });
+
   it('correlates only signed-in viewer, item, session and source; logs no raw ids', () => {
     const { records, log } = recorder();
     log.plan(scope, source);
