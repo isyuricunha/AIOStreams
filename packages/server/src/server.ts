@@ -1,3 +1,8 @@
+import {
+  registerCacheWarmTask,
+  startCacheWarmTask,
+  stopCacheWarmTask,
+} from './routes/jellyfin/cache-warm.js';
 import app from './app.js';
 import {
   attachJellyfinWebSocket,
@@ -529,6 +534,7 @@ async function start() {
     registerStreamTasks();
     registerReleaseBlocklistTasks();
     registerJellyfinTasks();
+    registerCacheWarmTask();
     // Otherwise sessions from the last run stay active forever.
     await recoverStreamSessions().catch((error) =>
       logger.warn('Failed to recover orphaned stream sessions:', error)
@@ -564,6 +570,7 @@ async function start() {
         `Server running on port ${appConfig.bootstrap.port}: ${JSON.stringify(server.address())}`
       );
       settleMetricsHistory();
+      startCacheWarmTask();
     });
     attachJellyfinWebSocket(server);
     attachPartyRelay(server);
@@ -576,6 +583,7 @@ async function start() {
 
 async function shutdown() {
   TaskManager.stopAll();
+  await stopCacheWarmTask();
   await closeVenaryoPlayback().catch(() =>
     logger.warn('Venaryo playback cleanup failed')
   );

@@ -293,10 +293,11 @@ export class UserRepository {
 
   static async getRawUser(
     uuid: string,
-    password: string
+    password: string,
+    touch = true
   ): Promise<UserData | null> {
     try {
-      const config = await this.loadRawUser(uuid, password);
+      const config = await this.loadRawUser(uuid, password, touch);
       logger.info(`Retrieved raw configuration for user ${uuid}`);
       return config;
     } catch (error) {
@@ -309,16 +310,18 @@ export class UserRepository {
 
   static async getUser(
     uuid: string,
-    password: string
+    password: string,
+    touch = true
   ): Promise<UserData | null> {
     try {
-      let config = await this.loadRawUser(uuid, password);
+      let config = await this.loadRawUser(uuid, password, touch);
 
       if (config.parentConfig?.uuid) {
         try {
           const parent = await this.loadRawUser(
             config.parentConfig.uuid,
-            config.parentConfig.password
+            config.parentConfig.password,
+            touch
           );
           config = mergeConfigs(parent, config);
           // mergeConfigs starts from the child, so trust has to be carried
@@ -490,7 +493,8 @@ export class UserRepository {
 
   private static async loadRawUser(
     uuid: string,
-    password: string
+    password: string,
+    touch = true
   ): Promise<UserData> {
     const db = getDb();
     const row = await db.maybeOne<UserRow>(
@@ -503,11 +507,12 @@ export class UserRepository {
 
     const key = await this.resolveConfigKey(uuid, password, row);
 
-    await db.exec(
-      sql`UPDATE users SET accessed_at = CURRENT_TIMESTAMP
+    if (touch)
+      await db.exec(
+        sql`UPDATE users SET accessed_at = CURRENT_TIMESTAMP
            WHERE uuid = ${uuid}
              AND (accessed_at IS NULL OR accessed_at < ${db.intervalAgo(1, 'hours')})`
-    );
+      );
 
     return this.prepareLoadedConfig(
       this.decryptConfigWithKey(row.config, key),

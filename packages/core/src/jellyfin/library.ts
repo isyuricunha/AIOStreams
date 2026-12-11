@@ -141,7 +141,8 @@ const busy = (limit: LimitFunction) =>
 export function limitedCatalog<T>(
   uuid: string,
   request: () => Promise<T>,
-  background = false
+  background = false,
+  signal?: AbortSignal
 ): Promise<T> {
   let lanes = catalogLanes.get(uuid);
   if (!lanes) {
@@ -155,8 +156,28 @@ export function limitedCatalog<T>(
   const own = lanes;
   const run = background
     ? own.background(async () => {
-        while (busy(own.reads))
-          await new Promise<void>((wake) => own.waiting.push(wake));
+        while (busy(own.reads)) {
+          signal?.throwIfAborted();
+          await new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              signal?.removeEventListener('abort', abort);
+              const index = own.waiting.indexOf(wake);
+              if (index !== -1) own.waiting.splice(index, 1);
+            };
+            const wake = () => {
+              cleanup();
+              resolve();
+            };
+            const abort = () => {
+              cleanup();
+              reject(signal?.reason);
+            };
+            own.waiting.push(wake);
+            signal?.addEventListener('abort', abort, { once: true });
+            if (signal?.aborted) abort();
+          });
+        }
+        signal?.throwIfAborted();
         return request();
       })
     : own.reads(request);

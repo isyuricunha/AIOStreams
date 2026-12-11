@@ -9,11 +9,12 @@
 import { config as appConfig } from '../config/index.js';
 import { constants } from '../utils/index.js';
 import { Wrapper } from './wrapper.js';
+import { CacheWarmSkipped } from './cache-warm.js';
 import { PresetManager } from '../presets/index.js';
 import { FeatureControl } from '../utils/feature.js';
 import { createProxy } from '../proxy/index.js';
 import { getAddonName } from '../utils/general.js';
-import type { Addon, Resource, UserData } from '../db/index.js';
+import type { Addon, Manifest, Resource, UserData } from '../db/index.js';
 import type { AIOStreamsContext } from './types.js';
 import { classifyAddonError } from '../analytics/index.js';
 
@@ -27,6 +28,11 @@ export async function applyPresets(ctx: AIOStreamsContext): Promise<void> {
   const serviceWrap = ctx.userData.serviceWrap;
 
   for (const preset of ctx.userData.presets.filter((p) => p.enabled)) {
+    if (ctx.options?.cacheWarm) {
+      if (ctx.options.cacheWarm.signal.aborted) break;
+      if (['more-like-this', 'ai-companion', 'ai-search'].includes(preset.type))
+        continue;
+    }
     try {
       const Preset = PresetManager.fromId(preset.type);
       if (Preset.METADATA.DISABLED) {
@@ -93,18 +99,16 @@ export async function applyPresets(ctx: AIOStreamsContext): Promise<void> {
         : addons;
 
       ctx.addons.push(
-        ...filteredAddons.map(
-          (a): Addon => ({
-            ...a,
-            preset: {
-              ...a.preset,
-              id: preset.instanceId,
-            },
-            // if no identifier is present, we can assume that the preset can only generate one addon at a time and so no
-            // unique identifier is needed as the preset instance id is enough to identify the addon
-            instanceId: `${preset.instanceId}${getSimpleTextHash(`${a.identifier ?? ''}`).slice(0, 4)}`,
-          })
-        )
+        ...filteredAddons.map((a): Addon => ({
+          ...a,
+          preset: {
+            ...a.preset,
+            id: preset.instanceId,
+          },
+          // if no identifier is present, we can assume that the preset can only generate one addon at a time and so no
+          // unique identifier is needed as the preset instance id is enough to identify the addon
+          instanceId: `${preset.instanceId}${getSimpleTextHash(`${a.identifier ?? ''}`).slice(0, 4)}`,
+        }))
       );
 
       // Service Wrap: generate the P2P-mode addon for this preset
@@ -134,17 +138,15 @@ export async function applyPresets(ctx: AIOStreamsContext): Promise<void> {
           );
           // Only keep addons that are actually P2P (not debrid addons from presets that don't care about services)
           ctx.addons.push(
-            ...p2pAddons.map(
-              (a): Addon => ({
-                ...a,
-                preset: {
-                  ...a.preset,
-                  id: preset.instanceId,
-                },
-                instanceId: `${preset.instanceId}${getSimpleTextHash(`servicewrap-${a.identifier ?? ''}`).slice(0, 4)}`,
-                serviceWrapped: true,
-              })
-            )
+            ...p2pAddons.map((a): Addon => ({
+              ...a,
+              preset: {
+                ...a.preset,
+                id: preset.instanceId,
+              },
+              instanceId: `${preset.instanceId}${getSimpleTextHash(`servicewrap-${a.identifier ?? ''}`).slice(0, 4)}`,
+              serviceWrapped: true,
+            }))
           );
           logger.debug(
             { preset: Preset.METADATA.NAME, count: p2pAddons.length },
@@ -235,44 +237,55 @@ export function validateAddon(ctx: AIOStreamsContext, addon: Addon): void {
 }
 
 export async function fetchManifests(ctx: AIOStreamsContext): Promise<void> {
-  ctx.manifests = Object.fromEntries(
-    await Promise.all(
-      ctx.addons.map(async (addon) => {
-        let manifestRequested = false;
-        try {
-          validateAddon(ctx, addon);
-          manifestRequested = true;
-          return [
-            addon.instanceId,
-            await new Wrapper(addon).getManifest({
-              timeout: ctx.options?.increasedManifestTimeout
-                ? appConfig.resources.timeouts.manifestIncreased
-                : undefined,
-              bypassCache: ctx.options?.bypassManifestCache,
+  const fetchOne = async (addon: Addon): Promise<[string, Manifest | null]> => {
+    let manifestRequested = false;
+    try {
+      validateAddon(ctx, addon);
+      manifestRequested = true;
+      return [
+        addon.instanceId!,
+        await new Wrapper(addon).getManifest({
+          timeout: ctx.options?.increasedManifestTimeout
+            ? appConfig.resources.timeouts.manifestIncreased
+            : undefined,
+          bypassCache: ctx.options?.bypassManifestCache,
+          warm: ctx.options?.cacheWarm,
+        }),
+      ];
+    } catch (error: any) {
+      if (ctx.options?.cacheWarm && error instanceof CacheWarmSkipped)
+        return [addon.instanceId!, null];
+      if (ctx.options?.skipFailedAddons !== false) {
+        ctx.addonInitialisationErrors.push({
+          addon: addon,
+          error: error.message,
+          ...(manifestRequested &&
+            !(error instanceof PossibleRecursiveRequestError) && {
+              manifestErrorKind: classifyAddonError('manifest', error)
+                .error_kind,
             }),
-          ];
-        } catch (error: any) {
-          if (ctx.options?.skipFailedAddons !== false) {
-            ctx.addonInitialisationErrors.push({
-              addon: addon,
-              error: error.message,
-              ...(manifestRequested &&
-                !(error instanceof PossibleRecursiveRequestError) && {
-                  manifestErrorKind: classifyAddonError('manifest', error)
-                    .error_kind,
-                }),
-            });
-            logger.error(
-              { err: error.message },
-              'failed to fetch manifest, skipping'
-            );
-            return [addon.instanceId, null];
-          }
-          throw error;
-        }
-      })
-    )
-  );
+        });
+        logger.error(
+          { err: error.message },
+          'failed to fetch manifest, skipping'
+        );
+        return [addon.instanceId!, null];
+      }
+      throw error;
+    }
+  };
+  if (ctx.options?.cacheWarm) {
+    const entries: [string, Manifest | null][] = [];
+    for (const addon of ctx.addons) {
+      if (ctx.options.cacheWarm.signal.aborted) break;
+      entries.push(await fetchOne(addon));
+    }
+    ctx.manifests = Object.fromEntries(entries);
+  } else {
+    ctx.manifests = Object.fromEntries(
+      await Promise.all(ctx.addons.map(fetchOne))
+    );
+  }
 }
 
 /**

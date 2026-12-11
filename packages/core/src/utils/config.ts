@@ -517,6 +517,43 @@ export async function validateConfig(
   return config;
 }
 
+/** Prepare a previously saved configuration for metadata-only maintenance.
+ * This is not a config write or an authentication bypass. It reuses static
+ * validation and current service/preset policy, without key-validation calls,
+ * proxy probes, synced stream filters, or the normal manifest fan-out. */
+export function prepareCacheWarmConfig(data: UserData): UserData | null {
+  const config = UserDataSchema.parse(
+    removeInvalidPresetReferences(applyMigrations(structuredClone(data)))
+  );
+  assertConfigAccessKey(config);
+  // There is no real client IP or request context in a scheduled task.
+  if (
+    config.proxy?.enabled ||
+    config.variants?.some((v) => v.enabled !== false) ||
+    config.profiles?.some((p) => p.variants?.length)
+  )
+    return null;
+  if (config.services) {
+    config.services = config.services.map((service) =>
+      validateService(
+        FeatureControl.disabledServices.has(service.id)
+          ? { ...service, enabled: false }
+          : service,
+        true
+      )
+    );
+  }
+  for (const preset of config.presets ?? []) {
+    if (!preset.enabled) continue;
+    try {
+      validatePreset(preset);
+    } catch {
+      preset.enabled = false;
+    }
+  }
+  return ensureDecrypted(config);
+}
+
 function removeInvalidPresetReferences(config: UserData) {
   // remove references to non-existent presets in options:
   const existingPresetIds = config.presets?.map((preset) => preset.instanceId);

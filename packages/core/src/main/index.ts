@@ -1,3 +1,5 @@
+import { CacheWarmRun, CacheWarmSkipped } from './cache-warm.js';
+import { Wrapper } from './wrapper.js';
 import type { DiscoveryObserver } from './discovery-progress.js';
 import { config as appConfig } from '../config/index.js';
 import {
@@ -6,7 +8,13 @@ import {
   StrictManifestResource,
   UserData,
 } from '../db/index.js';
-import { Cache, createLogger, IdParser, userScopeKey } from '../utils/index.js';
+import {
+  Cache,
+  createLogger,
+  ExtrasParser,
+  IdParser,
+  userScopeKey,
+} from '../utils/index.js';
 import { withVariantSelector } from '../variants/runtime.js';
 import Proxifier from '../streams/proxifier.js';
 import StreamLimiter from '../streams/limiter.js';
@@ -29,7 +37,7 @@ import {
   resolvePlaybackSinks,
   type ResolvedPlaybackSink,
 } from '../watch-state/handoff/index.js';
-import { getCatalog as _getCatalog } from './catalog.js';
+import { fetchRawCatalogItems, getCatalog as _getCatalog } from './catalog.js';
 import {
   getStreams as _getStreams,
   getMeta as _getMeta,
@@ -112,6 +120,49 @@ export class AIOStreams {
 
   public async getMeta(type: string, id: string) {
     return _getMeta(this.ctx, type, id);
+  }
+
+  /** Populate only the native raw catalog cache; no poster or stream processing. */
+  public async warmCatalog(
+    type: string,
+    id: string,
+    extras: string | undefined,
+    warm: CacheWarmRun
+  ) {
+    this.checkInitialised();
+    if (warm.done || id.startsWith('aiostreams.merged.')) return undefined;
+    const dot = id.indexOf('.');
+    if (dot <= 0) return undefined;
+    const result = await fetchRawCatalogItems(
+      this.ctx,
+      id.slice(0, dot),
+      id.slice(dot + 1),
+      type,
+      new ExtrasParser(extras),
+      warm
+    );
+    return result.success ? result.items : undefined;
+  }
+
+  /** Same candidate order as ordinary meta requests, without inline stream processing. */
+  public async warmMeta(
+    type: string,
+    id: string,
+    warm: CacheWarmRun
+  ): Promise<boolean> {
+    this.checkInitialised();
+    for (const candidate of getMetaCandidates(this.ctx, type, id)) {
+      if (warm.done) return false;
+      try {
+        await new Wrapper(candidate.addon).warmMeta(type, id, warm);
+        return true;
+      } catch (error) {
+        // Disabled caches, exhausted budgets and backoff must not trigger a
+        // fallback addon that the ordinary foreground path would not need.
+        if (error instanceof CacheWarmSkipped) return false;
+      }
+    }
+    return false;
   }
 
   public async getSubtitles(type: string, id: string, extras?: string) {

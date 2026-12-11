@@ -1,3 +1,4 @@
+import type { CacheWarmRun } from './cache-warm.js';
 import type {
   Addon,
   Manifest,
@@ -34,6 +35,8 @@ export interface AIOStreamsOptions {
   skipFailedAddons?: boolean;
   increasedManifestTimeout?: boolean;
   bypassManifestCache?: boolean;
+  /** Internal, bounded read-only initialization for the cache warmer. */
+  cacheWarm?: CacheWarmRun;
   /** Which client path this engine serves, for media info probes. */
   path?: 'stremio' | 'jellyfin';
 }

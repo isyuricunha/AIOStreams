@@ -56,6 +56,8 @@ import {
   hasRetryableDiscoveryFailure,
 } from './discovery-retry.js';
 
+import { CacheWarmRun, CacheWarmSkipped, cacheWarmLead } from './cache-warm.js';
+
 const logger = createLogger('wrappers');
 
 /** The status, with the addon's own reason where it answers in this server's error shape. */
@@ -214,6 +216,7 @@ export class Wrapper {
   async getManifest(options?: {
     timeout?: number;
     bypassCache?: boolean;
+    warm?: CacheWarmRun;
   }): Promise<Manifest> {
     const cacheKey =
       this.preset.getCacheKey({
@@ -299,6 +302,18 @@ export class Wrapper {
       this.manifestUrl
     );
     const cacheTtl = ttl > 0 ? ttl + ttl : ttl;
+    if (options?.warm) {
+      return this.warmResource({
+        cache: manifestCache,
+        key: cacheKey,
+        ttl: cacheTtl,
+        warm: options.warm,
+        request: (signal, timeout) => fetchManifest(signal, timeout),
+        // Manifest entries have a native stale window of one original TTL.
+        lead: ttl,
+        requestTimeout: foregroundTimeout,
+      });
+    }
     const failureTtl = appConfig.resources.cache.manifest.failureTtl;
     const recordFailure = async (error: unknown) => {
       if (failureTtl > 0 && !(error instanceof PossibleRecursiveRequestError)) {
@@ -475,7 +490,8 @@ export class Wrapper {
   async getCatalog(
     type: string,
     id: string,
-    extras?: string
+    extras?: string,
+    warm?: CacheWarmRun
   ): Promise<MetaPreview[]> {
     const validator = (data: any): MetaPreview[] => {
       // A guide catalog asked for a date answers with whole metas, programmes included.
@@ -505,11 +521,15 @@ export class Wrapper {
         options: this.addon.preset.options,
         headers: this.addon.headers,
         extras,
-      })
+      }),
+      undefined,
+      false,
+      undefined,
+      warm
     );
   }
 
-  async getMeta(type: string, id: string): Promise<ParsedMeta> {
+  private async fetchMeta(type: string, id: string, warm?: CacheWarmRun) {
     const validator = (data: any): Meta => {
       const parsed = MetaSchema.safeParse(data.meta);
       if (!parsed.success) {
@@ -546,8 +566,20 @@ export class Wrapper {
         headers: this.addon.headers,
         options: this.addon.preset.options,
       }),
-      hit
+      hit,
+      false,
+      undefined,
+      warm
     );
+    return { meta, hit };
+  }
+
+  async warmMeta(type: string, id: string, warm: CacheWarmRun): Promise<void> {
+    await this.fetchMeta(type, id, warm);
+  }
+
+  async getMeta(type: string, id: string): Promise<ParsedMeta> {
+    const { meta, hit } = await this.fetchMeta(type, id);
     /*
      * A cached meta was validated on the way in, so the schema is not re-run
      * over every episode. Metas carrying per-video streams still take the full
@@ -801,6 +833,105 @@ export class Wrapper {
     }
   }
 
+  /** Share the precise native key, validator, TTL and request lock with reads.
+   * Re-check freshness after taking the lock; failed refreshes leave old data
+   * untouched. No detached background request is created by the warmer. */
+  private async warmResource<T>(options: {
+    cache?: Cache<string, T>;
+    key: string;
+    ttl: number;
+    warm: CacheWarmRun;
+    request: (signal: AbortSignal, timeout: number) => Promise<T>;
+    lead?: number;
+    requestTimeout: number;
+  }): Promise<T> {
+    const { cache, key, ttl, warm, request } = options;
+    if (!cache || ttl <= 0 || warm.signal.aborted) {
+      warm.stats.skipped++;
+      throw new CacheWarmSkipped();
+    }
+    const origin = new URL(this.manifestUrl).origin;
+    const lead = options.lead ?? cacheWarmLead(ttl, warm.refreshBeforeSeconds);
+    const read = async () => {
+      const remaining = await cache.getTTL(key);
+      const cached = remaining > 0 ? await cache.get(key) : undefined;
+      return { remaining, cached };
+    };
+    const initial = await read();
+    const reuse = (value: T) => {
+      warm.stats.reused++;
+      return value;
+    };
+    if (initial.cached !== undefined && initial.remaining > lead)
+      return reuse(initial.cached);
+    if (!warm.canRequest(origin)) {
+      warm.stats.skipped++;
+      if (initial.cached !== undefined) return reuse(initial.cached);
+      throw new CacheWarmSkipped();
+    }
+    const requestTimeout = () =>
+      Math.max(
+        1,
+        Math.min(warm.timeout(), options.requestTimeout, this.addon.timeout)
+      );
+    const timeout = requestTimeout();
+    const result = await DistributedLock.getInstance().withLock(
+      key,
+      async () => {
+        const current = await read();
+        if (current.cached !== undefined && current.remaining > lead)
+          return reuse(current.cached);
+        if (!(await warm.authorized()) || !warm.take(origin)) {
+          warm.stats.skipped++;
+          if (current.cached !== undefined) return reuse(current.cached);
+          throw new CacheWarmSkipped();
+        }
+        try {
+          const timeout = requestTimeout();
+          const signal = AbortSignal.any([
+            warm.signal,
+            AbortSignal.timeout(timeout),
+          ]);
+          const data = await request(signal, timeout);
+          signal.throwIfAborted();
+          // A temporarily empty catalog must not erase an available first page.
+          if (
+            Array.isArray(current.cached) &&
+            current.cached.length &&
+            Array.isArray(data) &&
+            !data.length
+          ) {
+            warm.failed(origin);
+            return current.cached;
+          }
+          // A configuration may have changed while the addon was responding.
+          if (!(await warm.authorized())) {
+            warm.stats.skipped++;
+            throw new CacheWarmSkipped();
+          }
+          signal.throwIfAborted();
+          await cache.set(key, data, ttl, true);
+          // The backend can decline oversized entries or fail to persist a write.
+          if ((await cache.getTTL(key)) > lead) warm.refreshed(origin);
+          else warm.stats.skipped++;
+          return data;
+        } catch (error) {
+          if (error instanceof CacheWarmSkipped) throw error;
+          warm.failed(origin);
+          if (current.cached !== undefined) return current.cached;
+          throw error;
+        }
+      },
+      {
+        type: requestLockType(),
+        timeout,
+        ttl: timeout * 2 + 1000,
+        reuseCompleted: false,
+      }
+    );
+    return result.result;
+  }
+
   private async makeResourceRequest<T>(
     resource: Resource,
     params: ResourceParams,
@@ -811,11 +942,34 @@ export class Wrapper {
     cacheKey?: string,
     hit?: { fromCache: boolean },
     strictFresh = false,
-    shouldCacheResponse?: (data: T) => boolean
+    shouldCacheResponse?: (data: T) => boolean,
+    warm?: CacheWarmRun
   ) {
     const { type, id, extras } = params;
     const url = this.buildResourceUrl(resource, type, id, extras);
     const effectiveCacheKey = cacheKey || url;
+    if (warm) {
+      return this.warmResource({
+        cache: cacher,
+        key: effectiveCacheKey,
+        ttl: cacheTtl,
+        warm,
+        requestTimeout: timeout,
+        request: async (signal, timeout) => {
+          const res = await makeRequest(url, {
+            timeout,
+            signal,
+            headers: this.addon.headers,
+            forwardIp: this.addon.ip,
+          });
+          if (!res.ok)
+            throw Object.assign(new Error(await failureOf(res)), {
+              status: res.status,
+            });
+          return validator(await res.json());
+        },
+      });
+    }
     let doBackground =
       !strictFresh && appConfig.resources.background.enabled && cacher;
 

@@ -199,6 +199,129 @@ export const resourcesSchema = {
       secret: false,
     },
   },
+  warm: {
+    enabled: {
+      schema: z.boolean(),
+      default: false,
+      label: 'Proactive catalog cache warming',
+      description:
+        'Opt-in metadata-only maintenance for explicitly selected configuration aliases. No streams are resolved or downloaded.',
+      env: 'VENARYO_CACHE_WARM_ENABLED',
+      requiresRestart: true,
+      secret: false,
+    },
+    aliases: {
+      schema: commaSeparatedList.refine(
+        (v) =>
+          v.length <= 32 &&
+          v.every((a) => /^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$/.test(a)),
+        'Use at most 32 valid configuration aliases'
+      ),
+      default: [] as string[],
+      label: 'Configuration aliases to warm',
+      description:
+        'Explicit allowlist of existing configuration aliases. An empty list warms nothing. No credentials are stored by the warmer.',
+      env: 'VENARYO_CACHE_WARM_ALIASES',
+      requiresRestart: false,
+      secret: false,
+    },
+    intervalSeconds: {
+      schema: z.number().int().min(60).max(3600),
+      default: 120,
+      label: 'Warm interval (seconds)',
+      description:
+        'Time between bounded runs. Configurations and non-priority catalogs rotate fairly.',
+      env: 'VENARYO_CACHE_WARM_INTERVAL_SECONDS',
+      requiresRestart: true,
+      secret: false,
+      ui: { min: 60, max: 3600 },
+    },
+    budgetSeconds: {
+      schema: z.number().int().min(10).max(120),
+      default: 60,
+      label: 'Warm request budget (seconds)',
+      description: 'Deadline for new outbound resource requests in each run.',
+      env: 'VENARYO_CACHE_WARM_BUDGET_SECONDS',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 10, max: 120 },
+    },
+    maxRequests: {
+      schema: z.number().int().min(1).max(128),
+      default: 64,
+      label: 'Maximum warm requests per run',
+      description:
+        'Maximum upstream manifest, catalog and meta fetches combined. Warm requests are serial.',
+      env: 'VENARYO_CACHE_WARM_MAX_REQUESTS',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 1, max: 128 },
+    },
+    requestTimeoutMs: {
+      schema: z.number().int().min(500).max(15000),
+      default: 5000,
+      label: 'Warm request timeout (ms)',
+      description:
+        'Cancellation deadline for each metadata-only request. Never lengthens foreground timeouts.',
+      env: 'VENARYO_CACHE_WARM_REQUEST_TIMEOUT_MS',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 500, max: 15000 },
+    },
+    refreshBeforeSeconds: {
+      schema: z.number().int().min(1).max(900),
+      default: 300,
+      label: 'Refresh before expiry (seconds)',
+      description:
+        'Refresh only when remaining TTL is at most this value or one quarter of the configured TTL, whichever is smaller.',
+      env: 'VENARYO_CACHE_WARM_REFRESH_BEFORE_SECONDS',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 1, max: 900 },
+    },
+    catalogsPerRun: {
+      schema: z.number().int().min(1).max(100),
+      default: 24,
+      label: 'Catalog pages per run',
+      description:
+        'Maximum first pages checked per run. No deep paging or search queries.',
+      env: 'VENARYO_CACHE_WARM_CATALOGS_PER_RUN',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 1, max: 100 },
+    },
+    titlesPerCatalog: {
+      schema: z.number().int().min(1).max(20),
+      default: 4,
+      label: 'Titles per catalog',
+      description: 'Maximum metadata candidates taken from one first page.',
+      env: 'VENARYO_CACHE_WARM_TITLES_PER_CATALOG',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 1, max: 20 },
+    },
+    metadataPerRun: {
+      schema: z.number().int().min(1).max(100),
+      default: 40,
+      label: 'Metadata titles per run',
+      description:
+        'Maximum distinct title IDs considered for metadata warming.',
+      env: 'VENARYO_CACHE_WARM_METADATA_PER_RUN',
+      requiresRestart: false,
+      secret: false,
+      ui: { min: 1, max: 100 },
+    },
+    includeWatchState: {
+      schema: z.boolean(),
+      default: true,
+      label: 'Prioritize favorites and ongoing titles',
+      description:
+        'Use bounded watch-state reads for unlocked, visible profiles of selected aliases. Hidden or PIN-protected profiles are excluded.',
+      env: 'VENARYO_CACHE_WARM_WATCH_STATE',
+      requiresRestart: false,
+      secret: false,
+    },
+  },
   cache: {
     defaultMaxSize: {
       schema: positiveInt,

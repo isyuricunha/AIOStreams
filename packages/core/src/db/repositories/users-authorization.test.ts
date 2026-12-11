@@ -61,6 +61,19 @@ after(async () => {
 });
 
 describe('Venaryo authorization configuration snapshots', () => {
+  it('supports a read-only maintenance lookup without updating activity', async () => {
+    await saveConfig({ presets: [] });
+    assert(await UserRepository.getRawUser(uuid, password, false));
+    assert(await UserRepository.getUser(uuid, password, false));
+    const row = await getDb().one<{ accessed_at: string }>(
+      sql`SELECT accessed_at FROM users WHERE uuid = ${uuid}`
+    );
+    assert.equal(row.accessed_at, accessedAt);
+    await assert.rejects(
+      UserRepository.getRawUser(uuid, 'wrong-password', false)
+    );
+  });
+
   it('uses the verified loaded profile and PIN claim without touching the row or leaking revision inputs', async () => {
     await saveConfig({
       profiles: [{ id: 'viewer', name: 'Viewer', lock: pinHash }],

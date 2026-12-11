@@ -1363,6 +1363,17 @@ neither the environment variable nor a stored value is present.
 | `BACKGROUND_RESOURCE_REQUESTS_ENABLED` | Background › Enabled        | boolean | `true`  | Issue resource requests in the background to keep caches warm.                                                                                                                                                                                                        |
 | `BACKGROUND_RESOURCE_REQUEST_TIMEOUT`  | Background › Timeout        | number  | —       | Timeout for background resource requests (milliseconds). When unset, the maximum HTTP timeout is used.                                                                                                                                                                |
 | `MAX_BACKGROUND_RESOURCE_REQUESTS`     | Background › Max Concurrent | number  | `50`    | Maximum resource requests allowed to keep running after the client has already timed out. Beyond this, an abandoned request is cancelled instead of being left to warm the cache, which bounds how many connections a client that retries without backoff can tie up. |
+| `VENARYO_CACHE_WARM_ENABLED` | Warm › Enabled | boolean | `false` | Opt-in metadata-only maintenance for explicitly selected configuration aliases. No streams are resolved or downloaded. _(restart required)_ |
+| `VENARYO_CACHE_WARM_ALIASES` | Warm › Aliases | list | — | Explicit allowlist of existing configuration aliases. An empty list warms nothing. No credentials are stored by the warmer. |
+| `VENARYO_CACHE_WARM_INTERVAL_SECONDS` | Warm › Interval Seconds | number | `120` | Time between bounded runs. Configurations and non-priority catalogs rotate fairly. _(restart required)_ |
+| `VENARYO_CACHE_WARM_BUDGET_SECONDS` | Warm › Budget Seconds | number | `60` | Deadline for new outbound resource requests in each run. |
+| `VENARYO_CACHE_WARM_MAX_REQUESTS` | Warm › Max Requests | number | `64` | Maximum upstream manifest, catalog and meta fetches combined. Warm requests are serial. |
+| `VENARYO_CACHE_WARM_REQUEST_TIMEOUT_MS` | Warm › Request Timeout Ms | number | `5000` | Cancellation deadline for each metadata-only request. Never lengthens foreground timeouts. |
+| `VENARYO_CACHE_WARM_REFRESH_BEFORE_SECONDS` | Warm › Refresh Before Seconds | number | `300` | Refresh only when remaining TTL is at most this value or one quarter of the configured TTL, whichever is smaller. |
+| `VENARYO_CACHE_WARM_CATALOGS_PER_RUN` | Warm › Catalogs Per Run | number | `24` | Maximum first pages checked per run. No deep paging or search queries. |
+| `VENARYO_CACHE_WARM_TITLES_PER_CATALOG` | Warm › Titles Per Catalog | number | `4` | Maximum metadata candidates taken from one first page. |
+| `VENARYO_CACHE_WARM_METADATA_PER_RUN` | Warm › Metadata Per Run | number | `40` | Maximum distinct title IDs considered for metadata warming. |
+| `VENARYO_CACHE_WARM_WATCH_STATE` | Warm › Include Watch State | boolean | `true` | Use bounded watch-state reads for unlocked, visible profiles of selected aliases. Hidden or PIN-protected profiles are excluded. |
 
 #### Cache
 

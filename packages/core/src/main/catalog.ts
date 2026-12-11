@@ -1,3 +1,4 @@
+import type { CacheWarmRun } from './cache-warm.js';
 import {
   createLogger,
   getTimeTakenSincePoint,
@@ -94,7 +95,8 @@ export async function fetchRawCatalogItems(
   addonInstanceId: string,
   catalogId: string,
   type: string,
-  parsedExtras?: ExtrasParser
+  parsedExtras?: ExtrasParser,
+  warm?: CacheWarmRun
 ): Promise<{
   success: boolean;
   items: MetaPreview[];
@@ -157,7 +159,8 @@ export async function fetchRawCatalogItems(
     const catalog = await new Wrapper(addon).getCatalog(
       actualType,
       catalogId,
-      extrasString
+      extrasString,
+      warm
     );
     logger.debug(
       {
