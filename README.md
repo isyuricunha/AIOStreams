@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A self-hosted media server and web player for your catalogs and stream sources.</strong><br>
-  Connect your addons, choose which results come first, and watch in the browser or a compatible client.
+  Connect your addons, explore catalogs, keep track of what you watch, and play in the browser or a compatible client.
 </p>
 
 <p align="center">
@@ -18,6 +18,7 @@
 <p align="center">
   <a href="https://isyuricunha.github.io/Venaryo/"><strong>Try the demo</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#faster-browsing-and-caching">Caching</a> ·
   <a href="#playback">Playback</a> ·
   <a href="#configuration-and-operations">Operations</a> ·
   <a href="#releases-and-containers">Releases</a> ·
@@ -37,21 +38,71 @@ Venaryo does not bundle a media library, a provider subscription, or a public st
 
 ## Quick start
 
-Build from source on a **Linux amd64 or arm64** Docker host. You need Docker with the Compose plugin, Git, OpenSSL, and Node.js 24. No published image or pnpm dependency install is required on the host.
+Run Venaryo on Linux **amd64 or arm64** with Docker Compose and OpenSSL. No Git clone, Node.js, or build is needed.
 
-**1. Clone and configure**
+**1. Save this as `compose.yaml`** (also available as [compose.quickstart.yaml](compose.quickstart.yaml)).
+
+```yaml
+services:
+  venaryo:
+    image: ghcr.io/isyuricunha/venaryo:latest
+    # Pin a published version for reproducible upgrades, e.g. :v1.10.1.
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      BASE_URL: "${BASE_URL:-http://localhost:3000}"
+      SECRET_KEY: "${SECRET_KEY:?Generate SECRET_KEY in .env first}"
+      DATABASE_URI: "sqlite://./data/db.sqlite"
+      # Optional: external PostgreSQL instead of SQLite (replace DATABASE_URI).
+      # DATABASE_URI: "postgres://user:password@db:5432/venaryo"
+      # Optional: authenticated Redis on a reachable private network.
+      # REDIS_URI: "${REDIS_URI:?Set an authenticated Redis URI in .env}"
+      # Optional: longer cache lifetimes (seconds) and entry limits.
+      # CATALOG_CACHE_TTL: "1800"
+      # ADDON_CATALOG_CACHE_TTL: "1800"
+      # META_CACHE_TTL: "86400"
+      # CATALOG_CACHE_MAX_SIZE: "10000"
+      # META_CACHE_MAX_SIZE: "50000"
+      # Optional: pre-warm an existing configuration (set its alias).
+      # VENARYO_CACHE_WARM_ENABLED: "true"
+      # VENARYO_CACHE_WARM_ALIASES: "your-config-alias"
+    volumes:
+      - ./data:/app/data
+```
+
+**2. Generate the encryption key and start**
+
+Run these commands in the directory containing your Compose file:
+
+```sh
+# New installations only. Never replace an existing encryption key.
+if [ ! -e .env ]; then
+  (umask 077; printf 'SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+fi
+docker compose up -d --wait
+```
+
+Open [localhost:3000/stremio/configure](http://localhost:3000/stremio/configure). Add your catalogs, a compatible metadata source, and stream addons. Save your configuration with a password, then use **Save & Install** to open the player or retrieve your client connection details.
+
+> [!NOTE]
+> The example is local-only by default. For remote access, configure a trusted HTTPS reverse proxy and set `BASE_URL` in `.env` to your exact public HTTPS address. Managed web playback fallback requires HTTPS. Keep configuration links, your encryption key, and backups private. See [deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx).
+
+For upgrades, make a consistent backup of `./data` and `.env` together (stop the service first for a simple SQLite file backup), review the release notes, then run `docker compose pull && docker compose up -d --wait`. Pin a published version or digest when you need a reproducible rollback.
+
+<details>
+<summary>Build from source instead</summary>
+
+The repository's existing `compose.yaml` remains the source-build workflow. Install Git, OpenSSL, Node.js 24 and Docker Compose, then:
 
 ```sh
 git clone --branch Venaryo --single-branch https://github.com/isyuricunha/Venaryo.git venaryo
 cd venaryo
-# New installations only. Leave an existing .env and encryption key untouched.
 (umask 077; cp -n .env.sample .env)
 openssl rand -hex 32
 ```
 
-In `.env`, set `BASE_URL=http://localhost:3000` and paste the generated value into `SECRET_KEY`. Leave `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install. Back up the encryption key privately: changing it makes existing encrypted configurations unreadable.
-
-**2. Build and start**
+Set `BASE_URL=http://localhost:3000` and `SECRET_KEY` in `.env`, preserving any existing encryption key. Leave `DATABASE_URI=sqlite://./data/db.sqlite` for a single-container install.
 
 ```sh
 node scripts/generateMetadata.cjs &&
@@ -59,28 +110,33 @@ docker build --target venaryo-local -t venaryo:local . &&
 docker compose up -d --no-build --pull never --wait
 ```
 
-Generate metadata again when you build a different revision. An untagged checkout reports `unreleased` and records its commit.
+Generate metadata again when building a different revision. An untagged checkout reports `unreleased` and records its commit.
 
-**3. Connect a source and play**
+</details>
 
-Open [localhost:3000/stremio/configure](http://localhost:3000/stremio/configure). Add a catalog, a compatible metadata source, and a stream addon. Save with a password, then use **Save & Install** to open the player or retrieve client connection details. Keep configuration links private. Try a title, seek, then reopen it to check that your client resumes.
+## Faster browsing and caching
 
-> [!NOTE]
-> Compose binds to `127.0.0.1` by default. For remote access, use a trusted HTTPS reverse proxy with an appropriate access policy and set `BASE_URL` to the exact address your clients use. See [deployment and recovery](packages/docs/content/docs/getting-started/deployment.mdx) before exposing the service or moving its data.
+Venaryo keeps frequently used catalog and title information ready to reuse, so returning to a shelf or title can require fewer requests to addons.
+
+- **Catalog and metadata caching:** choose how long browsing data stays fresh and how many entries are retained. The optional example uses 30 minutes for catalogs and 24 hours for title metadata; these are suggested settings, not factory defaults. Give time-sensitive release catalogs shorter lifetimes through the dashboard.
+- **Proactive cache warming:** optionally refresh first catalog pages and selected title metadata before expiry, prioritizing relevant titles such as favorites and shows in progress. It runs with bounded request budgets, for explicitly selected configuration aliases, and does not fetch streams or download media.
+- **Optional Redis:** use an authenticated private Redis instance for shared caching. A single container also works without Redis. Your database and encryption key remain essential even when Redis is enabled.
+
+Enable warming after saving a configuration by uncommenting the two warming options and replacing the example alias with its real alias. Recreate the container with `docker compose up -d --wait` after changing environment settings. Environment overrides take precedence over dashboard settings.
+
+Cache warming helps repeated browsing, but a new search or a slow upstream addon may still take time. [All cache and warming options](packages/docs/content/docs/configuration/environment-variables.mdx).
 
 ## Playback
 
-Direct Play is the default. The client plays the original source when it can; browsing a catalog does not start FFmpeg.
+Venaryo tries to play the original stream first. When the browser cannot play an eligible source, it can try a server-assisted fallback instead:
 
-| Mode                   | What happens                                                                                                                                                                              |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Direct Play**        | The selected client reads the original stream. No server-side audio or video conversion.                                                                                                  |
-| **Remux**              | The web fallback copies eligible H.264 video and, if present, compatible AAC audio into MPEG-TS segments delivered over HLS. Remuxing does not re-encode either track.                    |
-| **Software transcode** | Native modes convert eligible mono or stereo AC-3/E-AC-3 to AAC, eligible SDR MPEG-2 video to H.264, or both. These modes are not general-purpose transcoding or hardware acceleration. |
+- **Direct Play:** watch the original video without conversion.
+- **Remux:** change the delivery format without re-encoding compatible audio or video.
+- **Software conversion:** convert eligible incompatible audio or video when necessary.
 
-The managed fallback requires an authenticated first-party web session on the configured HTTPS origin and an eligible progressive source. The Docker quick start includes FFmpeg and FFprobe. Workers start only for a verified playback plan. External Jellyfin and Stremio clients are not guaranteed to use this fallback.
+The published Venaryo image includes FFmpeg and FFprobe. Server-assisted playback is available to authenticated users on the configured HTTPS web origin, within the supported formats and resource limits. Other clients may have different capabilities. Automatic preparation considers the leading movie source without changing your ranking or manual selection.
 
-Native remux and software conversion are enabled by default for eligible public HTTP(S) addon sources, without per-addon origin configuration. Automatic first-Play preparation considers the leading movie source, with a five-second client request budget before normal playback resumes. It does not scan the entire list, change your ranking, or override manual selection. [Read the exact playback rules and limits](packages/docs/architecture/venaryo-playback.md).
+For supported formats, troubleshooting, and exact limitations, see [playback documentation](packages/docs/architecture/venaryo-playback.md).
 
 ## Configuration and operations
 
@@ -96,7 +152,7 @@ A catalog without compatible metadata can leave the library empty. A stream that
 
 ## Releases and containers
 
-[Releases](https://github.com/isyuricunha/Venaryo/releases) lists Venaryo's published versions and release notes. See the [changelog](CHANGELOG.md) for changes and the [release runbook](docs/releasing.md) for how they are published. Venaryo uses tags of the form `venaryo-vX.Y.Z`. Its container destination is `ghcr.io/isyuricunha/venaryo`. Build from source if the image for your version has not been published. To pin an image, use the multi-architecture digest from the successful publish job’s [Actions summary](https://github.com/isyuricunha/Venaryo/actions/workflows/release.yml) or the matching version in [GitHub Packages](https://github.com/users/isyuricunha/packages/container/package/venaryo), rather than an unverified `latest`.
+[Releases](https://github.com/isyuricunha/Venaryo/releases) lists Venaryo's published versions and release notes. See the [changelog](CHANGELOG.md) for changes and the [release runbook](docs/releasing.md) for how they are published. Venaryo uses tags of the form `venaryo-vX.Y.Z`. Published containers use `ghcr.io/isyuricunha/venaryo:vX.Y.Z`; `latest` tracks the most recently promoted stable image. GitHub Releases and image publication are separate outcomes. To pin an image, use a published version tag or the multi-architecture digest from the successful publish job’s [Actions summary](https://github.com/isyuricunha/Venaryo/actions/workflows/release.yml) or [GitHub Packages](https://github.com/users/isyuricunha/packages/container/package/venaryo). Build from source if the image for your version has not been published.
 
 Venaryo checks the application and container builds on native Linux **amd64** and **arm64**. Release automation checks the exact commit and then uses Semantic Release and GHCR. Publishing a release or an image does not start, upgrade, or deploy your installation. Passing CI does not guarantee how every source, device, or codec behaves in actual playback.
 

@@ -1,0 +1,26 @@
+services:
+  venaryo:
+    image: ghcr.io/isyuricunha/venaryo:latest
+    # Pin a published version for reproducible upgrades, e.g. :v1.10.1.
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      BASE_URL: "${BASE_URL:-http://localhost:3000}"
+      SECRET_KEY: "${SECRET_KEY:?Generate SECRET_KEY in .env first}"
+      DATABASE_URI: "sqlite://./data/db.sqlite"
+      # Optional: external PostgreSQL instead of SQLite (replace DATABASE_URI).
+      # DATABASE_URI: "postgres://user:password@db:5432/venaryo"
+      # Optional: authenticated Redis on a reachable private network.
+      # REDIS_URI: "${REDIS_URI:?Set an authenticated Redis URI in .env}"
+      # Optional: longer cache lifetimes (seconds) and entry limits.
+      # CATALOG_CACHE_TTL: "1800"
+      # ADDON_CATALOG_CACHE_TTL: "1800"
+      # META_CACHE_TTL: "86400"
+      # CATALOG_CACHE_MAX_SIZE: "10000"
+      # META_CACHE_MAX_SIZE: "50000"
+      # Optional: pre-warm an existing configuration (set its alias).
+      # VENARYO_CACHE_WARM_ENABLED: "true"
+      # VENARYO_CACHE_WARM_ALIASES: "your-config-alias"
+    volumes:
+      - ./data:/app/data
